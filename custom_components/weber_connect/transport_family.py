@@ -6,11 +6,19 @@ alone never authorize a pairing exchange or decoding encrypted telemetry.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
-from .saber_frames import APPLIANCE_SERVICE_UUID, COMMAND_UUID, RESPONSE_UUID
+from .const import WEBER_COMPANY_IDS
+from .saber_frames import (
+    APPLIANCE_SERVICE_UUID,
+    COMMAND_UUID,
+    NOTIFICATION_UUID,
+    RESPONSE_UUID,
+    SESSION_UUID,
+)
 
 JUNE_COMPANY_ID = 0x07C5
 SILABS_COMPANY_ID = 0x0DF2
@@ -28,6 +36,11 @@ LEGACY_MODELS = {
     17: "smart_wireless_probe",
 }
 PORTABLE_MODEL_IDS = frozenset({16, 17})
+_WEBER_NAME_HINT = re.compile(
+    r"^(?:weber(?: connect| smart| grill)?|connect hub|smokefire|searwood)(?:\b|[-_ ])",
+    re.IGNORECASE,
+)
+_WEBER_SERVICES = frozenset({APPLIANCE_SERVICE_UUID, PORTABLE_SERVICE_UUID})
 
 
 class TransportFamily(StrEnum):
@@ -44,7 +57,6 @@ class Qualification(StrEnum):
     """What the integration can honestly do with current evidence."""
 
     PAIRING_READY = "pairing_ready"
-    NAME_ONLY = "name_only"
     NEEDS_GATT = "needs_gatt"
     NEEDS_SECURE_SESSION = "needs_secure_session"
     NEEDS_AUTHENTICATION = "needs_authentication"
@@ -63,28 +75,11 @@ class TransportEvidence:
     model_id: int | None = None
     model: str | None = None
     sku: str | None = None
+    verify_gatt_family: bool = False
+    gatt_markers: tuple[str, ...] | None = None
 
 
-def _name_fallback(name: str) -> TransportEvidence:
-    normalized = name.casefold().strip()
-    if normalized.startswith("smokefire") and (len(normalized) == 9 or not normalized[9].isalpha()):
-        return TransportEvidence(TransportFamily.SABER, Qualification.NAME_ONLY, model="smokefire")
-    if normalized.startswith("connect hub") and (
-        len(normalized) == 11 or not normalized[11].isalpha()
-    ):
-        return TransportEvidence(TransportFamily.SABER, Qualification.NAME_ONLY, model="saber")
-    if normalized.startswith("weber connect") and (
-        len(normalized) == 13 or not normalized[13].isalpha()
-    ):
-        return TransportEvidence(TransportFamily.SABER, Qualification.NAME_ONLY)
-    if normalized.startswith("weber hub") and (len(normalized) == 9 or not normalized[9].isalpha()):
-        return TransportEvidence(TransportFamily.SABER, Qualification.NAME_ONLY)
-    return TransportEvidence(TransportFamily.UNKNOWN, Qualification.UNKNOWN_CONTROLLER)
-
-
-def classify_advertisement(
-    manufacturer_data: dict[int, bytes] | None, name: str = ""
-) -> TransportEvidence:
+def classify_advertisement(manufacturer_data: dict[int, bytes] | None) -> TransportEvidence:
     """Parse the two company schemas without inferring a protocol from product names."""
 
     data = manufacturer_data or {}
@@ -108,20 +103,15 @@ def classify_advertisement(
                 TransportFamily.UNKNOWN, Qualification.INVALID_ADVERTISEMENT, JUNE_COMPANY_ID
             )
         model = LEGACY_MODELS.get(model_id)
-        if (
-            model_id in LEGACY_MODELS
-            and model_id not in PORTABLE_MODEL_IDS
-            and _name_fallback(name).model == "smokefire"
-        ):
-            model = "smokefire"
         if model is None:
             return TransportEvidence(
                 TransportFamily.UNKNOWN,
-                Qualification.UNKNOWN_CONTROLLER,
+                Qualification.NEEDS_GATT,
                 JUNE_COMPANY_ID,
                 schema,
                 model_id,
                 sku=sku,
+                verify_gatt_family=True,
             )
         if model_id in PORTABLE_MODEL_IDS:
             return TransportEvidence(
@@ -156,14 +146,16 @@ def classify_advertisement(
             payload[0],
             sku=payload[9:13].hex().lstrip("0") or "0",
         )
-    return _name_fallback(name)
+    return TransportEvidence(
+        TransportFamily.UNKNOWN, Qualification.NEEDS_GATT, verify_gatt_family=True
+    )
 
 
 def classify_service_shapes(
     evidence: TransportEvidence,
     services: dict[str, set[str]],
 ) -> TransportEvidence:
-    """Resolve a SiLabs advertisement from read-only GATT service properties."""
+    """Qualify a controller from read-only GATT service properties."""
 
     if evidence.qualification is not Qualification.NEEDS_GATT:
         return evidence
@@ -183,6 +175,48 @@ def classify_service_shapes(
         and temperature is not None
         and bool(temperature & {"read", "notify", "indicate"})
     )
+    if evidence.verify_gatt_family:
+        # Shared channels carry either protocol. Require distinguishing GATT
+        # evidence and reject any conflict with a previously selected family.
+        saber_session = "write" in normalized.get(SESSION_UUID, set())
+        saber_notifications = bool(
+            normalized.get(NOTIFICATION_UUID, set()) & {"notify", "indicate"}
+        )
+        saber = saber_session and saber_notifications
+        silabs = SILABS_OTA_SERVICE_UUID in normalized
+        portable_service = PORTABLE_SERVICE_UUID in normalized
+        markers = (
+            ("appliance_channels", appliance),
+            ("saber_session", saber_session),
+            ("saber_notifications", saber_notifications),
+            ("silabs_ota", silabs),
+            ("portable_service", portable_service),
+        )
+        evidence = replace(
+            evidence, gatt_markers=tuple(marker for marker, present in markers if present)
+        )
+        if portable and not appliance and not (saber_session or saber_notifications or silabs):
+            return replace(
+                evidence,
+                family=TransportFamily.PORTABLE,
+                qualification=Qualification.NEEDS_AUTHENTICATION,
+            )
+        conflicted = silabs and (saber_session or saber_notifications)
+        if appliance and not portable_service and not conflicted and (saber or silabs):
+            family = TransportFamily.SABER if saber else TransportFamily.SILABS_APPLIANCE
+            if evidence.family in (TransportFamily.UNKNOWN, family) and (
+                evidence.company_id != JUNE_COMPANY_ID or family is TransportFamily.SABER
+            ):
+                return replace(
+                    evidence,
+                    family=family,
+                    qualification=Qualification.PAIRING_READY
+                    if saber
+                    else Qualification.NEEDS_SECURE_SESSION,
+                )
+        return replace(
+            evidence, family=TransportFamily.UNKNOWN, qualification=Qualification.UNKNOWN_CONTROLLER
+        )
     if (appliance == portable) or (evidence.family is TransportFamily.PORTABLE and appliance):
         return replace(
             evidence, family=TransportFamily.UNKNOWN, qualification=Qualification.UNKNOWN_CONTROLLER
@@ -196,9 +230,15 @@ def classify_service_shapes(
     )
 
 
-def classify_discovery(info: Any) -> TransportEvidence:
-    """Use the same classification for automatic and manual Home Assistant setup."""
+def classify_discovery(info: Any, *, selected_by_user: bool = False) -> TransportEvidence | None:
+    """Recognize a candidate and decide what must be checked before pairing."""
 
-    return classify_advertisement(
-        getattr(info, "manufacturer_data", None), str(getattr(info, "name", "") or "")
-    )
+    manufacturer_data = getattr(info, "manufacturer_data", None) or {}
+    name = str(getattr(info, "name", "") or "").strip()
+    advertised_services = {uuid.lower() for uuid in getattr(info, "service_uuids", None) or ()}
+    known_company = bool(WEBER_COMPANY_IDS.intersection(manufacturer_data))
+    known_service = bool(_WEBER_SERVICES.intersection(advertised_services))
+    if not (known_company or known_service or _WEBER_NAME_HINT.match(name) or selected_by_user):
+        return None
+
+    return classify_advertisement(manufacturer_data)

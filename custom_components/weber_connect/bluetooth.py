@@ -22,6 +22,7 @@ from .const import NAME
 from .models import BluetoothFrameSummary, CompanionIdentity, PairingResult
 from .pairing_storage import PairingKeyStore
 from .saber_frames import (
+    APPLIANCE_SERVICE_UUID,
     COMMAND_UUID,
     NOTIFICATION_UUID,
     RESPONSE_UUID,
@@ -44,7 +45,14 @@ from .silabs_secure import (
     SiLabsSigningKeys,
 )
 from .support import SupportEvent
-from .transport_family import TransportEvidence, classify_service_shapes
+from .transport_family import (
+    PORTABLE_SERVICE_UUID,
+    PORTABLE_TEMPERATURE_UUID,
+    Qualification,
+    TransportEvidence,
+    TransportFamily,
+    classify_service_shapes,
+)
 
 _LOGGER = logging.getLogger(__name__)
 CONNECTION_TIMEOUT = 30.0
@@ -250,20 +258,43 @@ async def _safe_disconnect(client: BleakClient) -> None:
         _LOGGER.debug("Could not disconnect from the Weber hub cleanly", exc_info=True)
 
 
+_GATT_QUALIFICATION_CHARACTERISTICS = {
+    APPLIANCE_SERVICE_UUID: {COMMAND_UUID, RESPONSE_UUID, SESSION_UUID, NOTIFICATION_UUID},
+    PORTABLE_SERVICE_UUID: {PORTABLE_TEMPERATURE_UUID},
+}
+
+
+def _gatt_shapes(client: BleakClientWithServiceCache) -> dict[str, set[str]]:
+    shapes: dict[str, set[str]] = {}
+    for service in client.services.services.values():
+        service_uuid = service.uuid.lower()
+        shapes[service_uuid] = set()
+        expected = _GATT_QUALIFICATION_CHARACTERISTICS.get(service_uuid, set())
+        for characteristic in service.characteristics:
+            uuid = characteristic.uuid.lower()
+            if uuid in expected:
+                shapes[uuid] = set(characteristic.properties)
+    return shapes
+
+
+def _verify_gatt_family(client: BleakClientWithServiceCache, family: TransportFamily) -> None:
+    """Check the actual pairing link still presents the qualified wire family."""
+    unresolved = TransportEvidence(family, Qualification.NEEDS_GATT, verify_gatt_family=True)
+    if classify_service_shapes(unresolved, _gatt_shapes(client)).family is not family:
+        raise WeberBluetoothError(
+            "The controller's Bluetooth protocol could not be verified on this connection."
+        )
+
+
 async def async_qualify_gatt(
     hass: HomeAssistant, address: str, evidence: TransportEvidence
 ) -> TransportEvidence:
-    """Read only the GATT table to distinguish SiLabs appliances and probes."""
+    """Use the GATT table to classify the controller without sending commands."""
 
     client: BleakClientWithServiceCache | None = None
     try:
         client = await _connect(hass, address, use_services_cache=False)
-        shapes: dict[str, set[str]] = {}
-        for service in client.services.services.values():
-            shapes[service.uuid.lower()] = set()
-            for characteristic in service.characteristics:
-                shapes[characteristic.uuid.lower()] = set(characteristic.properties)
-        return classify_service_shapes(evidence, shapes)
+        return classify_service_shapes(evidence, _gatt_shapes(client))
     except (BleakError, TimeoutError) as exc:
         raise WeberBluetoothError(
             "The controller's Bluetooth services could not be checked."
@@ -544,6 +575,7 @@ async def async_pair_silabs(
     confirmation_timeout: float = 60.0,
     progress_callback: Callable[[SupportEvent], None] | None = None,
     connection_callback: Callable[[str | None], None] | None = None,
+    verify_gatt_family: bool = False,
 ) -> SiLabsPairingResult:
     """Pair a SiLabs appliance through the same HA adapter/proxy routing."""
 
@@ -563,6 +595,8 @@ async def async_pair_silabs(
                 connection_callback=connection_callback,
             )
         )
+        if verify_gatt_family:
+            _verify_gatt_family(client, TransportFamily.SILABS_APPLIANCE)
         channel = GattResponseChannel(client, RESPONSE_UUID, watch.lost)
         await channel.async_open()
         if progress_callback is not None:
@@ -621,6 +655,7 @@ async def async_pair(
     confirmation_timeout: float = 60.0,
     progress_callback: Callable[[SupportEvent], None] | None = None,
     connection_callback: Callable[[str | None], None] | None = None,
+    verify_gatt_family: bool = False,
 ) -> PairingResult:
     """Pair Home Assistant after the user confirms on the physical hub."""
 
@@ -643,6 +678,8 @@ async def async_pair(
                 use_services_cache=False,
                 connection_callback=connection_callback,
             )
+            if verify_gatt_family:
+                _verify_gatt_family(client, TransportFamily.SABER)
             try:
                 # COMMAND and RESPONSE carry the pairing exchange. A built-in
                 # controller may omit STATUS, NOTIFICATION and SESSION entirely;

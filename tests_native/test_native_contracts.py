@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,6 @@ from custom_components.weber_connect.binary_sensor import (
     async_setup_entry as async_setup_binary_sensor_entry,
 )
 from custom_components.weber_connect.bluetooth import generate_identity
-from custom_components.weber_connect.config_flow import _is_weber
 from custom_components.weber_connect.const import (
     CONF_CONNECTION,
     CONF_CONNECTION_MODE,
@@ -35,6 +35,7 @@ from custom_components.weber_connect.sensor import (
     async_setup_entry as async_setup_sensor_entry,
 )
 from custom_components.weber_connect.state import normalize_state
+from custom_components.weber_connect.transport_family import classify_discovery
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -43,7 +44,10 @@ def test_manifest_and_hacs_contract() -> None:
     manifest = json.loads((ROOT / "custom_components" / DOMAIN / "manifest.json").read_text())
     hacs = json.loads((ROOT / "hacs.json").read_text())
     assert manifest["domain"] == DOMAIN
-    assert manifest["version"] == "3.3.0rc14"
+    assert (
+        manifest["version"]
+        == tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    )
     assert manifest["config_flow"] is True
     assert manifest["dependencies"] == ["bluetooth_adapters"]
     assert manifest["iot_class"] == "cloud_polling"
@@ -72,6 +76,18 @@ def test_source_strings_match_english_translations() -> None:
         "active ESPHome Bluetooth proxy with a free connection slot",
     ):
         assert required_guidance in no_devices
+
+
+def test_ep_thermometer_power_approval_is_scoped_to_three_dash_display() -> None:
+    integration = ROOT / "custom_components" / DOMAIN
+    strings = json.loads((integration / "strings.json").read_text())
+    approval = strings["config"]["progress"]["approve_hub"]
+    assert (
+        "**EP-series WiFi Thermometer:** if its display shows three dashes, "
+        "press its power button once."
+    ) in approval
+    assert "**Other grill controllers:** use the dial or confirmation control" in approval
+    assert approval.count("press its power button once") == 1
 
 
 def test_entity_identity_depends_only_on_hub_and_physical_slot() -> None:
@@ -115,9 +131,9 @@ def test_private_identity_has_official_companion_shape() -> None:
 
 
 def test_weber_discovery_matches_company_ids_and_names() -> None:
-    assert _is_weber(SimpleNamespace(manufacturer_data={0x0DF2: b"x"}, name="Hub"))
-    assert _is_weber(SimpleNamespace(manufacturer_data={}, name="Weber Connect"))
-    assert not _is_weber(SimpleNamespace(manufacturer_data={1: b"x"}, name="Speaker"))
+    assert classify_discovery(SimpleNamespace(manufacturer_data={0x0DF2: b"x"}, name="Hub"))
+    assert classify_discovery(SimpleNamespace(manufacturer_data={}, name="Weber Connect"))
+    assert not classify_discovery(SimpleNamespace(manufacturer_data={1: b"x"}, name="Speaker"))
 
 
 def test_normalized_state_contains_grill_temperature_and_probe_slots() -> None:

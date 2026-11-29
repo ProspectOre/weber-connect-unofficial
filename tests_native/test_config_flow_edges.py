@@ -21,7 +21,6 @@ from custom_components.weber_connect.config_flow import (
     OptionsFlow,
     WeberCloudAssociationPending,
     WeberConnectConfigFlow,
-    _is_weber,
 )
 from custom_components.weber_connect.const import (
     CONF_CONNECTION,
@@ -30,6 +29,7 @@ from custom_components.weber_connect.const import (
 )
 from custom_components.weber_connect.models import CompanionIdentity, PairingResult
 from custom_components.weber_connect.options import ConnectionMode, WeberOptions
+from custom_components.weber_connect.transport_family import classify_discovery
 from custom_components.weber_connect.weber_cloud import CloudConfig, WeberCloudError
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
@@ -79,20 +79,20 @@ def flow(hass: object) -> WeberConnectConfigFlow:
 
 def test_weber_detection_and_discovery_labels_cover_adapter_and_proxy_paths(hass: object) -> None:
     instance = flow(hass)
-    assert _is_weber(SimpleNamespace(manufacturer_data={0x0DF2: b"x"}, name="Unknown"))
-    assert _is_weber(SimpleNamespace(manufacturer_data={}, name="Weber Connect Hub"))
-    assert _is_weber(SimpleNamespace(manufacturer_data=None, name="SmokeFire 0638"))
-    assert _is_weber(SimpleNamespace(manufacturer_data={}, name="SMOKEFIRE-1A2B"))
-    assert not _is_weber(SimpleNamespace(manufacturer_data={}, name="SmokeFirefly"))
-    assert not _is_weber(SimpleNamespace(manufacturer_data={}, name="SmokeFireplace"))
-    assert not _is_weber(SimpleNamespace(manufacturer_data={}, name="Smoke detector"))
-    assert not _is_weber(SimpleNamespace(manufacturer_data={}, name="June Oven"))
-    assert not _is_weber(SimpleNamespace(manufacturer_data={}, name="Connect headphones"))
-    assert not _is_weber(SimpleNamespace(manufacturer_data={}, name="Other"))
+    assert classify_discovery(SimpleNamespace(manufacturer_data={0x0DF2: b"x"}, name="Unknown"))
+    assert classify_discovery(SimpleNamespace(manufacturer_data={}, name="Weber Connect Hub"))
+    assert classify_discovery(SimpleNamespace(manufacturer_data=None, name="SmokeFire 0638"))
+    assert classify_discovery(SimpleNamespace(manufacturer_data={}, name="SMOKEFIRE-1A2B"))
+    assert not classify_discovery(SimpleNamespace(manufacturer_data={}, name="SmokeFirefly"))
+    assert not classify_discovery(SimpleNamespace(manufacturer_data={}, name="SmokeFireplace"))
+    assert not classify_discovery(SimpleNamespace(manufacturer_data={}, name="Smoke detector"))
+    assert not classify_discovery(SimpleNamespace(manufacturer_data={}, name="June Oven"))
+    assert not classify_discovery(SimpleNamespace(manufacturer_data={}, name="Connect headphones"))
+    assert not classify_discovery(SimpleNamespace(manufacturer_data={}, name="Other"))
 
     direct = SimpleNamespace(address=ADDRESS, name=None, source="")
     assert instance._discovery_path(direct) == "Home Assistant Bluetooth"
-    assert instance._discovery_label(direct) == f"Weber hub {ADDRESS}"
+    assert instance._discovery_label(direct) == f"Bluetooth device ({ADDRESS})"
 
     proxy = SimpleNamespace(address=ADDRESS, name="Weber Hub", source="proxy-source")
     scanner = SimpleNamespace(name="Patio Proxy")
@@ -187,7 +187,8 @@ async def test_smokefire_auto_and_manual_discovery_share_identity_filter(hass: o
     assert result["step_id"] == "user"
     assert result["data_schema"].schema
     assert next(iter(result["data_schema"].schema.values())).container == {
-        ADDRESS: "SmokeFire 0638"
+        ADDRESS: "SmokeFire 0638",
+        "check_nearby": "Check a nearby Bluetooth device",
     }
 
 
@@ -533,18 +534,24 @@ async def test_unload_failure_keeps_transport_running(hass: object) -> None:
 
 
 @pytest.mark.asyncio
-async def test_selected_hub_disappearing_keeps_confirmation_recoverable(hass: object) -> None:
+async def test_selected_hub_disappearing_discards_stale_evidence(hass: object) -> None:
     instance = flow(hass)
     instance.async_set_unique_id = AsyncMock()
-    instance._abort_if_unique_id_configured = MagicMock()
+    instance._address = "11:11:11:11:11:11"
+    instance._transport_evidence = classify_discovery(
+        SimpleNamespace(name="Weber Connect Hub", manufacturer_data={})
+    )
+    instance._identity = IDENTITY
     with patch(
         "custom_components.weber_connect.config_flow.bluetooth.async_discovered_service_info",
         return_value=[],
     ):
         result = await instance.async_step_user({"address": ADDRESS})
-    assert result["step_id"] == "confirm"
-    assert instance._address == ADDRESS
-    assert result["description_placeholders"]["path"] == "Home Assistant Bluetooth"
+    assert result["step_id"] == "no_devices"
+    assert instance._address is None
+    assert instance._transport_evidence is None
+    assert instance._identity is None
+    instance.async_set_unique_id.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -68,13 +68,15 @@ def test_legacy_advertisement_models(model_id: int, model: str) -> None:
     assert extended.sku == "SKU"
 
 
-def test_name_only_smokefire_and_hub_remain_provisional_saber() -> None:
+def test_legacy_product_names_are_discovery_hints_only() -> None:
     for name in ("SmokeFire 0638", "Connect Hub", "Weber Connect Hub", "Weber Hub"):
         evidence = classify_discovery(SimpleNamespace(name=name, manufacturer_data={}))
-        assert evidence.family is TransportFamily.SABER
-        assert evidence.qualification is Qualification.NAME_ONLY
-        adapter_for(evidence).require_pairing_support(evidence)
-    assert classify_advertisement({}, "SmokeFireplace").family is TransportFamily.UNKNOWN
+        assert evidence.family is TransportFamily.UNKNOWN
+        assert evidence.qualification is Qualification.NEEDS_GATT
+        assert evidence.verify_gatt_family
+        with pytest.raises(ProtocolQualificationRequired):
+            adapter_for(evidence).require_pairing_support(evidence)
+    assert classify_discovery(SimpleNamespace(name="SmokeFireplace", manufacturer_data={})) is None
     with pytest.raises(ProtocolQualificationRequired):
         SaberAdapter().require_pairing_support(
             classify_advertisement({SILABS_COMPANY_ID: _silabs_payload()})
@@ -88,14 +90,15 @@ def test_legacy_bad_payload_never_selects_transport(payload: bytes) -> None:
 
 def test_legacy_unknown_id_and_conflicting_company_ids_are_unqualified() -> None:
     unknown = classify_advertisement({JUNE_COMPANY_ID: b"\x09"})
-    assert unknown.qualification is Qualification.UNKNOWN_CONTROLLER
+    assert unknown.qualification is Qualification.NEEDS_GATT
     conflict = classify_advertisement({JUNE_COMPANY_ID: b"\x01", SILABS_COMPANY_ID: b"\x00"})
     assert conflict.qualification is Qualification.INVALID_ADVERTISEMENT
     with pytest.raises(ProtocolQualificationRequired):
         adapter_for(unknown).require_pairing_support(unknown)
-    assert classify_advertisement({JUNE_COMPANY_ID: b"\x01"}, "SmokeFire EX4").model == (
-        "smokefire"
+    recognized = classify_discovery(
+        SimpleNamespace(name="SmokeFire EX4", manufacturer_data={JUNE_COMPANY_ID: b"\x01"})
     )
+    assert recognized.model == "saber"
     assert (
         classify_service_shapes(unknown, {APPLIANCE_SERVICE_UUID: set()}).family
         is TransportFamily.UNKNOWN
@@ -107,7 +110,7 @@ def _silabs_payload(schema: int = 1) -> bytes:
 
 
 def test_silabs_schema_and_sku_need_gatt_not_a_name_guess() -> None:
-    evidence = classify_advertisement({SILABS_COMPANY_ID: _silabs_payload()}, "Genesis")
+    evidence = classify_advertisement({SILABS_COMPANY_ID: _silabs_payload()})
     assert evidence.family is TransportFamily.SILABS_UNRESOLVED
     assert evidence.qualification is Qualification.NEEDS_GATT
     assert evidence.schema == 1
@@ -165,7 +168,7 @@ def test_silabs_appliance_pairing_requires_matching_family_and_qualification(
 
 @pytest.mark.parametrize("model_id", [16, 17])
 def test_legacy_portable_ids_require_portable_gatt(model_id: int) -> None:
-    evidence = classify_advertisement({JUNE_COMPANY_ID: bytes((model_id,))}, "SmokeFire")
+    evidence = classify_advertisement({JUNE_COMPANY_ID: bytes((model_id,))})
     assert evidence.family is TransportFamily.PORTABLE
     assert evidence.qualification is Qualification.NEEDS_GATT
     portable = classify_service_shapes(
@@ -362,13 +365,15 @@ async def test_qualification_failures_never_start_cloud_or_pairing(hass: object)
     with pytest.raises(WeberBluetoothError, match="evidence is missing"):
         flow._start_pairing()
     flow._transport_evidence = classify_advertisement({JUNE_COMPANY_ID: b"\x09"})
-    with pytest.raises(WeberBluetoothError, match="unknown_controller"):
+    with pytest.raises(WeberBluetoothError, match="needs_gatt"):
         flow._start_pairing()
 
 
 @pytest.mark.parametrize("name", ["SmokeFire EX4", "SmokeFireGarbage"])
 def test_marketing_name_cannot_override_unknown_manufacturer_model(name: str) -> None:
-    evidence = classify_advertisement({JUNE_COMPANY_ID: b"\xff"}, name)
+    evidence = classify_discovery(
+        SimpleNamespace(name=name, manufacturer_data={JUNE_COMPANY_ID: b"\xff"})
+    )
     assert evidence.family is TransportFamily.UNKNOWN
     with pytest.raises(ProtocolQualificationRequired):
         adapter_for(evidence).require_pairing_support(evidence)

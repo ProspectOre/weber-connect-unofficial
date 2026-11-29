@@ -13,7 +13,7 @@ phone secret, MQTT broker or packet capture is required.
 | Channel | Use it for | What's available |
 | --- | --- | --- |
 | [Stable 3.2.2](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.2.2) | Everyday use | Physically approved Bluetooth setup and read-only Weber Cloud readings on supported controllers. The original Smart Grilling Hub is the main supported device. |
-| [Beta 3.3.0rc14](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.3.0rc14) | Opt-in hardware testing | Updated setup for built-in controllers, read-only probe targets when reported, and a fix for SmokeFire fuel going unknown between reports. One EP thermometer completed USB setup and resumed fresh readings after restart. |
+| [Beta 3.3.0rc15](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.3.0rc15) | Opt-in hardware testing | Finds name-only Searwood controllers and lets you check an unlisted Bluetooth device. Setup checks the Bluetooth services before pairing. The beta also includes read-only probe targets and the SmokeFire fuel fix. |
 
 Stable 3.3.0 is waiting on the physical acceptance checks, including a
 one-hour Connect Hub run with no update gap over 30 seconds. See
@@ -36,8 +36,8 @@ Install Weber Connect Unofficial through HACS:
 1. Select the button above to open this repository in HACS, then choose
    **Download**. If HACS cannot find the repository, use the manual fallback below.
 2. Restart Home Assistant when HACS prompts you.
-3. Open **Settings → Devices & services**. Select the discovered Weber hub, or
-   choose **Add integration → Weber Connect Unofficial**.
+3. Open **Settings → Devices & services**. Select the discovered Weber
+   controller, or choose **Add integration → Weber Connect Unofficial**.
 4. Before closing the Weber app, turn off Bluetooth on that phone or tablet and
    confirm the hub still appears online through Wi-Fi. Leave Bluetooth off.
    Initial setup always needs Home Assistant internet access and a working
@@ -48,8 +48,10 @@ Install Weber Connect Unofficial through HACS:
 6. Wake the hub and continue setup. Approval happens on the physical hub, not
    in the Weber app. On a standalone Smart Grilling Hub, wait for all four
    probe indicators to light, then press down once on the top/display within
-   60 seconds. On a grill controller, press its dial or confirmation control
-   when prompted.
+   60 seconds. If this is an EP-series WiFi Thermometer and its display shows
+   three dashes, press the power button once. This was confirmed on SKU 4553721
+   with firmware 1.4.5_200. For other grill controllers, use the dial or
+   confirmation control when prompted.
 7. Home Assistant checks Weber Cloud for up to five minutes. After setup
    completes, turn Bluetooth back on and reopen the Weber app.
 

@@ -3,15 +3,22 @@
   "config": {
     "progress": {
       "preparing_companion": "**Step 1 of 3 · Preparing your connection.** This usually takes a few seconds. No action is needed yet.",
-      "approve_hub": "**Step 2 of 3 · Connecting and pairing with {name}.** Using {path}. An active proxy may take up to 90 seconds to establish the Bluetooth connection; reaching this screen does not mean an approval request has reached the device.\n\nWhen the device requests approval:\n\n**Standalone hub:** when all four probe lights turn on, press down once on the top/display within 60 seconds.\n\n**Grill controller:** use its dial or confirmation control when prompted.\n\nIf no prompt appears, wait for the result. The error screen offers a support report with the connection milestones.",
+      "approve_hub": "**Step 2 of 3 · Connecting and pairing with {name}.** Using {path}. An active proxy may take up to 90 seconds to establish the Bluetooth connection; reaching this screen does not mean an approval request has reached the device.\n\nWhen the device requests approval:\n\n**Standalone hub:** when all four probe lights turn on, press down once on the top/display within 60 seconds.\n\n**EP-series WiFi Thermometer:** if its display shows three dashes, press its power button once.\n\n**Other grill controllers:** use the dial or confirmation control when prompted.\n\nIf the device does not show its approval indicator, wait for the result. The error screen offers a support report with the connection milestones.",
       "finishing_setup": "**Step 3 of 3 · Connecting to Weber Cloud · {remaining} remaining.** Physical approval is complete. No further button press is needed; this screen advances automatically."
     },
     "step": {
       "user": {
         "title": "Choose your Weber hub",
-        "description": "Select the hub you want to add. The route shown beside it tells you which local Bluetooth adapter or active ESPHome proxy currently sees it.",
+        "description": "Select the hub you want to add. The route shown beside it tells you which local Bluetooth adapter or active ESPHome proxy currently sees it. If your device is missing, choose **Check a nearby Bluetooth device**.",
         "data": {
           "address": "Weber hub"
+        }
+      },
+      "nearby_device": {
+        "title": "Check a nearby Bluetooth device",
+        "description": "Select your Weber controller. The list can contain other products. Home Assistant checks the selected device's Bluetooth services before asking you to pair.",
+        "data": {
+          "address": "Bluetooth device"
         }
       },
       "no_devices": {
@@ -19,12 +26,13 @@
         "description": "Initial setup requires a connectable Bluetooth path, even if you plan to use Weber Cloud afterward. Fully close the Weber app and turn off Bluetooth on every phone or tablet that uses the hub. Wake the hub, keep it near Home Assistant or an active ESPHome Bluetooth proxy with a free connection slot, then search again.",
         "menu_options": {
           "search_again": "Search again",
+          "nearby_device": "Check a nearby Bluetooth device",
           "support": "Get help / report a problem"
         }
       },
       "confirm": {
         "title": "Connect {name}",
-        "description": "For a grill, initial setup requires working internet access from Home Assistant. Portable probes use local Bluetooth readings.\n\nBefore continuing:\n\n1. Fully close the Weber app on every phone or tablet that uses this device. For a grill, turn phone/tablet Bluetooth off and confirm the grill remains online through Wi-Fi.\n2. Wake the device. Home Assistant will connect through **{path}**.\n\nA grill will request approval on its physical controller and then complete the Weber Cloud check. Portable probes need a local reading. New controller support still requires hardware validation for the exact model and firmware."
+        "description": "Setup checks that this device has a supported Bluetooth protocol. Grill setup also requires internet access from Home Assistant.\n\nBefore continuing:\n\n1. Fully close the Weber app on every phone or tablet that uses this device. For a grill, turn phone/tablet Bluetooth off and confirm the grill remains online through Wi-Fi.\n2. Wake the device. Home Assistant will connect through **{path}**.\n\nA grill will request approval on its physical controller and then complete the Weber Cloud check. Direct Bluetooth setup for portable probes is unavailable. New controller support still requires hardware validation for the exact model and firmware."
       },
       "pairing_failed": {
         "title": "Pairing did not finish",

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-import re
 from collections.abc import Coroutine
 from typing import Any, cast
 
@@ -39,8 +38,8 @@ from .const import (
     CONF_PROBE_NAME_PREFIX,
     CONF_PROBES,
     CONF_TRANSPORT_FAMILY,
+    CONF_VERIFY_GATT_FAMILY,
     DOMAIN,
-    WEBER_COMPANY_IDS,
 )
 from .entity import known_probe_numbers
 from .models import CompanionIdentity, PairingResult
@@ -56,7 +55,12 @@ from .support import (
     report_placeholders,
     support_report,
 )
-from .transport_family import Qualification, TransportEvidence, TransportFamily, classify_discovery
+from .transport_family import (
+    Qualification,
+    TransportEvidence,
+    TransportFamily,
+    classify_discovery,
+)
 from .weber_cloud import (
     CloudConfig,
     WeberCloudClient,
@@ -70,10 +74,8 @@ _CLOUD_ASSOCIATION_MAX_WAIT = 300.0
 _CLOUD_ASSOCIATION_POLL_INTERVAL = 10.0
 _CLOUD_PROGRESS_REFRESH_INTERVAL = 1.0
 _CLOUD_REQUEST_TIMEOUT = 5.0
-_WEBER_NAME_RE = re.compile(
-    r"^(?:weber(?: connect| smart| grill)?|connect hub|smokefire)(?:\b|[-_ ])",
-    re.IGNORECASE,
-)
+_CHECK_NEARBY = "check_nearby"
+_REPAIR_SOURCES = (config_entries.SOURCE_REAUTH, config_entries.SOURCE_RECONFIGURE)
 
 
 class WeberCloudAssociationPending(WeberCloudError):
@@ -84,14 +86,6 @@ def _monotonic_time() -> float:
     """Return event-loop time through one testable boundary."""
 
     return asyncio.get_running_loop().time()
-
-
-def _is_weber(info: Any) -> bool:
-    manufacturer_data = getattr(info, "manufacturer_data", {}) or {}
-    if any(company_id in WEBER_COMPANY_IDS for company_id in manufacturer_data):
-        return True
-    name = str(getattr(info, "name", "") or "").strip()
-    return _WEBER_NAME_RE.match(name) is not None
 
 
 class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -157,26 +151,41 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             family = TransportFamily(entry.data.get(CONF_TRANSPORT_FAMILY, TransportFamily.SABER))
         except ValueError:
             family = TransportFamily.UNKNOWN
+        verify_gatt_family = entry.data.get(CONF_VERIFY_GATT_FAMILY) is True
+        qualification = (
+            Qualification.PAIRING_READY
+            if family is TransportFamily.SABER
+            else Qualification.UNKNOWN_CONTROLLER
+        )
+        if family is TransportFamily.SILABS_APPLIANCE or (
+            family is TransportFamily.SABER and verify_gatt_family
+        ):
+            qualification = Qualification.NEEDS_GATT
         self._transport_evidence = TransportEvidence(
             family=family,
-            qualification=Qualification.PAIRING_READY
-            if family is TransportFamily.SABER
-            else Qualification.UNKNOWN_CONTROLLER,
+            qualification=qualification,
             company_id=entry.data.get(CONF_MANUFACTURER_ID),
             schema=entry.data.get(CONF_MANUFACTURER_SCHEMA),
             model_id=entry.data.get(CONF_MODEL_ID),
+            verify_gatt_family=verify_gatt_family,
         )
-        try:
-            visible = bluetooth.async_discovered_service_info(self.hass, connectable=True)
-        except RuntimeError:
-            # Reauthentication can be opened before Home Assistant's Bluetooth
-            # manager starts. The persisted family remains the conservative
-            # fallback until a current advertisement is available.
-            visible = []
-        for discovered in visible:
-            if getattr(discovered, "address", None) == self._address and _is_weber(discovered):
-                self._transport_evidence = classify_discovery(discovered)
-                break
+        if not verify_gatt_family:
+            try:
+                visible = bluetooth.async_discovered_service_info(self.hass, connectable=True)
+            except RuntimeError:
+                # Bluetooth may still be starting. Keep the stored fallback.
+                visible = []
+            for discovered in visible:
+                if discovered.address != self._address or not getattr(
+                    discovered, "connectable", True
+                ):
+                    continue
+                current_evidence = classify_discovery(discovered)
+                if current_evidence is not None and (
+                    current_evidence.company_id is not None or family is TransportFamily.UNKNOWN
+                ):
+                    self._transport_evidence = current_evidence
+                    break
         await self.async_set_unique_id(entry.unique_id)
         self.context["title_placeholders"] = {"name": self._name}
         return await self.async_step_reauth_confirm()
@@ -195,52 +204,72 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_bluetooth(
         self, discovery_info: BluetoothServiceInfoBleak
     ) -> ConfigFlowResult:
-        """Handle discovery from a local adapter or active ESPHome proxy."""
-
-        if not _is_weber(discovery_info) or not getattr(discovery_info, "connectable", True):
+        """Use the same candidate evidence for automatic and manual setup."""
+        evidence = classify_discovery(discovery_info)
+        if evidence is None or not getattr(discovery_info, "connectable", True):
             return self.async_abort(reason="not_supported")
-        await self.async_set_unique_id(discovery_info.address)
-        self._abort_if_unique_id_configured()
-        self._address = discovery_info.address
-        self._name = discovery_info.name or self._name
-        self._transport_evidence = classify_discovery(discovery_info)
-        self._connection_path = self._discovery_path(discovery_info)
-        self.context["title_placeholders"] = {"name": self._name}
-        return await self.async_step_confirm()
+        return await self._select_controller(discovery_info, evidence)
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """List Weber hubs currently visible to Home Assistant."""
+        """List recognized candidates and offer a check for an unlisted device."""
+        if user_input is not None and user_input[CONF_ADDRESS] == _CHECK_NEARBY:
+            return await self.async_step_nearby_device()
+        return await self._choose_controller(user_input, nearby=False)
 
-        discovered_info = {
-            info.address: info
-            for info in bluetooth.async_discovered_service_info(self.hass, connectable=True)
-            if _is_weber(info) and getattr(info, "connectable", True)
-        }
+    async def async_step_nearby_device(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Inspect a device chosen by the user even without discovery hints."""
+        if self.source in _REPAIR_SOURCES:
+            return await self._async_begin_repair()
+        return await self._choose_controller(user_input, nearby=True)
+
+    async def _choose_controller(
+        self, user_input: dict[str, Any] | None, *, nearby: bool
+    ) -> ConfigFlowResult:
+        candidates = {}
+        for info in bluetooth.async_discovered_service_info(self.hass, connectable=True):
+            if not getattr(info, "connectable", True):
+                continue
+            evidence = classify_discovery(info, selected_by_user=nearby)
+            if evidence is not None:
+                candidates[info.address] = (info, evidence)
         if user_input is not None:
-            self._address = str(user_input[CONF_ADDRESS])
-            selected = discovered_info.get(self._address)
+            selected = candidates.get(user_input[CONF_ADDRESS])
             if selected is not None:
-                self._name = selected.name or self._name
-                self._connection_path = self._discovery_path(selected)
-                self._transport_evidence = classify_discovery(selected)
-            self.context["title_placeholders"] = {"name": self._name}
-            await self.async_set_unique_id(self._address)
-            self._abort_if_unique_id_configured()
-            return await self.async_step_confirm()
-        if not discovered_info:
+                return await self._select_controller(*selected)
+            # A scanner can expire an advertisement between listing and
+            # submission. Rebuild choices without carrying the previous identity.
+            self._reset_setup()
+        if not candidates:
             return await self.async_step_no_devices()
-        discovered = {
-            address: self._discovery_label(info) for address, info in discovered_info.items()
+        choices = {
+            address: self._discovery_label(info) for address, (info, _) in candidates.items()
         }
+        if not nearby:
+            choices[_CHECK_NEARBY] = "Check a nearby Bluetooth device"
         return self.async_show_form(
-            step_id="user",
-            data_schema=cast(Any, vol.Schema({vol.Required(CONF_ADDRESS): vol.In(discovered)})),
+            step_id="nearby_device" if nearby else "user",
+            data_schema=cast(Any, vol.Schema({vol.Required(CONF_ADDRESS): vol.In(choices)})),
         )
+
+    async def _select_controller(
+        self, info: BluetoothServiceInfoBleak, evidence: TransportEvidence
+    ) -> ConfigFlowResult:
+        await self.async_set_unique_id(info.address)
+        self._abort_if_unique_id_configured()
+        self._reset_setup()
+        self._address = info.address
+        self._name = info.name or "Bluetooth device"
+        self._transport_evidence = evidence
+        self._connection_path = self._discovery_path(info)
+        self.context["title_placeholders"] = {"name": self._name}
+        return await self.async_step_confirm()
 
     def _discovery_label(self, info: Any) -> str:
         """Describe the hub and the Home Assistant path that can reach it."""
 
-        name = str(getattr(info, "name", "") or f"Weber hub {info.address}")
+        name = info.name or f"Bluetooth device ({info.address})"
         scanner_name = self._discovery_path(info)
         if scanner_name == "Home Assistant Bluetooth":
             return name
@@ -266,7 +295,7 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self._show_error_menu(
             step_id="no_devices",
-            menu_options=["search_again"],
+            menu_options=["search_again", "nearby_device"],
         )
 
     async def async_step_search_again(
@@ -430,6 +459,7 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._silabs_signing_keys,
                 progress_callback=self._support_journal.record,
                 connection_callback=record_connected_path,
+                verify_gatt_family=evidence.verify_gatt_family,
             )
         else:
             pairing = async_pair(
@@ -438,6 +468,7 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._identity,
                 progress_callback=self._support_journal.record,
                 connection_callback=record_connected_path,
+                verify_gatt_family=evidence.verify_gatt_family,
             )
         self._pairing_task = self.hass.async_create_task(pairing)
 
@@ -564,6 +595,8 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         evidence = self._transport_evidence
         if evidence is not None:
             entry_data[CONF_TRANSPORT_FAMILY] = evidence.family.value
+            if evidence.verify_gatt_family:
+                entry_data[CONF_VERIFY_GATT_FAMILY] = True
             if evidence.company_id is not None:
                 entry_data[CONF_MANUFACTURER_ID] = evidence.company_id
             if evidence.schema is not None:
@@ -749,6 +782,8 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if evidence is not None
             else None
         )
+        if evidence is not None and evidence.gatt_markers is not None:
+            self._support_snapshot["protocol"]["gatt_markers"] = list(evidence.gatt_markers)
         self._support_menu_options = [*menu_options, "support"]
         self._support_error_placeholders = description_placeholders
         return self.async_show_menu(
@@ -787,7 +822,7 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Return to discovery without leaving a dead-end flow."""
 
         self._reset_setup()
-        if self.source in (config_entries.SOURCE_REAUTH, config_entries.SOURCE_RECONFIGURE):
+        if self.source in _REPAIR_SOURCES:
             return await self._async_begin_repair()
         return await self.async_step_user()
 
@@ -797,7 +832,7 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Restart discovery and generate a fresh identity on the next attempt."""
 
         self._reset_setup()
-        if self.source in (config_entries.SOURCE_REAUTH, config_entries.SOURCE_RECONFIGURE):
+        if self.source in _REPAIR_SOURCES:
             return await self._async_begin_repair()
         return await self.async_step_user()
 
@@ -849,7 +884,7 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if self._entry_data is None:
             return await self.async_step_setup_failed()
-        if self.source in (config_entries.SOURCE_REAUTH, config_entries.SOURCE_RECONFIGURE):
+        if self.source in _REPAIR_SOURCES:
             entry = self._get_repair_entry()
             if self._entry_data[CONF_ADDRESS] != entry.data[CONF_ADDRESS] or self._entry_data.get(
                 CONF_APPLIANCE_ID
