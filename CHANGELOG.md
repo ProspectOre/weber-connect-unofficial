@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.0rc15 — Product-independent controller discovery candidate
+
+- Identify Weber devices through valid manufacturer data, Weber service UUIDs, and scoped name hints. The opt-in **Check a nearby Bluetooth device** selector can surface devices with no known hint. Identification does not authorize setup writes. Recheck strict, protocol-specific GATT qualification on the selected connection before pairing, reauthentication, or reconfiguration. Unknown June-protocol IDs receive no guessed model identity. Ambiguous markers and shared-only service shapes remain blocked. The generic Silicon Labs OTA UUID is excluded from automatic Weber recognition. All new name-only candidates, including Hub and SmokeFire, receive the same read-only GATT qualification before setup writes. Existing detected or paired entries retain their established family when only a name hint is available. Qualified GATT markers appear in support reports as `protocol.gatt_markers`. [RC15 validation record](docs/validation/3.3.0rc15-readiness.md)
+- The November 28 EP WiFi Thermometer follow-up is recorded against RC14. On the reported second attempt, pressing the power button once while three dashes were displayed let setup complete. This was not an RC15 trial and did not include a restart test.
+
 ## 3.3.0rc14 — EP thermometer greeting and Bluetooth diagnostics
 
 - After physical approval, handle the thermometer's short greeting acknowledgement

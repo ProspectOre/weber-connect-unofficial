@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INTEGRATION = ROOT / "custom_components" / "weber_connect"
-VERSION = "3.3.0rc14"
+VERSION = "3.3.0rc15"
 # A presentation-only release may reuse evidence for an unchanged runtime. Keep
 # each exception keyed to the exact release so changing VERSION automatically
 # requires matching fresh evidence unless a new exception is deliberately added.
@@ -271,13 +271,11 @@ def check_translations() -> None:
             )
         if not isinstance(issue.get("title"), str) or not isinstance(issue.get("fix_flow"), dict):
             fail(f"issue translation {issue_key} must define title and fix_flow")
+    confirm = translations["config"]["step"]["confirm"]["description"].lower()
+    if "internet access" not in confirm:
+        fail("setup confirmation must explain that internet access is required")
     text = json.dumps(translations).lower()
-    for phrase in (
-        "fully close the weber app",
-        "initial setup requires working internet access",
-        "active proxy",
-        "weber cloud",
-    ):
+    for phrase in ("fully close the weber app", "active proxy", "weber cloud"):
         if phrase not in text:
             fail(f"setup copy is missing required guidance: {phrase}")
 

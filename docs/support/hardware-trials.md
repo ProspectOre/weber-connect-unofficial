@@ -20,12 +20,19 @@ down failures. A normal cook or probe session is enough to contribute. See the
   and restart Home Assistant. Keep entries that already worked on stable.
   If setup used beta-only support, the device may need the beta to load.
 
+If your controller is missing from the setup list, choose **Check a nearby
+Bluetooth device** and select your own controller. Home Assistant checks its
+Bluetooth services before asking you to pair. If setup stops at the
+compatibility screen, share the reviewed support report and the controller
+model and firmware.
+
 ## What helps most
 
 | Device | Useful check | Where to report |
 | --- | --- | --- |
 | EP-series WiFi Thermometer, SKU 4553721 | RC14 pairing, live readings, and restart recovery passed on USB with firmware 1.4.5_200. Keep a working entry. If you are already setting up over ESPHome, share whether approval, setup, and fresh readings work. | [#59](https://github.com/ProspectOre/weber-connect-unofficial/issues/59) |
-| Searwood 600 | With the existing entry, check whether HA reconnects at power-up and updates grill temperature and both probes during a normal beta cook with the Weber app open. Report which probe targets or other fields appear in each app. | [#96](https://github.com/ProspectOre/weber-connect-unofficial/issues/96) |
+| Searwood 600, new setup | Try discovery first. If the controller is missing, choose **Check a nearby Bluetooth device**. Report the last setup step reached and share the reviewed support report if setup stops. | [#104](https://github.com/ProspectOre/weber-connect-unofficial/issues/104) |
+| Searwood 600, existing entry | Check whether HA reconnects at power-up and updates grill and probe temperatures during a normal beta cook with the Weber app open. | [#96](https://github.com/ProspectOre/weber-connect-unofficial/issues/96) |
 | SmokeFire EX4 Gen 2 | During a normal beta cook, watch for fuel going unknown while temperatures still update, false idle, or connection gaps. | [#71](https://github.com/ProspectOre/weber-connect-unofficial/pull/71) |
 | Genesis with built-in controller | For a pending setup retry on the beta, report the model and firmware, whether the approval prompt appeared, and the last step reached. | [#65](https://github.com/ProspectOre/weber-connect-unofficial/issues/65) |
 | Connect Smart Grilling Hub or another model | Check fresh readings, app coexistence, and recovery after restart. If you run it for an hour, include the runtime and longest gap you observed. | [Compatibility form](https://github.com/ProspectOre/weber-connect-unofficial/issues/new?template=compatibility_report.yml) |
@@ -55,3 +62,21 @@ reported state and sends no ignition, cook, target, Wi-Fi, or mode commands.
 Stop the trial if the grill behaves unexpectedly
 or you are unsure how to operate it safely. Direct portable Bluetooth probe
 setup remains blocked until peer authentication is verified.
+
+## EP-series WiFi Thermometer approval observation
+
+For WiFi Thermometer SKU 4553721 with firmware 1.4.5_200, two RC14 testers
+confirmed local-adapter pairing. One ASUS USB-BT500 setup completed with the
+probe connected, delivered changing readings, and resumed readings after a Home
+Assistant restart. [First RC14 result](https://github.com/ProspectOre/weber-connect-unofficial/issues/59#issuecomment-7212078167)
+
+A second tester saw three dashes after selecting Submit. Leaving the device
+untouched led to an `APP` display and a failed setup. On the next attempt, one
+press of the power button while the three dashes were displayed completed
+pairing. The internal grill thermometer was disconnected during setup, and
+readings resumed after the WiFi Thermometer was returned to the grill. The
+second tester has not yet reported a restart test. [Second RC14 result](https://github.com/ProspectOre/weber-connect-unofficial/issues/59#issuecomment-7241653350)
+
+These observations support the power-button instruction only when an EP-series
+WiFi Thermometer shows three dashes. They do not establish approval behavior
+for other thermometer models or controller families.

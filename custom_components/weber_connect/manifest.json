@@ -12,6 +12,14 @@
     },
     {
       "connectable": true,
+      "service_uuid": "01014a75-6e65-81de-a4b2-940b4c6f6b69"
+    },
+    {
+      "connectable": true,
+      "service_uuid": "a9ad69c3-ef84-490c-9749-b93f9165b477"
+    },
+    {
+      "connectable": true,
       "local_name": "WEBER*"
     },
     {
@@ -25,6 +33,18 @@
     {
       "connectable": true,
       "local_name": "smokefire*"
+    },
+    {
+      "connectable": true,
+      "local_name": "SEARWOOD*"
+    },
+    {
+      "connectable": true,
+      "local_name": "Searwood*"
+    },
+    {
+      "connectable": true,
+      "local_name": "searwood*"
     }
   ],
   "codeowners": ["@ProspectOre"],
@@ -36,5 +56,5 @@
   "issue_tracker": "https://github.com/ProspectOre/weber-connect-unofficial/issues",
   "loggers": ["bleak_retry_connector"],
   "requirements": ["websockets==17.3"],
-  "version": "3.3.0rc14"
+  "version": "3.3.0rc15"
 }

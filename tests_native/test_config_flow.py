@@ -198,7 +198,7 @@ async def test_user_flow_explains_when_no_hub_is_visible(hass: object) -> None:
         )
     assert result["type"] is FlowResultType.MENU
     assert result["step_id"] == "no_devices"
-    assert result["menu_options"] == ["search_again", "support"]
+    assert result["menu_options"] == ["search_again", "nearby_device", "support"]
 
 
 @pytest.mark.asyncio

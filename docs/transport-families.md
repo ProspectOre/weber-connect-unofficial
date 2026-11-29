@@ -7,22 +7,34 @@ Saber and SiLabs appliances can share the `3103` command and `3108` response
 characteristics while using different transport headers. Product names and a
 usable GATT table alone cannot choose a frame parser.
 
-## Integration behavior
+## Discovery and pairing
 
-Automatic and manual discovery use the same advertisement classifier. Legacy
-model IDs `1, 2, 5, 6, 7, 8` select the existing Saber pairing adapter. A
-legacy model ID `16` or `17` marks a portable probe candidate and requires a
-portable GATT table before its separate adapter is selected. A
-recognized SmokeFire or Hub name without manufacturer data remains a provisional
-Saber candidate for backward compatibility; the existing GATT and strict frame
-checks still apply. Unknown or malformed company payloads are never sent a
-pairing command.
+Automatic and manual setup recognize candidates from the Weber company IDs,
+the proprietary appliance and probe service UUIDs, or recognizable names.
+Select **Check a nearby Bluetooth device** to inspect a controller that is
+missing from the usual list. Home Assistant uses its existing scanner and
+connects only to the device you select.
 
-SiLabs schema versions `0..3` and minimum payload length 13 qualify the
-advertisement. A read-only GATT check then selects appliance service `0101…`
-with usable `3103`/`3108`, or portable service `a9ad69c3…` with its temperature
-characteristic. Ambiguous or incomplete services remain unqualified. This check
-does not write to a device or register a cloud companion.
+A model name or unrecognized model ID can help find a candidate. An unknown
+protocol requires a read-only GATT check before cloud registration or pairing.
+Saber and SiLabs share the Weber appliance service and its command and response
+channels. The GATT-only path requires both Saber markers (a writable session
+characteristic and notifications) or the SiLabs OTA service alongside those
+Weber channels. The OTA service by itself cannot identify a Weber product.
+Shared-only or conflicting layouts remain unqualified. The same check applies
+to all new name-only setups. An existing pairing retains its proven transport
+when only a name hint is available.
+
+The pairing connection rechecks the GATT evidence for entries qualified this
+way. Reconfigure and reauthentication keep that requirement even when the
+advertisement has expired. The setup report includes the GATT marker names. If a proxy returns the
+appliance service without its mandatory channels, setup can clear the GATT
+cache and reconnect before attempting pairing.
+
+Recognized legacy model IDs select the established Saber path. A valid
+SiLabs advertisement supplies the protocol family and the GATT table
+distinguishes an appliance from a portable probe. Portable probe readings
+still require authenticated peer setup before direct Bluetooth use.
 
 The SiLabs adapter uses a seven-byte header and a source-backed authenticated
 setup flow: P-256 pairing request, physical confirmation response, ECDH plus
@@ -82,9 +94,9 @@ used by the separate JOSL path. All tests here use synthetic peers and frames.
 
 ## Hardware gates
 
-The code provides first-class classification and explicit adapter boundaries;
-it does **not** claim physical SiLabs or portable acceptance. Before a hardware
-compatibility claim, obtain consented sanitized evidence for each controller type:
+See the [compatibility matrix](product-compatibility.md) for hardware results
+by model, firmware, adapter, and release. Collect consented, sanitized
+evidence for a new combination:
 
 1. Manufacturer company ID, payload length, schema, model/SKU fields (redact
    serial/address), and GATT service/characteristic properties.
@@ -97,9 +109,8 @@ compatibility claim, obtain consented sanitized evidence for each controller typ
 4. Capability and message-version outcomes, cloud association, restart/reconnect,
    and a live cook or probe reading for the exact product/firmware candidate.
 
-Genesis [issue #65](https://github.com/ProspectOre/weber-connect-unofficial/issues/65)
-is a priority candidate because its reported OTA service resembles the SiLabs
-branch and its greeting fails Saber framing. This remains a hypothesis until
-the structural fixture and physical outcome are captured. SmokeFire EX4 Gen2
-pairing, cloud association and a 3.5-hour cook have contributor RC3 evidence;
-RC4 cook acceptance remains pending. See the [product worklist](product-compatibility.md). These gates are independent of unit-test coverage and CI.
+The Genesis [issue #65](https://github.com/ProspectOre/weber-connect-unofficial/issues/65)
+trial reached the greeting after bypassing missing optional characteristics.
+An RC14 frame summary for that controller is still needed to identify the
+response format. SmokeFire cook and EP thermometer pairing results are listed
+in the [compatibility matrix](product-compatibility.md).
