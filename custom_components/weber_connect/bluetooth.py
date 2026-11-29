@@ -52,6 +52,7 @@ from .transport_family import (
     TransportEvidence,
     TransportFamily,
     classify_service_shapes,
+    has_appliance_channels,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -63,6 +64,10 @@ MAX_PAIRING_NOTIFICATIONS = 8
 
 class WeberBluetoothError(RuntimeError):
     """A hub was unavailable or returned an invalid protocol response."""
+
+
+class _IncompleteGattServices(WeberBluetoothError):
+    """The appliance service is visible but its mandatory channels are missing."""
 
 
 class WeberBluetoothTelemetryError(WeberBluetoothError):
@@ -258,6 +263,16 @@ async def _safe_disconnect(client: BleakClient) -> None:
         _LOGGER.debug("Could not disconnect from the Weber hub cleanly", exc_info=True)
 
 
+async def _clear_gatt_cache(client: BleakClientWithServiceCache) -> None:
+    # Some proxies return a cached GATT table even with use_services_cache=False.
+    # Keep Home Assistant's advertisement history so reconnect can find the route.
+    try:
+        async with asyncio.timeout(5.0):
+            await client.clear_cache()
+    except Exception:
+        _LOGGER.debug("Could not clear Weber GATT services cache", exc_info=True)
+
+
 _GATT_QUALIFICATION_CHARACTERISTICS = {
     APPLIANCE_SERVICE_UUID: {COMMAND_UUID, RESPONSE_UUID, SESSION_UUID, NOTIFICATION_UUID},
     PORTABLE_SERVICE_UUID: {PORTABLE_TEMPERATURE_UUID},
@@ -277,10 +292,20 @@ def _gatt_shapes(client: BleakClientWithServiceCache) -> dict[str, set[str]]:
     return shapes
 
 
+def _incomplete_appliance_services(shapes: dict[str, set[str]]) -> bool:
+    return APPLIANCE_SERVICE_UUID in shapes and not has_appliance_channels(shapes)
+
+
 def _verify_gatt_family(client: BleakClientWithServiceCache, family: TransportFamily) -> None:
     """Check the actual pairing link still presents the qualified wire family."""
     unresolved = TransportEvidence(family, Qualification.NEEDS_GATT, verify_gatt_family=True)
-    if classify_service_shapes(unresolved, _gatt_shapes(client)).family is not family:
+    shapes = _gatt_shapes(client)
+    if _incomplete_appliance_services(shapes):
+        raise _IncompleteGattServices(
+            "The hub connected, but its Bluetooth services were not ready. "
+            "Wake the hub and try pairing again."
+        )
+    if classify_service_shapes(unresolved, shapes).family is not family:
         raise WeberBluetoothError(
             "The controller's Bluetooth protocol could not be verified on this connection."
         )
@@ -294,7 +319,15 @@ async def async_qualify_gatt(
     client: BleakClientWithServiceCache | None = None
     try:
         client = await _connect(hass, address, use_services_cache=False)
-        return classify_service_shapes(evidence, _gatt_shapes(client))
+        shapes = _gatt_shapes(client)
+        if _incomplete_appliance_services(shapes):
+            await _clear_gatt_cache(client)
+            await _safe_disconnect(client)
+            client = None
+            await asyncio.sleep(1.0)
+            client = await _connect(hass, address, use_services_cache=False)
+            shapes = _gatt_shapes(client)
+        return classify_service_shapes(evidence, shapes)
     except (BleakError, TimeoutError) as exc:
         raise WeberBluetoothError(
             "The controller's Bluetooth services could not be checked."
@@ -584,19 +617,32 @@ async def async_pair_silabs(
         exchange = SiLabsExchange(bytes.fromhex(identity.companion_id), NAME, keys)
         if keys.public_key.hex() != identity.public_key:
             raise SiLabsSecurityError("The SiLabs companion public key does not match.")
-        watch = _LinkWatch()
-        client = watch.bind(
-            await _connect(
-                hass,
-                address,
-                max_attempts=3,
-                use_services_cache=False,
-                disconnected_callback=watch,
-                connection_callback=connection_callback,
+        refresh_available = True
+        while True:
+            watch = _LinkWatch()
+            client = watch.bind(
+                await _connect(
+                    hass,
+                    address,
+                    max_attempts=3,
+                    use_services_cache=False,
+                    disconnected_callback=watch,
+                    connection_callback=connection_callback,
+                )
             )
-        )
-        if verify_gatt_family:
-            _verify_gatt_family(client, TransportFamily.SILABS_APPLIANCE)
+            try:
+                if verify_gatt_family:
+                    _verify_gatt_family(client, TransportFamily.SILABS_APPLIANCE)
+            except _IncompleteGattServices:
+                if not refresh_available:
+                    raise
+                refresh_available = False
+                await _clear_gatt_cache(client)
+                await _safe_disconnect(client)
+                client = None
+                await asyncio.sleep(1.0)
+                continue
+            break
         channel = GattResponseChannel(client, RESPONSE_UUID, watch.lost)
         await channel.async_open()
         if progress_callback is not None:
@@ -669,7 +715,7 @@ async def async_pair(
     # approval; no pairing request has reached the hub at this point.
     client: BleakClientWithServiceCache | None = None
     try:
-        last_service_error: BleakCharacteristicNotFoundError | None = None
+        last_service_error: BleakCharacteristicNotFoundError | _IncompleteGattServices | None = None
         for service_attempt in range(3):
             client = await _connect(
                 hass,
@@ -678,8 +724,6 @@ async def async_pair(
                 use_services_cache=False,
                 connection_callback=connection_callback,
             )
-            if verify_gatt_family:
-                _verify_gatt_family(client, TransportFamily.SABER)
             try:
                 # COMMAND and RESPONSE carry the pairing exchange. A built-in
                 # controller may omit STATUS, NOTIFICATION and SESSION entirely;
@@ -692,6 +736,8 @@ async def async_pair(
                     response.properties
                 ):
                     raise BleakCharacteristicNotFoundError(RESPONSE_UUID)
+                if verify_gatt_family:
+                    _verify_gatt_family(client, TransportFamily.SABER)
                 response_can_read = "read" in response.properties
 
                 # Each connection owns its queue. Notifications received during
@@ -726,16 +772,9 @@ async def async_pair(
                 if session is not None and "write" in session.properties:
                     async with asyncio.timeout(CONNECTION_TIMEOUT):
                         await client.write_gatt_char(SESSION_UUID, b"\x01", response=True)
-            except BleakCharacteristicNotFoundError as exc:
+            except (BleakCharacteristicNotFoundError, _IncompleteGattServices) as exc:
                 last_service_error = exc
-                # ESPHome remote caching can ignore use_services_cache=False.
-                # Clear the actual GATT cache while connected, never discovery
-                # history (which would discard the route needed for reconnect).
-                try:
-                    async with asyncio.timeout(5.0):
-                        await client.clear_cache()
-                except Exception:
-                    _LOGGER.debug("Could not clear Weber GATT services cache", exc_info=True)
+                await _clear_gatt_cache(client)
                 await _safe_disconnect(client)
                 client = None
                 if service_attempt == 2:

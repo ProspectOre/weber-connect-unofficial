@@ -14,7 +14,11 @@ from homeassistant.data_entry_flow import FlowResultType
 
 from custom_components.weber_connect import bluetooth as transport
 from custom_components.weber_connect.config_flow import WeberConnectConfigFlow
-from custom_components.weber_connect.const import CONF_VERIFY_GATT_FAMILY, DOMAIN
+from custom_components.weber_connect.const import (
+    CONF_TRANSPORT_FAMILY,
+    CONF_VERIFY_GATT_FAMILY,
+    DOMAIN,
+)
 from custom_components.weber_connect.models import CompanionIdentity, PairingResult
 from custom_components.weber_connect.silabs_secure import SiLabsSigningKeys
 from custom_components.weber_connect.transport_family import (
@@ -69,8 +73,20 @@ def gatt_connection(
         services[3] = service(
             "0000180a-0000-1000-8000-00805f9b34fb", {transport.SESSION_UUID: {"write"}}
         )
+
+    def get_characteristic(uuid: str) -> SimpleNamespace | None:
+        return next(
+            (
+                characteristic
+                for service_info in services.values()
+                for characteristic in service_info.characteristics
+                if characteristic.uuid == uuid
+            ),
+            None,
+        )
+
     return SimpleNamespace(
-        services=SimpleNamespace(services=services),
+        services=SimpleNamespace(services=services, get_characteristic=get_characteristic),
         start_notify=AsyncMock(),
         write_gatt_char=AsyncMock(),
         disconnect=AsyncMock(),
@@ -386,6 +402,93 @@ async def test_repair_preserves_required_protocol_when_advertisement_has_expired
             prepare.assert_not_awaited()
         client.write_gatt_char.assert_not_awaited()
         client.disconnect.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "source", [config_entries.SOURCE_REAUTH, config_entries.SOURCE_RECONFIGURE]
+)
+@pytest.mark.parametrize(
+    "persisted_family", [TransportFamily.SABER, TransportFamily.SILABS_APPLIANCE]
+)
+@pytest.mark.parametrize("same_family", [True, False])
+async def test_strict_repair_qualifies_saved_family_before_dispatching_pairing(
+    hass: object,
+    source: str,
+    persisted_family: TransportFamily,
+    same_family: bool,
+) -> None:
+    """Repairs pair only after current GATT confirms the saved protocol family."""
+
+    available_family = (
+        persisted_family
+        if same_family
+        else (
+            TransportFamily.SILABS_APPLIANCE
+            if persisted_family is TransportFamily.SABER
+            else TransportFamily.SABER
+        )
+    )
+    address = "AA:BB:CC:DD:EE:FF"
+    company_id = JUNE_COMPANY_ID if persisted_family is TransportFamily.SABER else SILABS_COMPANY_ID
+    entry = SimpleNamespace(
+        entry_id="saved",
+        unique_id=address,
+        title="Saved controller",
+        data={
+            "address": address,
+            CONF_TRANSPORT_FAMILY: persisted_family.value,
+            CONF_VERIFY_GATT_FAMILY: True,
+            "manufacturer_id": company_id,
+        },
+    )
+    flow = WeberConnectConfigFlow()
+    flow.hass = hass
+    flow.context = {"source": source}
+    flow._async_in_progress = Mock(return_value=False)
+    flow._get_repair_entry = Mock(return_value=entry)
+    flow.async_set_unique_id = AsyncMock()
+    flow._async_prepare_cloud_companion = AsyncMock()
+    client = gatt_connection(available_family)
+
+    with (
+        patch.object(transport, "_connect", new=AsyncMock(return_value=client)),
+        patch(
+            "custom_components.weber_connect.config_flow.async_pair", new_callable=AsyncMock
+        ) as saber_pair,
+        patch(
+            "custom_components.weber_connect.config_flow.async_pair_silabs",
+            new_callable=AsyncMock,
+        ) as silabs_pair,
+    ):
+        if source == config_entries.SOURCE_REAUTH:
+            result = await flow.async_step_reauth(entry.data)
+        else:
+            result = await flow.async_step_reconfigure()
+        assert result["step_id"] == "reauth_confirm"
+        result = await flow.async_step_reauth_confirm({})
+        assert result["step_id"] == "confirm"
+        result = await flow.async_step_confirm({})
+
+        if not same_family:
+            assert result["step_id"] == "protocol_qualification"
+            saber_pair.assert_not_awaited()
+            silabs_pair.assert_not_awaited()
+        else:
+            assert result["step_id"] == "pairing"
+            result = await flow.async_step_pairing()
+            assert result["step_id"] == "cloud"
+            await hass.async_block_till_done()
+            if persisted_family is TransportFamily.SABER:
+                saber_pair.assert_awaited_once()
+                silabs_pair.assert_not_awaited()
+                assert saber_pair.await_args.kwargs["verify_gatt_family"] is True
+            else:
+                silabs_pair.assert_awaited_once()
+                saber_pair.assert_not_awaited()
+                assert silabs_pair.await_args.kwargs["verify_gatt_family"] is True
+
+    client.write_gatt_char.assert_not_awaited()
+    client.disconnect.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

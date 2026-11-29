@@ -27,7 +27,9 @@ when only a name hint is available.
 
 The pairing connection rechecks the GATT evidence for entries qualified this
 way. Reconfigure and reauthentication keep that requirement even when the
-advertisement has expired. The setup report includes the GATT marker names.
+advertisement has expired. The setup report includes the GATT marker names. If a proxy returns the
+appliance service without its mandatory channels, setup can clear the GATT
+cache and reconnect before attempting pairing.
 
 Recognized legacy model IDs select the established Saber path. A valid
 SiLabs advertisement supplies the protocol family and the GATT table

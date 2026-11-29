@@ -151,6 +151,15 @@ def classify_advertisement(manufacturer_data: dict[int, bytes] | None) -> Transp
     )
 
 
+def has_appliance_channels(services: dict[str, set[str]]) -> bool:
+    """Check normalized GATT service and characteristic properties."""
+    return (
+        APPLIANCE_SERVICE_UUID in services
+        and "write" in services.get(COMMAND_UUID, set())
+        and bool(services.get(RESPONSE_UUID, set()) & {"read", "notify", "indicate"})
+    )
+
+
 def classify_service_shapes(
     evidence: TransportEvidence,
     services: dict[str, set[str]],
@@ -160,15 +169,7 @@ def classify_service_shapes(
     if evidence.qualification is not Qualification.NEEDS_GATT:
         return evidence
     normalized = {uuid.lower(): properties for uuid, properties in services.items()}
-    command = normalized.get(COMMAND_UUID)
-    response = normalized.get(RESPONSE_UUID)
-    appliance = (
-        APPLIANCE_SERVICE_UUID in normalized
-        and command is not None
-        and "write" in command
-        and response is not None
-        and bool(response & {"read", "notify", "indicate"})
-    )
+    appliance = has_appliance_channels(normalized)
     temperature = normalized.get(PORTABLE_TEMPERATURE_UUID)
     portable = (
         PORTABLE_SERVICE_UUID in normalized

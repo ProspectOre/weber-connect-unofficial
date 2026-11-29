@@ -17,6 +17,7 @@ from custom_components.weber_connect import bluetooth as transport
 from custom_components.weber_connect.models import CompanionIdentity
 from custom_components.weber_connect.saber_frames import build_command_frame, crc8
 from custom_components.weber_connect.support import SupportEvent
+from custom_components.weber_connect.transport_family import SILABS_OTA_SERVICE_UUID
 
 ADDRESS = "AA:BB:CC:DD:EE:FF"
 IDENTITY = CompanionIdentity("11" * 16, "33" * 64)
@@ -661,6 +662,85 @@ async def test_pairing_refreshes_gatt_without_losing_a_slow_advertising_device(
     assert not stale.writes  # No greeting or physical approval on the incomplete link.
     stale.clear_cache.assert_awaited_once()
     clear_advertisement_history.assert_not_called()
+    assert stale.disconnected and fresh.disconnected
+
+
+def _set_appliance_table(client: FakeClient, *, silabs: bool = False) -> None:
+    client.services.services = {
+        1: SimpleNamespace(
+            uuid=transport.APPLIANCE_SERVICE_UUID,
+            characteristics=[
+                SimpleNamespace(uuid=uuid, properties=characteristic.properties)
+                for uuid, characteristic in client.characteristics.items()
+            ],
+        )
+    }
+    if silabs:
+        client.services.services[1].characteristics = [
+            characteristic
+            for characteristic in client.services.services[1].characteristics
+            if characteristic.uuid in (transport.COMMAND_UUID, transport.RESPONSE_UUID)
+        ]
+        client.services.services[2] = SimpleNamespace(
+            uuid=SILABS_OTA_SERVICE_UUID, characteristics=[]
+        )
+
+
+@pytest.mark.parametrize("operation", ["qualification", "saber", "silabs", "silabs_unavailable"])
+async def test_strict_pairing_refreshes_partial_service_table(pairing_clock, operation):
+    silabs = operation.startswith("silabs")
+    stale = FakeClient()
+    del stale.characteristics[transport.RESPONSE_UUID]
+    _set_appliance_table(stale, silabs=silabs)
+    fresh = FakeClient([_pairing_required(), _pairing_confirmed()])
+    if operation == "silabs_unavailable":
+        del fresh.characteristics[transport.COMMAND_UUID]
+    _set_appliance_table(fresh, silabs=silabs)
+
+    with (
+        patch.object(transport, "_connect", AsyncMock(side_effect=[stale, fresh])) as connect,
+        patch.object(transport, "async_pair_exchange", AsyncMock()) as exchange,
+    ):
+        hass = SimpleNamespace()
+        if operation == "qualification":
+            evidence = transport.TransportEvidence(
+                transport.TransportFamily.UNKNOWN,
+                transport.Qualification.NEEDS_GATT,
+                verify_gatt_family=True,
+            )
+            result = await transport.async_qualify_gatt(hass, ADDRESS, evidence)
+            assert result.family is transport.TransportFamily.SABER
+            assert not fresh.callbacks and not fresh.writes
+        elif operation == "saber":
+            result = await transport.async_pair(hass, ADDRESS, IDENTITY, verify_gatt_family=True)
+            assert result.appliance_id == bytes(range(16)).hex()
+        else:
+            keys = transport.SiLabsSigningKeys.generate()
+            identity = CompanionIdentity(IDENTITY.companion_id, keys.public_key.hex())
+            if operation == "silabs_unavailable":
+                with pytest.raises(transport.WeberBluetoothError, match="services were not ready"):
+                    await transport.async_pair_silabs(
+                        hass, ADDRESS, identity, keys, verify_gatt_family=True
+                    )
+                exchange.assert_not_awaited()
+                assert not fresh.callbacks and not fresh.writes
+            else:
+                assert (
+                    await transport.async_pair_silabs(
+                        hass, ADDRESS, identity, keys, verify_gatt_family=True
+                    )
+                    is exchange.return_value
+                )
+                exchange.assert_awaited_once()
+            assert (
+                connect.await_args_list[0].kwargs["disconnected_callback"]
+                is not (connect.await_args_list[1].kwargs["disconnected_callback"])
+            )
+
+    assert connect.await_count == 2
+    assert not stale.callbacks and not stale.writes
+    stale.clear_cache.assert_awaited_once()
+    fresh.clear_cache.assert_not_awaited()
     assert stale.disconnected and fresh.disconnected
 
 
