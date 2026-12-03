@@ -13,7 +13,7 @@ phone secret, MQTT broker or packet capture is required.
 | Channel | Use it for | What's available |
 | --- | --- | --- |
 | [Stable 3.2.2](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.2.2) | Everyday use | Physically approved Bluetooth setup and read-only Weber Cloud readings on supported controllers. The original Smart Grilling Hub is the main supported device. |
-| [Beta 3.3.0rc16](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.3.0rc16) | Opt-in hardware testing | Keeps waiting for physical approval if a Saber controller sends an unreadable Bluetooth message during pairing. Includes name-only Searwood discovery, read-only probe targets and the SmokeFire fuel fix. |
+| [Beta 3.3.0rc16](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.3.0rc16) | Opt-in hardware testing | Keeps waiting for physical approval if a Saber controller sends an unreadable Bluetooth message after the pairing request. Includes name-only Searwood discovery, read-only probe targets and the SmokeFire fuel fix. |
 
 Stable 3.3.0 is waiting on the physical acceptance checks, including a
 one-hour Connect Hub run with no update gap over 30 seconds. See
