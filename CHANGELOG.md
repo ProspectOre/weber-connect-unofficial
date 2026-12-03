@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.0rc16 — Saber Bluetooth setup
+
+- Keep waiting for approval when the controller sends an unreadable Bluetooth
+  message after the pairing request. If confirmation never arrives, the support
+  report includes the response structure without sharing its contents.
+
 ## 3.3.0rc15 — Product-independent controller discovery candidate
 
 - Identify Weber devices through valid manufacturer data, Weber service UUIDs, and scoped name hints. The opt-in **Check a nearby Bluetooth device** selector can surface devices with no known hint. Identification does not authorize setup writes. Recheck strict, protocol-specific GATT qualification on the selected connection before pairing, reauthentication, or reconfiguration. Unknown June-protocol IDs receive no guessed model identity. Ambiguous markers and shared-only service shapes remain blocked. The generic Silicon Labs OTA UUID is excluded from automatic Weber recognition. All new name-only candidates, including Hub and SmokeFire, receive the same read-only GATT qualification before setup writes. Existing detected or paired entries retain their established family when only a name hint is available. Qualified GATT markers appear in support reports as `protocol.gatt_markers`. [RC15 validation record](docs/validation/3.3.0rc15-readiness.md)

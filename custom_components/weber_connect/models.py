@@ -33,6 +33,9 @@ class BluetoothFrameSummary:
     envelope_present: bool
     envelope_crc_ok: bool | None
     envelope_tail_ok: bool | None
+    envelope_body_length: int | None
+    envelope_has_nonzero_count: bool | None
+    envelope_has_nonzero_check_byte: bool | None
 
 
 @dataclass(slots=True)

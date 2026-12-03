@@ -81,7 +81,9 @@ def test_report_is_bounded_copyable_and_excludes_exception_text() -> None:
     assert report["integration_version"] and report["home_assistant_version"]
 
 
-@pytest.mark.parametrize("shape", ["envelope_only", "extra", "truncated", "bad_crc", "raw"])
+@pytest.mark.parametrize(
+    "shape", ["envelope_only", "extra", "truncated", "bad_crc", "opaque", "raw"]
+)
 def test_rejected_pairing_frames_export_structure_without_packet_contents(shape: str) -> None:
     frame = build_command_frame(1, 11, 0x85, SECRET.encode())
     if shape == "envelope_only":
@@ -94,6 +96,11 @@ def test_rejected_pairing_frames_export_structure_without_packet_contents(shape:
         damaged = bytearray(frame)
         damaged[-2] ^= 0xFF
         frame = bytes(damaged)
+    elif shape == "opaque":
+        opaque = bytearray(frame)
+        opaque[7] = 1
+        opaque[-2] = transport.crc8(bytes(opaque[7:-2]))
+        frame = bytes(opaque)
     else:
         frame = SECRET.encode()
     journal = SupportJournal()
@@ -111,11 +118,18 @@ def test_rejected_pairing_frames_export_structure_without_packet_contents(shape:
         "envelope_present",
         "envelope_crc_ok",
         "envelope_tail_ok",
+        "envelope_body_length",
+        "envelope_has_nonzero_count",
+        "envelope_has_nonzero_check_byte",
     }
     if shape == "envelope_only":
         assert summary["transport_present"] is False
         assert summary["envelope_present"] is True
         assert summary["envelope_crc_ok"] is True
+    if shape == "opaque":
+        assert summary["envelope_body_length"] == len(SECRET.encode()) + 2
+        assert summary["envelope_has_nonzero_count"] is True
+        assert summary["envelope_has_nonzero_check_byte"] is False
     assert SECRET not in str(report_placeholders(report))
     assert SECRET.encode().hex(":") not in str(report)
 
