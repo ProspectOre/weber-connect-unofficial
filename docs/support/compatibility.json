@@ -360,8 +360,8 @@
       "summary": "Runtime evidence is bound to the exact candidate fingerprint and must not be carried across candidates.",
       "status": "instrumented",
       "product_families": ["connect_smart_grilling_hub", "smokefire", "genesis_smart", "portable_probes"],
-      "sources": ["docs/validation/3.3.0rc15-readiness.md", "docs/validation/3.3.0rc15-rc-physical.json", "docs/validation/3.3.0rc13-readiness.md", "docs/validation/3.2.2rc6-live-observation.json"],
-      "disposition": "RC15 has its own pending software and physical receipts. RC14 observations remain bound to the published beta and do not carry forward as RC15 verification."
+      "sources": ["docs/validation/3.3.0rc16-rc-automated.json", "docs/validation/3.3.0rc16-rc-physical.json", "docs/validation/3.3.0rc15-readiness.md", "docs/validation/3.2.2rc6-live-observation.json"],
+      "disposition": "RC16 has its own automated evidence and a pending physical receipt. The RC15 Searwood XL 600 report applies to RC15 only."
     },
     {
       "id": "hacs-read-only-cloud-boundary",
