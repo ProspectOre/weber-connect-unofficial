@@ -1,0 +1,29 @@
+{
+  "candidate": "3.3.0rc16",
+  "release_channel": "prerelease",
+  "evidence_date": "2026-12-03",
+  "runtime_sha256": "38f7d47871efbb31194ccbbf8dc24c46fc26c8624a077cd4c4998afbee79a23f",
+  "identifiers": "redacted",
+  "status": "pending_hardware_validation",
+  "verified": {},
+  "pending": [
+    "Searwood XL 600: record controller firmware and approval prompt, verify pairing and cloud association, and check live readings and restart recovery on RC16. Share the reviewed setup report if pairing stops.",
+    "A new name-only Hub or SmokeFire setup: verify GATT qualification, physical approval, cloud association and live readings on RC16",
+    "Original Connect Hub: exact-RC16 pairing and fresh cloud association, probe telemetry, app coexistence, Home Assistant restart, recovery, stable entity IDs and at least one hour of freshness/endurance",
+    "SmokeFire EX4 Gen 2: exact-RC16 cook with unchanged fuel cadence, explicit fuel updates, cloud-status transitions, cook/device state, gap recovery, app coexistence, restart and stable entities",
+    "Genesis built-in controller: issue 65 exact-model and firmware transport/framing evidence, physical approval, cloud association and live readings",
+    "EP-series WiFi Thermometer SKU 4553721 firmware 1.4.5_200: RC16 pairing, cloud association, live readings, and restart recovery remain untested. The RC14 USB and local-adapter reports are historical and do not qualify RC16.",
+    "Other SiLabs appliances: per-model physical pairing, independent cloud association, private-key persistence, capability interoperability and telemetry",
+    "Searwood 600 name-only discovery: on RC16, verify manufacturer/service/name recognition and the unlisted-device selector. Confirm no pairing writes occur until read-only GATT qualifies protocol markers and compatible command/response channels. Verify unknown June IDs are identified without product-model guesses, the selected connection is revalidated, and reauthentication/reconfiguration preserve the strict GATT requirement. Physical pairing, cloud association, cook session, app coexistence, restart, and endurance remain pending. Smoque remains unqualified.",
+    "Spirit Smart: per-generation controller pairing, cloud readings and physical telemetry acceptance",
+    "Summit Smart: exact controller pairing, cloud association and read-only burner telemetry acceptance",
+    "Performer Deluxe Smart and Performer Premium Smart: per-generation pairing, recovery, stable entity IDs and endurance",
+    "Kettle Smart Ring: exact-generation controller pairing, recovery and endurance",
+    "Lumin Smart: exact controller transport, pairing, cloud association and telemetry",
+    "Smart Hub Display, Booster and wireless charging boosters: actual transport, cloud association and accessory telemetry",
+    "Cloud-linked wired and wireless probe slot numbering and fresh telemetry on each supported controller",
+    "Direct portable probes: authenticated peer setup and hardware acceptance; live setup remains blocked until peer authentication is established"
+  ],
+  "instructions": "docs/validation/3.3.0rc16-readiness.md",
+  "product_matrix": "docs/product-compatibility.md"
+}

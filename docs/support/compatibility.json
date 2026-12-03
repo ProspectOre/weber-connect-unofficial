@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "current_candidate": {
-    "version": "3.3.0rc15",
+    "version": "3.3.0rc16",
     "publication_status": "published_beta",
     "hardware_status": "pending_hardware_validation",
     "receipts": {
-      "readiness": "docs/validation/3.3.0rc15-readiness.md",
-      "automated": "docs/validation/3.3.0rc15-rc-automated.json",
-      "physical": "docs/validation/3.3.0rc15-rc-physical.json"
+      "readiness": "docs/validation/3.3.0rc16-readiness.md",
+      "automated": "docs/validation/3.3.0rc16-rc-automated.json",
+      "physical": "docs/validation/3.3.0rc16-rc-physical.json"
     }
   },
   "product_families": [
@@ -18,7 +18,7 @@
       "implementation_summary": "Saber setup and authenticated cloud telemetry are implemented; historical physical evidence is bound to its own release.",
       "implementation_evidence": ["custom_components/weber_connect/bluetooth.py", "custom_components/weber_connect/coordinator.py"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     },
     {
       "id": "smokefire",
@@ -27,16 +27,16 @@
       "implementation_summary": "Legacy classification and cloud telemetry are present; RC4 manual cooking is community-observed. RC14 retains unchanged fuel reports on a healthy socket. A cook on the beta still needs to verify the fix. The reported healthy cloud-status flicker, false idle and connection-gap cause remain unresolved.",
       "implementation_evidence": ["custom_components/weber_connect/transport_family.py", "custom_components/weber_connect/state.py"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     },
     {
       "id": "searwood_smoque",
       "name": "Searwood and Smoque connected pellet grills",
       "implementation_status": "qualification_required",
-      "implementation_summary": "RC15 recognizes valid Weber manufacturer data, Weber service UUIDs, and scoped name hints. An opt-in “Check a nearby Bluetooth device” selector can surface devices without a known hint. The connectable Searwood 600 name-only advertisement is recognized without product-name protocol inference. Before setup writes, read-only GATT qualification requires compatible command/response channels and protocol-specific markers. The Saber path requires writable SESSION and notifying NOTIFICATION characteristics. Unknown June-protocol IDs receive no guessed model. Revalidate the selected connection and persist the strict GATT requirement for reauthentication and reconfiguration. Mixed markers, ambiguous shapes, and shared-only characteristics stay blocked; the generic Silicon Labs OTA UUID does not auto-match. The support report exposes fixed protocol.gatt_markers values. No physical outcome for issue #104 is recorded.",
+      "implementation_summary": "RC15 recognizes valid Weber manufacturer data, Weber service UUIDs, and scoped name hints. An opt-in “Check a nearby Bluetooth device” selector can surface devices without a known hint. The connectable Searwood 600 name-only advertisement is recognized without product-name protocol inference. Before setup writes, read-only GATT qualification requires compatible command/response channels and protocol-specific markers. The Saber path requires writable SESSION and notifying NOTIFICATION characteristics. Unknown June-protocol IDs receive no guessed model. Revalidate the selected connection and persist the strict GATT requirement for reauthentication and reconfiguration. Mixed markers, ambiguous shapes, and shared-only characteristics stay blocked; the generic Silicon Labs OTA UUID does not auto-match. The support report exposes fixed protocol.gatt_markers values. On RC15, one Searwood XL 600 appeared in Discovered and reached the pairing request before setup stopped with an unsupported encrypted response. The original Searwood 600 report still needs a retest.",
       "implementation_evidence": ["custom_components/weber_connect/transport_family.py", "docs/transport-families.md"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     },
     {
       "id": "spirit_smart",
@@ -45,7 +45,7 @@
       "implementation_summary": "Legacy model ID 7 is classified; newer controller pairing, cloud readings and physical acceptance remain generation-specific.",
       "implementation_evidence": ["custom_components/weber_connect/transport_family.py", "custom_components/weber_connect/protocol_adapters.py"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     },
     {
       "id": "genesis_smart",
@@ -54,7 +54,7 @@
       "implementation_summary": "Legacy model classification and a separately qualified SiLabs setup path exist; issue 65 framing and all hardware acceptance remain unresolved.",
       "implementation_evidence": ["custom_components/weber_connect/transport_family.py", "custom_components/weber_connect/protocol_adapters.py", "custom_components/weber_connect/silabs_pairing.py"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     },
     {
       "id": "ep_thermometer",
@@ -63,7 +63,7 @@
       "implementation_summary": "RC14 completed USB pairing, live readings, and restart recovery on SKU 4553721 with firmware 1.4.5_200. A separate RC14 attempt completed after the reporter pressed the power button while the display showed three dashes. RC15 behavior remains untested.",
       "implementation_evidence": ["custom_components/weber_connect/silabs_pairing.py", "custom_components/weber_connect/bluetooth.py", "docs/validation/3.3.0rc15-readiness.md"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     },
     {
       "id": "summit_smart",
@@ -72,7 +72,7 @@
       "implementation_summary": "Read-only burner telemetry can be represented when reported; exact controller qualification and physical sensor acceptance are not established.",
       "implementation_evidence": ["custom_components/weber_connect/state.py", "custom_components/weber_connect/sensor.py"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     },
     {
       "id": "performer_smart",
@@ -81,7 +81,7 @@
       "implementation_summary": "A community observation exists for one exact older release; current pairing, recovery and endurance are unverified.",
       "implementation_evidence": ["custom_components/weber_connect/coordinator.py", "custom_components/weber_connect/sensor.py"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     },
     {
       "id": "kettle_smart_ring",
@@ -90,7 +90,7 @@
       "implementation_summary": "Applicability is identified; actual controller evidence and complete hardware acceptance are absent. No airflow control is implemented.",
       "implementation_evidence": ["docs/transport-families.md", "custom_components/weber_connect/protocol_adapters.py"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     },
     {
       "id": "lumin_smart",
@@ -99,7 +99,7 @@
       "implementation_summary": "Connect applicability is identified; product-specific transport, pairing and telemetry evidence is absent. Ordinary Lumin does not imply connectivity.",
       "implementation_evidence": ["docs/transport-families.md", "custom_components/weber_connect/transport_family.py"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     },
     {
       "id": "newer_hubs_boosters",
@@ -108,7 +108,7 @@
       "implementation_summary": "These accessories are tracked as separate targets; legacy Hub behavior and wired/wireless slot mapping are not assumed.",
       "implementation_evidence": ["docs/transport-families.md", "custom_components/weber_connect/transport_family.py"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     },
     {
       "id": "portable_probes",
@@ -117,7 +117,7 @@
       "implementation_summary": "Portable service classification and offline decoding exist; direct live setup remains blocked pending peer authentication. Hub-linked slots need hardware validation.",
       "implementation_evidence": ["custom_components/weber_connect/transport_family.py", "custom_components/weber_connect/portable.py", "docs/adr/0003-authenticated-telemetry-boundary.md"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     },
     {
       "id": "pulse_igrill",
@@ -126,7 +126,7 @@
       "implementation_summary": "These are tracked as separate iGrill protocol targets; a similar product name does not establish compatibility.",
       "implementation_evidence": ["docs/transport-families.md", "custom_components/weber_connect/transport_family.py"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     },
     {
       "id": "other_non_connected_grills",
@@ -135,10 +135,21 @@
       "implementation_summary": "The grill itself has no assumed connected interface; monitoring may be possible through a separately compatible Hub or probe accessory.",
       "implementation_evidence": ["docs/transport-families.md", "docs/adr/0003-authenticated-telemetry-boundary.md"],
       "candidate_status": "pending_hardware_validation",
-      "candidate_receipt": "docs/validation/3.3.0rc15-rc-physical.json"
+      "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
     }
   ],
   "observations": [
+    {
+      "id": "searwood-xl-600-3-3-0rc15-community-discovery",
+      "product_family": "searwood_smoque",
+      "exact_model": "Searwood XL 600",
+      "firmware": null,
+      "integration_release": "3.3.0rc15",
+      "verification_kind": "community_verified",
+      "passed_stages": ["discovery"],
+      "evidence": [{"kind": "url", "value": "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7365846829"}],
+      "notes": "Home Assistant 2026.10.1 discovered the grill. A remote Bluetooth connection qualified for Saber and sent a pairing request, then setup stopped with unsupported_encrypted_response. The controller firmware and whether a physical approval prompt appeared were not reported. Pairing and cloud association remain unverified."
+    },
     {
       "id": "ep-4553721-3-3-0rc14-usb-community",
       "product_family": "ep_thermometer",
@@ -349,8 +360,8 @@
       "summary": "Runtime evidence is bound to the exact candidate fingerprint and must not be carried across candidates.",
       "status": "instrumented",
       "product_families": ["connect_smart_grilling_hub", "smokefire", "genesis_smart", "portable_probes"],
-      "sources": ["docs/validation/3.3.0rc15-readiness.md", "docs/validation/3.3.0rc15-rc-physical.json", "docs/validation/3.3.0rc13-readiness.md", "docs/validation/3.2.2rc6-live-observation.json"],
-      "disposition": "RC15 has its own pending software and physical receipts. RC14 observations remain bound to the published beta and do not carry forward as RC15 verification."
+      "sources": ["docs/validation/3.3.0rc16-rc-automated.json", "docs/validation/3.3.0rc16-rc-physical.json", "docs/validation/3.3.0rc15-readiness.md", "docs/validation/3.2.2rc6-live-observation.json"],
+      "disposition": "RC16 has its own automated evidence and a pending physical receipt. The RC15 Searwood XL 600 report applies to RC15 only."
     },
     {
       "id": "hacs-read-only-cloud-boundary",
@@ -378,9 +389,10 @@
       ],
       "sources": [
         "https://github.com/ProspectOre/weber-connect-unofficial/issues/96",
+        "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7365846829",
         "docs/validation/2026-11-10-oem-comparison.md"
       ],
-      "disposition": "The 3.2.2 report includes encrypted-response, proxy reachability and connection errors before eventual success. OEM inspection does not establish their cause. Capture sanitized failing-stage/framing evidence and approval timing on the affected controller; do not treat a longer timeout as a proven fix."
+      "disposition": "The Searwood 600 on 3.2.2 eventually paired after encrypted-response and connection errors. A separate Searwood XL 600 on RC15 stopped with an unsupported encrypted response after Home Assistant sent the pairing request. The XL 600 needs a fresh setup trial with the controller firmware, approval timing and a reviewed report if pairing fails."
     },
     {
       "id": "searwood-name-only-discovery",
@@ -388,7 +400,7 @@
       "status": "fixed_in_candidate",
       "product_families": ["searwood_smoque"],
       "sources": ["https://github.com/ProspectOre/weber-connect-unofficial/issues/104", "docs/validation/3.3.0rc15-readiness.md"],
-      "disposition": "RC15 recognizes valid Weber manufacturer data, Weber service UUIDs, and scoped name hints. An opt-in “Check a nearby Bluetooth device” selector can surface devices without a known hint. The Searwood 600 name-only advertisement is recognized without product-name protocol inference. Before setup writes, read-only GATT qualification requires compatible command/response channels and protocol-specific markers. The Saber path requires writable SESSION and notifying NOTIFICATION characteristics. Unknown June-protocol IDs receive no guessed model. The selected connection is revalidated and the strict GATT requirement persists for reauthentication and reconfiguration. All new name-only candidates, including Hub and SmokeFire, require the same non-writing GATT qualification; existing detected or paired entries keep their established family when only a name hint is available. Mixed markers, ambiguous shapes, and shared-only characteristics stay blocked. Generic Silicon Labs OTA UUIDs do not auto-match Weber devices. Support reports expose fixed protocol.gatt_markers values. No physical outcome for issue #104 is recorded."
+      "disposition": "RC15 recognizes valid Weber manufacturer data, Weber service UUIDs, and scoped name hints. An opt-in “Check a nearby Bluetooth device” selector can surface devices without a known hint. The Searwood 600 name-only advertisement is recognized without product-name protocol inference. Before setup writes, read-only GATT qualification requires compatible command/response channels and protocol-specific markers. The Saber path requires writable SESSION and notifying NOTIFICATION characteristics. Unknown June-protocol IDs receive no guessed model. The selected connection is revalidated and the strict GATT requirement persists for reauthentication and reconfiguration. All new name-only candidates, including Hub and SmokeFire, require the same non-writing GATT qualification; existing detected or paired entries keep their established family when only a name hint is available. Mixed markers, ambiguous shapes, and shared-only characteristics stay blocked. Generic Silicon Labs OTA UUIDs do not auto-match Weber devices. Support reports expose fixed protocol.gatt_markers values. The original Searwood 600 reporter has yet to retest. The RC15 Searwood XL 600 discovery result is recorded separately."
     },
     {
       "id": "searwood-model-label",

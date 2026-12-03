@@ -104,6 +104,9 @@ class SupportJournal:
                         "envelope_present": summary.envelope_present,
                         "envelope_crc_ok": summary.envelope_crc_ok,
                         "envelope_tail_ok": summary.envelope_tail_ok,
+                        "envelope_body_length": summary.envelope_body_length,
+                        "envelope_has_nonzero_count": summary.envelope_has_nonzero_count,
+                        "envelope_has_nonzero_check_byte": summary.envelope_has_nonzero_check_byte,
                     }
                 # Restrict locations to integration source files. No absolute
                 # paths, exception text, locals, or external library frames.

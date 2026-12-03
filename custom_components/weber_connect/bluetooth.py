@@ -88,7 +88,16 @@ class WeberBluetoothFrameError(WeberBluetoothError):
             envelope_present=bool(envelope),
             envelope_crc_ok=envelope.get("crc_ok"),
             envelope_tail_ok=envelope.get("tail_byte") == 0x54 if envelope else None,
+            envelope_body_length=envelope.get("body_length"),
+            envelope_has_nonzero_count=bool(envelope["message_count"]) if envelope else None,
+            envelope_has_nonzero_check_byte=bool(envelope["verification_code"])
+            if envelope
+            else None,
         )
+
+
+class _UnsupportedSaberResponse(WeberBluetoothFrameError):
+    """A complete Saber frame with no supported plaintext body."""
 
 
 def generate_identity() -> CompanionIdentity:
@@ -130,7 +139,9 @@ def _payload(data: bytes) -> tuple[int | None, dict[str, Any] | None]:
         )
     candidate = envelope.get("body_plain_candidate")
     if not isinstance(candidate, dict):
-        raise WeberBluetoothError("The hub returned an unsupported encrypted response.")
+        raise _UnsupportedSaberResponse(
+            "The hub returned an unsupported encrypted or undecodable response.", data, decoded
+        )
     return (
         candidate.get("type_value"),
         candidate.get("parsed_payload"),
@@ -871,12 +882,18 @@ async def async_pair(
             progress_callback(SupportEvent.REQUESTED)
         deadline = asyncio.get_running_loop().time() + confirmation_timeout
         pairing_payload: dict[str, Any] | None = None
+        unsupported_reply: _UnsupportedSaberResponse | None = None
         while asyncio.get_running_loop().time() < deadline:
             reply = await poll_response(min(2.0, deadline - asyncio.get_running_loop().time()))
             if reply is None:
                 continue
             try:
                 _type_value, parsed = _pairing_payload(reply)
+            except _UnsupportedSaberResponse as exc:
+                # This frame does not establish a pairing outcome. A usable
+                # response can still arrive within the same approval window.
+                unsupported_reply = exc
+                continue
             except WeberBluetoothTelemetryError:
                 _LOGGER.warning("Ignored unauthenticated telemetry during Weber pairing")
                 continue
@@ -884,6 +901,8 @@ async def async_pair(
                 pairing_payload = parsed
                 break
         if pairing_payload is None:
+            if unsupported_reply is not None:
+                raise unsupported_reply
             raise WeberBluetoothError(
                 "The hub did not confirm pairing. Wake it, approve the request on its display, and try again."
             )

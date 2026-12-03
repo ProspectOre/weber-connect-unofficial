@@ -993,6 +993,39 @@ async def test_pairing_ignores_telemetry_before_confirmation(pairing_clock):
     assert client.disconnected
 
 
+@pytest.mark.parametrize("confirm", [True, False])
+async def test_saber_pairing_waits_for_confirmation_after_opaque_frame(pairing_clock, confirm):
+    opaque = bytearray(_pairing_confirmed())
+    opaque[7] = 1  # A valid envelope whose body is unavailable to the plaintext decoder.
+    opaque[-2] = crc8(bytes(opaque[7:-2]))
+    responses = [_pairing_required(), bytes(opaque)]
+    if confirm:
+        responses.append(_pairing_confirmed())
+    client = FakeClient(responses)
+    events = []
+
+    async def pair():
+        return await transport.async_pair(
+            SimpleNamespace(),
+            ADDRESS,
+            IDENTITY,
+            confirmation_timeout=3,
+            progress_callback=events.append,
+        )
+
+    with patch.object(transport, "_connect", AsyncMock(return_value=client)):
+        if confirm:
+            assert (await pair()).appliance_id == bytes(range(16)).hex()
+            assert SupportEvent.CONFIRMED in events
+        else:
+            started = asyncio.get_running_loop().time()
+            with pytest.raises(transport.WeberBluetoothFrameError, match="unsupported encrypted"):
+                await pair()
+            assert asyncio.get_running_loop().time() - started >= 3
+            assert SupportEvent.CONFIRMED not in events
+    assert client.disconnected
+
+
 async def test_pairing_retries_silent_handshake_and_times_out_confirmation(pairing_clock):
     client = FakeClient()
     client.read_gatt_char = AsyncMock(side_effect=BleakError("read unavailable"))
