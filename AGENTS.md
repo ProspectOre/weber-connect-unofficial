@@ -9,7 +9,7 @@ Keep physical acceptance separate from source review and CI.
 
 ## Test and release
 
-- Test locally with the gate list in `CONTRIBUTING.md`; `.github/workflows/ci.yml` runs it for each supported Home Assistant version, plus the latest-HA smoke (`python scripts/ha_compatibility.py smoke`), the PR attribution check, Hassfest, HACS validation and actionlint.
+- Test locally with the gate list in `CONTRIBUTING.md`. In `.github/workflows/ci.yml`, each supported Home Assistant version runs the lint, type, security, test, release, support-registry and dependency-audit commands; the last three (agent-text, delivery contract and its tests) run once, in the matrix job. CI also runs actionlint on the minimum version only, the latest-HA smoke (`python scripts/ha_compatibility.py smoke`), the PR attribution check, Hassfest and HACS validation.
 - Release: no workflow; run `python scripts/validate_release.py`, then tag and publish the GitHub release for HACS by hand.
 - Public builds are sequential: each published prerelease takes the next rc after the last published one (rc12, then rc13). Unpublished candidates keep that number and refresh its evidence instead of taking new ones.
 - Keep the README release table and compatibility registry aligned with GitHub Releases.
