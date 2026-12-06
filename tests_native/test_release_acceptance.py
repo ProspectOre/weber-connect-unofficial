@@ -350,6 +350,7 @@ def test_missing_sampled_telemetry_age_blocks_release() -> None:
         "import aioesphomeapi\n",
         'STORE = hass.config.path(".storage")\n',
         'ENTRIES = "/config/.storage/core.config_entries"\n',
+        "from homeassistant.helpers.storage import STORAGE_DIR\nPATH = hass.config.path(STORAGE_DIR)\n",
     ],
 )
 def test_integration_cannot_bypass_home_assistant_bluetooth_or_storage(

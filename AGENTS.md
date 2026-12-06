@@ -9,7 +9,7 @@ Keep physical acceptance separate from source review and CI.
 
 ## Test and release
 
-- Test locally (every `ci` gate: `.github/workflows/ci.yml`): `ruff check custom_components tests_native scripts && pytest -q --asyncio-mode=auto tests_native --cov=custom_components/weber_connect --cov-branch --cov-fail-under=100`.
+- Test locally with the gate list in `CONTRIBUTING.md`; `.github/workflows/ci.yml` runs the same checks.
 - Release: no workflow; run `python scripts/validate_release.py`, then tag and publish the GitHub release for HACS by hand.
 - Public builds are sequential: each published prerelease takes the next rc after the last published one (rc12, then rc13). Unpublished candidates keep that number and refresh its evidence instead of taking new ones.
 - Keep the README release table and compatibility registry aligned with GitHub Releases.

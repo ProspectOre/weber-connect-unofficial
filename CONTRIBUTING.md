@@ -35,6 +35,7 @@ python scripts/validate_release.py
 python scripts/support.py validate
 python scripts/support.py render --check
 pip-audit --requirement requirements-runtime.txt --no-deps --disable-pip
+python3 .github/scripts/agent-text-check.py .
 ```
 
 Hassfest and HACS validation run in GitHub Actions.
@@ -48,6 +49,9 @@ Standard hosted runner minutes are
 Required tests, HACS, Hassfest, security analysis, and exact-head review remain
 merge requirements. Physical pairing and appliance acceptance are separate.
 
+Leave AI attribution out of commits and PR text; `ci` warns on fork PRs and
+the maintainer strips any left at merge.
+
 ## Design constraints
 
 - Keep live telemetry on the authenticated cloud companion. Bluetooth is for
@@ -55,6 +59,12 @@ merge requirements. Physical pairing and appliance acceptance are separate.
   documented and validated.
 - Preserve physical confirmation for pairing.
 - Never request the user's Weber email/password or extract phone secrets.
+- Disconnect every GATT client in `finally`.
+- Cloud authentication alone is insufficient; associate and scope access to
+  the paired appliance.
+- Stable unique IDs must not depend on which adapter or proxy is selected.
+- Remote commands, Wi-Fi configuration, ignition, recipe installation/start,
+  target changes, and grill-mode control are out of scope for 3.0.
 
 ## Maintaining compatibility evidence
 
