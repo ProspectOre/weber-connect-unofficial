@@ -36,6 +36,8 @@ python scripts/support.py validate
 python scripts/support.py render --check
 pip-audit --requirement requirements-runtime.txt --no-deps --disable-pip
 python3 .github/scripts/agent-text-check.py .
+python3 .github/scripts/delivery-contract.py .
+python3 -B -m unittest discover -s .github/scripts -p test_delivery_contract.py
 ```
 
 Hassfest and HACS validation run in GitHub Actions.
