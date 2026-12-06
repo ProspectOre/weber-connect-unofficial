@@ -18,7 +18,7 @@
   status characteristic as well as the response characteristic.
 - Record which adapter established pairing and its observed signal strength when
   available. The support report now shows when setup sent the greeting and
-  requested capabilities. [RC14 validation record](docs/validation/3.3.0rc14-readiness.md)
+  requested capabilities.
 
 ## 3.3.0rc13 — EP-series pairing and SmokeFire fuel reporting
 
@@ -30,7 +30,7 @@
   clears both. After a reconnect, each fuel value expires 60 seconds after its original
   report unless the controller reports that field again.
 - The SmokeFire false idle, cloud-status flicker and cooking-time connection
-  gaps remain open. See the [RC13 validation record](docs/validation/3.3.0rc13-readiness.md).
+  gaps remain open.
 
 ## 3.3.0rc12 — SiLabs pairing wait candidate
 

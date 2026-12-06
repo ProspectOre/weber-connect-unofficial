@@ -309,6 +309,14 @@ def check_privacy_and_scope() -> None:
         fail("Bluetooth retries must re-resolve the best adapter or proxy")
     if "async_ble_device_from_address" in (INTEGRATION / "weber_cloud.py").read_text():
         fail("cloud code must not own Bluetooth adapter selection")
+    # A quoted .storage path, or Home Assistant's STORAGE_DIR constant joined to the config dir.
+    ha_storage = re.compile(r"[\"'](?:[^\"'\n]*/)?\.storage(?:/[^\"'\n]*)?[\"']|\bSTORAGE_DIR\b")
+    for path in sorted(INTEGRATION.rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if re.search(r"\baioesphomeapi\b", source):
+            fail(f"{path.relative_to(ROOT)} must reach proxies through Home Assistant only")
+        if ha_storage.search(source):
+            fail(f"{path.relative_to(ROOT)} must not read Home Assistant .storage")
     models = (INTEGRATION / "models.py").read_text(encoding="utf-8")
     for removed in ("private_key", "appliance_public_key", "verification_code"):
         if removed in models:

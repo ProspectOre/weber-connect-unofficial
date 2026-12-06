@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -143,7 +144,7 @@ def test_version_label_only_change_preserves_runtime_fingerprint(
 
 def test_future_release_still_checks_runtime_acceptance(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(release, "VERSION", "3.4.0")
-    monkeypatch.setattr(release, "RUNTIME_EVIDENCE_VERSION", "3.2.2rc2")
+    monkeypatch.setattr(release, "RUNTIME_EVIDENCE_VERSION", "3.2.1")
 
     def reject(*args: object) -> None:
         raise RuntimeError("acceptance checked")
@@ -341,3 +342,28 @@ def test_missing_sampled_telemetry_age_blocks_release() -> None:
     del physical["endurance"]["maximum_sampled_update_age_seconds"]
     with pytest.raises(SystemExit):
         release.check_runtime_acceptance(physical, automated)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import aioesphomeapi\n",
+        'STORE = hass.config.path(".storage")\n',
+        'ENTRIES = "/config/.storage/core.config_entries"\n',
+        "from homeassistant.helpers.storage import STORAGE_DIR\nPATH = hass.config.path(STORAGE_DIR)\n",
+    ],
+)
+def test_integration_cannot_bypass_home_assistant_bluetooth_or_storage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    source: str,
+) -> None:
+    integration = tmp_path / "custom_components" / "weber_connect"
+    shutil.copytree(release.INTEGRATION, integration)
+    (integration / "bypass.py").write_text(source)
+    monkeypatch.setattr(release, "ROOT", tmp_path)
+    monkeypatch.setattr(release, "INTEGRATION", integration)
+    with pytest.raises(SystemExit):
+        release.check_privacy_and_scope()
+    assert "custom_components/weber_connect/bypass.py" in capsys.readouterr().err
