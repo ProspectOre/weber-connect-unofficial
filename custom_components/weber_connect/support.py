@@ -233,7 +233,7 @@ def report_placeholders(report: dict[str, Any]) -> dict[str, str]:
         "### What happened?\nPlease describe the problem and what you expected.\n\n"
         "### Device and connection\n"
         "- Exact grill/thermometer model:\n- Bluetooth adapter/proxy model:\n"
-        "- Does Weber Connect work with phone Bluetooth off?\n"
+        "- During the problem, what did the device and Weber app each show? Was the phone in Bluetooth range?\n"
         "- For pairing: what appears on the thermometer, and how does the official app pair?\n\n"
         "### Support report\n```json\n" + json.dumps(report, separators=(",", ":")) + "\n```\n"
     )

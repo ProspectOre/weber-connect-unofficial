@@ -2,6 +2,9 @@
 
 ## 3.3.0rc17 — Bluetooth discovery, pairing and cooking status
 
+- Correct the Wi-Fi setup and recovery instructions for the Samsung app, which
+  can hide the probe when Bluetooth is off. HA verifies the cloud connection
+  after physical approval.
 - Use the message version saved during pairing for cloud status and capability
   reads. Older entries without a supported version keep the version 10 default.
   If the paired version is rejected or yields no cook report during initial

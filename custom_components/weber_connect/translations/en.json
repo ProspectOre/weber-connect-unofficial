@@ -32,7 +32,7 @@
       },
       "confirm": {
         "title": "Connect {name}",
-        "description": "Setup checks that this device has a supported Bluetooth protocol. Grill setup also requires internet access from Home Assistant.\n\nBefore continuing:\n\n1. Fully close the Weber app on every phone or tablet that uses this device. For a grill, turn phone/tablet Bluetooth off and confirm the grill remains online through Wi-Fi.\n2. Wake the device. Home Assistant will connect through **{path}**.\n\nA grill will request approval on its physical controller and then complete the Weber Cloud check. Direct Bluetooth setup for portable probes is unavailable. New controller support still requires hardware validation for the exact model and firmware."
+        "description": "Setup checks that this device has a supported Bluetooth protocol. Grill setup also requires internet access from Home Assistant.\n\nBefore continuing:\n\n1. For a grill or Connect Hub, make sure it is connected to Wi-Fi. Fully close the Weber app and turn off Bluetooth on each phone or tablet that uses the device to free its pairing connection.\n2. Wake the device. Home Assistant will connect through **{path}**.\n\nA grill will request approval on its physical controller and then complete the Weber Cloud check. Direct Bluetooth setup for portable probes is unavailable. New controller support still requires hardware validation for the exact model and firmware."
       },
       "pairing_failed": {
         "title": "Pairing did not finish",
@@ -73,7 +73,7 @@
       },
       "cloud_unavailable": {
         "title": "Weber Cloud could not be reached",
-        "description": "Local pairing succeeded, but Home Assistant could not complete the online check. The hub does not need approval again. Confirm Home Assistant has internet access. With phone or tablet Bluetooth off, also confirm the hub is online in the Weber app; if it is offline there too, restore the hub's Wi-Fi. Then try again.",
+        "description": "Local pairing succeeded, but Home Assistant could not complete the online check. The hub does not need approval again. Check that Home Assistant has internet access and the device has a Wi-Fi connection. On the standalone Hub, look for a solid Wi-Fi light. Then retry the cloud check.",
         "menu_options": {
           "retry_cloud": "Try the online check again — up to 5 minutes",
           "start_over": "Start over",
