@@ -33,7 +33,7 @@
       "id": "searwood_smoque",
       "name": "Searwood and Smoque connected pellet grills",
       "implementation_status": "qualification_required",
-      "implementation_summary": "RC15 recognizes valid Weber manufacturer data, Weber service UUIDs, and scoped name hints. An opt-in “Check a nearby Bluetooth device” selector can surface devices without a known hint. The connectable Searwood 600 name-only advertisement is recognized without product-name protocol inference. Before setup writes, read-only GATT qualification requires compatible command/response channels and protocol-specific markers. The Saber path requires writable SESSION and notifying NOTIFICATION characteristics. Unknown June-protocol IDs receive no guessed model. Revalidate the selected connection and persist the strict GATT requirement for reauthentication and reconfiguration. Mixed markers, ambiguous shapes, and shared-only characteristics stay blocked; the generic Silicon Labs OTA UUID does not auto-match. The support report exposes fixed protocol.gatt_markers values. On RC15, one Searwood XL 600 appeared in Discovered and reached the pairing request before setup stopped with an unsupported encrypted response. The original Searwood 600 report still needs a retest.",
+      "implementation_summary": "RC15 recognizes valid Weber manufacturer data, Weber service UUIDs, and scoped name hints. An opt-in “Check a nearby Bluetooth device” selector can surface devices without a known hint. The connectable Searwood 600 name-only advertisement is recognized without product-name protocol inference. Before setup writes, read-only GATT qualification requires compatible command/response channels and protocol-specific markers. The Saber path requires writable SESSION and notifying NOTIFICATION characteristics. Unknown June-protocol IDs receive no guessed model. Revalidate the selected connection and persist the strict GATT requirement for reauthentication and reconfiguration. Mixed markers, ambiguous shapes, and shared-only characteristics stay blocked; the generic Silicon Labs OTA UUID does not auto-match. The support report exposes fixed protocol.gatt_markers values. On RC15, one Searwood XL 600 appeared in Discovered and reached the pairing request before setup stopped with an unsupported encrypted response. On RC16, the XL 600 reporter confirmed setup worked. The original Searwood 600 reporter confirmed discovery and live readings after retrying pairing.",
       "implementation_evidence": ["custom_components/weber_connect/transport_family.py", "docs/transport-families.md"],
       "candidate_status": "pending_hardware_validation",
       "candidate_receipt": "docs/validation/3.3.0rc16-rc-physical.json"
@@ -139,6 +139,28 @@
     }
   ],
   "observations": [
+    {
+      "id": "searwood-xl-600-3-3-0rc16-community-pairing",
+      "product_family": "searwood_smoque",
+      "exact_model": "Searwood XL 600",
+      "firmware": "2.10.0.8143",
+      "integration_release": "3.3.0rc16",
+      "verification_kind": "community_verified",
+      "passed_stages": ["pairing"],
+      "evidence": [{"kind": "url", "value": "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7397679733"}],
+      "notes": "The reporter confirmed RC16 worked after the RC15 pairing failure. The retest used an ESP32 proxy on ESPHome 2026.10.0. Approval timing, live readings and restart recovery were not described."
+    },
+    {
+      "id": "searwood-600-3-3-0rc16-community-pairing",
+      "product_family": "searwood_smoque",
+      "exact_model": "Searwood 600 with a name-only advertisement",
+      "firmware": "2.10.0.8143",
+      "integration_release": "3.3.0rc16",
+      "verification_kind": "community_verified",
+      "passed_stages": ["discovery", "pairing", "live_readings"],
+      "evidence": [{"kind": "url", "value": "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7444060280"}],
+      "notes": "Home Assistant found the grill over an ESPHome Bluetooth proxy. The first pairing attempt reported changed Bluetooth services. The retry paired and live readings appeared. Restart recovery and the proxy firmware were not reported."
+    },
     {
       "id": "searwood-xl-600-3-3-0rc15-community-discovery",
       "product_family": "searwood_smoque",
@@ -390,17 +412,19 @@
       "sources": [
         "https://github.com/ProspectOre/weber-connect-unofficial/issues/96",
         "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7365846829",
+        "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7397679733",
+        "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7444060280",
         "docs/validation/2026-11-10-oem-comparison.md"
       ],
-      "disposition": "The Searwood 600 on 3.2.2 eventually paired after encrypted-response and connection errors. A separate Searwood XL 600 on RC15 stopped with an unsupported encrypted response after Home Assistant sent the pairing request. The XL 600 needs a fresh setup trial with the controller firmware, approval timing and a reviewed report if pairing fails."
+      "disposition": "The Searwood 600 on 3.2.2 eventually paired after encrypted-response and connection errors. A separate Searwood XL 600 on RC15 stopped with an unsupported encrypted response after Home Assistant sent the pairing request. The XL 600 reporter confirmed RC16 worked with firmware 2.10.0.8143. A separate RC16 Searwood 600 paired and delivered readings after a first attempt reported changed Bluetooth services. The cause of that first-attempt error and both restart results remain open."
     },
     {
       "id": "searwood-name-only-discovery",
       "summary": "Connectable Searwood 600 name-only advertisements are not discovered.",
       "status": "fixed_in_candidate",
       "product_families": ["searwood_smoque"],
-      "sources": ["https://github.com/ProspectOre/weber-connect-unofficial/issues/104", "docs/validation/3.3.0rc15-readiness.md"],
-      "disposition": "RC15 recognizes valid Weber manufacturer data, Weber service UUIDs, and scoped name hints. An opt-in “Check a nearby Bluetooth device” selector can surface devices without a known hint. The Searwood 600 name-only advertisement is recognized without product-name protocol inference. Before setup writes, read-only GATT qualification requires compatible command/response channels and protocol-specific markers. The Saber path requires writable SESSION and notifying NOTIFICATION characteristics. Unknown June-protocol IDs receive no guessed model. The selected connection is revalidated and the strict GATT requirement persists for reauthentication and reconfiguration. All new name-only candidates, including Hub and SmokeFire, require the same non-writing GATT qualification; existing detected or paired entries keep their established family when only a name hint is available. Mixed markers, ambiguous shapes, and shared-only characteristics stay blocked. Generic Silicon Labs OTA UUIDs do not auto-match Weber devices. Support reports expose fixed protocol.gatt_markers values. The original Searwood 600 reporter has yet to retest. The RC15 Searwood XL 600 discovery result is recorded separately."
+      "sources": ["https://github.com/ProspectOre/weber-connect-unofficial/issues/104", "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7444060280", "docs/validation/3.3.0rc15-readiness.md"],
+      "disposition": "RC15 recognizes valid Weber manufacturer data, Weber service UUIDs, and scoped name hints. An opt-in “Check a nearby Bluetooth device” selector can surface devices without a known hint. The Searwood 600 name-only advertisement is recognized without product-name protocol inference. Before setup writes, read-only GATT qualification requires compatible command/response channels and protocol-specific markers. The Saber path requires writable SESSION and notifying NOTIFICATION characteristics. Unknown June-protocol IDs receive no guessed model. The selected connection is revalidated and the strict GATT requirement persists for reauthentication and reconfiguration. All new name-only candidates, including Hub and SmokeFire, require the same non-writing GATT qualification; existing detected or paired entries keep their established family when only a name hint is available. Mixed markers, ambiguous shapes, and shared-only characteristics stay blocked. Generic Silicon Labs OTA UUIDs do not auto-match Weber devices. Support reports expose fixed protocol.gatt_markers values. The original Searwood 600 reporter confirmed RC16 discovery over an ESPHome proxy. The RC15 XL 600 discovery result is recorded against that release."
     },
     {
       "id": "searwood-model-label",
