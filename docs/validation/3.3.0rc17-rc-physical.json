@@ -2,7 +2,7 @@
   "candidate": "3.3.0rc17",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-07",
-  "runtime_sha256": "1e33cb40062f8711fe5e1223c9a6be810704b91ad696df0fe5739b3593ae6d3b",
+  "runtime_sha256": "737ab6908593d43328bb492039798fea365dd573c35f2b867756906621243de6",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
@@ -327,6 +327,75 @@
         "independent_connectivity_sensors_with_history": 10,
         "sensors_transitioning_off_or_unavailable": 0
       }
+    }
+  },
+  "bounded_reconnect_trial": {
+    "runtime_sha256": "1e33cb40062f8711fe5e1223c9a6be810704b91ad696df0fe5739b3593ae6d3b",
+    "archive_sha256": "d1e7fb3771857ca671a73ecbb311f3b6f6aabc2c17316d441241bba9d819b1d7",
+    "files": 34,
+    "home_assistant": "2026.12.0",
+    "appliance": "Connect Smart Grilling Hub with wired Probe 4",
+    "status_message_version": 10,
+    "rollback_tree_verified": true,
+    "matches_november_entry": true,
+    "baseline_entity_ids_retained": 24,
+    "registered_entities_with_state": 25,
+    "fresh_probe_after_install_and_restart": true,
+    "first_observation": {
+      "status": "interrupted_by_core_restart",
+      "duration_seconds": 990.097,
+      "samples": 199,
+      "new_failed_updates": 0,
+      "disconnected_samples": 0,
+      "missing_probe_samples": 0,
+      "maximum_sampled_update_age_seconds": 20.028,
+      "maximum_observed_update_gap_seconds": 10.500403,
+      "gateway_checks": 247,
+      "gateway_misses": 1,
+      "supervisor_restart_utc": "2026-12-07T12:47:35.363Z",
+      "core_exit_code": 0,
+      "capture_errors": 1
+    },
+    "fresh_probe_after_supervisor_restart": true,
+    "post_restart_observation": {
+      "status": "stopped_for_cadence_fix",
+      "duration_seconds": 2280.068,
+      "samples": 457,
+      "valid_samples": 456,
+      "same_baseline_entity_ids": true,
+      "new_failed_updates": 0,
+      "disconnected_samples": 0,
+      "missing_probe_samples": 0,
+      "new_socket_connections": 52,
+      "subscription_renewals": 65,
+      "gateway_checks_within_observation": 566,
+      "gateway_misses": 0,
+      "consecutive_sockets_4_through_7": {
+        "timings": "Seconds from preceding cook report to first timeout, second timeout and next cook report.",
+        "observations": [
+          [
+            6.008,
+            8.32,
+            10.316
+          ],
+          [
+            6.008,
+            8.319,
+            10.055
+          ],
+          [
+            6.011,
+            8.326,
+            10.059
+          ],
+          [
+            6.007,
+            8.32,
+            10.047
+          ]
+        ]
+      },
+      "stop_reason": "Planned Home Assistant Core restart to install the cadence fix after reproducing repeated socket replacement."
     }
   }
 }

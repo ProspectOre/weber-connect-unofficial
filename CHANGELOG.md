@@ -17,6 +17,9 @@
   the relay state at connection and the messages received during timeouts.
   If the replacement receives no frames and enough time remains, allow one
   paced reconnect inside the original 30-second freshness deadline.
+  After reconnecting, keep listening for the Hub's next regular report.
+  A poll immediately after a fresh report no longer triggers a renewal
+  before the normal reporting interval has elapsed.
 - Keep listening within the greeting deadline when a Saber controller sends
   an unreadable frame before the pairing request. If no usable greeting
   follows, setup reports the unreadable reply.

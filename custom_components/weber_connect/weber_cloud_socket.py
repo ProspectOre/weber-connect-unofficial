@@ -619,9 +619,7 @@ class WeberCloudSession:
                             self._subscribed = False
                             await self._async_subscribe()
                             self.subscription_renewals += 1
-                            return await self._async_request_status_once(
-                                receive_timeout=POST_RENEWAL_POLL_TIMEOUT
-                            )
+                            return await self._async_receive_status(POST_RENEWAL_POLL_TIMEOUT)
                         return await self._async_request_status_once()
                     except TimeoutError:
                         if request_window.expired():
@@ -721,11 +719,13 @@ class WeberCloudSession:
                 raise
         await self._async_send(0x07, message_version=self.message_version)
         await self._async_send(0x05, message_version=self.message_version)
-        # Use a short verification window after subscription renewal so one
-        # replacement attempt can still fit before the freshness deadline.
-        return await self._async_receive_status(
-            ESTABLISHED_POLL_TIMEOUT if receive_timeout is None else receive_timeout
-        )
+        poll_timeout = ESTABLISHED_POLL_TIMEOUT
+        if self._last_cook_status_at is not None:
+            # A pushed report can arrive just before this scheduled poll.
+            # Allow the next regular report to arrive before renewing.
+            age = asyncio.get_running_loop().time() - self._last_cook_status_at
+            poll_timeout = max(poll_timeout, STATUS_INTERVAL - age)
+        return await self._async_receive_status(poll_timeout)
 
     async def async_run(
         self,
@@ -741,14 +741,19 @@ class WeberCloudSession:
                 # progress so the next attempt starts immediately.
                 self._wake.clear()
                 started = asyncio.get_running_loop().time()
+                previous_connection = self._connection
                 try:
                     status = await self.async_request_status()
                     self.error_kind = "connection"
                     status_callback(status)
-                    await self._async_listen_until_poll(
-                        max(1.0, STATUS_INTERVAL - (asyncio.get_running_loop().time() - started)),
-                        status_callback,
-                    )
+                    # A replacement can deliver its first report after the old
+                    # socket's poll was due. Give the new socket a full report
+                    # interval before polling it, or the next timeout can close
+                    # it just before the Hub's next periodic report.
+                    delay = STATUS_INTERVAL
+                    if self._connection is previous_connection:
+                        delay -= asyncio.get_running_loop().time() - started
+                    await self._async_listen_until_poll(max(1.0, delay), status_callback)
                     # A status followed by another disconnect is not a healthy
                     # poll interval and must not reset escalating backoff.
                     delay_index = 0
@@ -795,7 +800,9 @@ class WeberCloudSession:
             # The listener owns this socket until the next poll boundary. Give
             # its receive operation slightly longer than that boundary so a
             # quiet interval cannot be mistaken for a dead connection.
-            receiver = asyncio.create_task(self._async_receive_status(max(self.timeout, delay + 1)))
+            receiver = asyncio.create_task(
+                self._async_receive_status(max(self.timeout, remaining + 1))
+            )
             wake = asyncio.create_task(self._wake.wait())
             try:
                 done, _ = await asyncio.wait(
@@ -827,6 +834,7 @@ class WeberCloudSession:
                             if recovery_window.expired():
                                 self.last_failure_phase = "recovery_window_timeout"
                             raise
+                        deadline = asyncio.get_running_loop().time() + STATUS_INTERVAL
                     status_callback(status)
                 if wake in done or not done:
                     return

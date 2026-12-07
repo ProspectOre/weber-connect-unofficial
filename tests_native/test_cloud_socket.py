@@ -730,6 +730,34 @@ async def test_established_poll_accepts_late_status_on_the_same_socket() -> None
 
 
 @pytest.mark.asyncio
+async def test_poll_just_after_a_cook_report_waits_for_the_next_regular_report() -> None:
+    connection = FakeConnection([routed(0x80)])
+    session = socket.WeberCloudSession(
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
+    )
+
+    async def next_report() -> bytes:
+        await asyncio.sleep(0.05)
+        return routed(0x80)
+
+    with (
+        patch.object(socket, "STATUS_INTERVAL", 0.1),
+        patch.object(socket, "ESTABLISHED_POLL_TIMEOUT", 0.01),
+        patch.object(socket, "connect", AsyncMock(return_value=connection)) as connect,
+    ):
+        await session.async_request_status()
+        connection.recv = AsyncMock(side_effect=next_report)  # type: ignore[method-assign]
+        await session.async_request_status()
+
+    connect.assert_awaited_once()
+    assert session.received_cook_statuses == 2
+    assert session.subscription_renewals == 0
+    assert session.receive_timeouts == []
+    assert assert_telemetry_requests(connection)[6:] == [0x07, 0x05]
+    await session.async_close()
+
+
+@pytest.mark.asyncio
 async def test_established_poll_renews_read_only_subscription_once_on_same_socket() -> None:
     first = FakeConnection([routed(0x80), None, routed(0x80)])
     session = socket.WeberCloudSession(
@@ -741,6 +769,7 @@ async def test_established_poll_renews_read_only_subscription_once_on_same_socke
         subscribe_delay=0,
     )
     with (
+        patch.object(socket, "STATUS_INTERVAL", 0.01),
         patch.object(socket, "ESTABLISHED_POLL_TIMEOUT", 0.01),
         patch.object(socket, "POST_RENEWAL_POLL_TIMEOUT", 0.01),
         patch.object(socket, "connect", AsyncMock(return_value=first)) as connect,
@@ -759,8 +788,8 @@ async def test_established_poll_renews_read_only_subscription_once_on_same_socke
     assert all(row["cook_statuses_before_timeout"] == 0 for row in session.receive_timeouts)
     requests = assert_telemetry_requests(first)
     assert requests.count(0x0E) == 4
-    assert requests.count(0x07) == 6
-    assert requests.count(0x05) == 6
+    assert requests.count(0x07) == 5
+    assert requests.count(0x05) == 5
 
 
 @pytest.mark.asyncio
@@ -772,6 +801,7 @@ async def test_socket_lost_while_renewing_gets_one_replacement(failure: Exceptio
         FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
     )
     with (
+        patch.object(socket, "STATUS_INTERVAL", 0.01),
         patch.object(socket, "ESTABLISHED_POLL_TIMEOUT", 0.01),
         patch.object(socket, "connect", AsyncMock(side_effect=[first, second])) as connect,
     ):
@@ -810,6 +840,7 @@ async def test_cook_only_retry_requires_a_current_confirmed_connection(wifi, exp
         FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
     )
     with (
+        patch.object(socket, "STATUS_INTERVAL", 0.01),
         patch.object(socket, "ESTABLISHED_POLL_TIMEOUT", 0.01),
         patch.object(socket, "connect", AsyncMock(return_value=connection)) as connect,
     ):
@@ -837,6 +868,7 @@ async def test_silent_cook_only_retry_reconnects_before_freshness_deadline() -> 
         subscribe_delay=0,
     )
     with (
+        patch.object(socket, "STATUS_INTERVAL", 0.1),
         patch.object(socket, "ESTABLISHED_POLL_TIMEOUT", 0.1),
         patch.object(socket, "POST_RENEWAL_POLL_TIMEOUT", 0.01),
         patch.object(socket, "connect", AsyncMock(side_effect=[first, second])) as connect,
@@ -1655,6 +1687,7 @@ async def test_silent_replacement_with_received_frames_does_not_retry() -> None:
         subscribe_delay=0,
     )
     with (
+        patch.object(socket, "STATUS_INTERVAL", 0.01),
         patch.object(socket, "ESTABLISHED_POLL_TIMEOUT", 0.01),
         patch.object(socket, "POST_RENEWAL_POLL_TIMEOUT", 0.01),
         patch.object(socket, "connect", AsyncMock(side_effect=[original, replacement])) as connect,
@@ -1683,6 +1716,7 @@ async def test_replacement_does_not_retry_without_backoff_and_read_budget() -> N
     )
     with (
         patch.object(socket, "CLOUD_READING_MAX_AGE", 0.075),
+        patch.object(socket, "STATUS_INTERVAL", 0.01),
         patch.object(socket, "ESTABLISHED_POLL_TIMEOUT", 0.01),
         patch.object(socket, "POST_RENEWAL_POLL_TIMEOUT", 0.01),
         patch.object(socket, "RECONNECT_DELAYS", (0.01,)),

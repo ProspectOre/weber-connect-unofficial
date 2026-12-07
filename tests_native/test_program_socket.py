@@ -425,3 +425,45 @@ async def test_slow_poll_retains_one_second_floor():
     ):
         await session.async_run(publish, lambda _: None)
     listen.assert_awaited_once_with(1.0, publish)
+
+
+async def test_slow_replacement_gets_a_full_report_interval_before_polling():
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
+    session._connection = FakeConnection()
+
+    async def replace():
+        session._connection = FakeConnection()
+        return {}
+
+    def publish(_):
+        session._closed = True
+
+    with (
+        patch.object(session, "async_request_status", replace),
+        patch.object(session, "_async_listen_until_poll", AsyncMock()) as listen,
+        patch.object(asyncio, "get_running_loop") as loop,
+    ):
+        loop.return_value.time.side_effect = [0, 12]
+        await session.async_run(publish, lambda _: None)
+    listen.assert_awaited_once_with(socket.STATUS_INTERVAL, publish)
+
+
+async def test_listener_replacement_awaits_next_report_on_the_same_socket():
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1)
+    receive = AsyncMock(side_effect=[ConnectionResetError(), {"report": 2}])
+    reports = []
+
+    def publish(status):
+        reports.append(status)
+        if len(reports) == 2:
+            session.async_wake()
+
+    with (
+        patch.object(session, "_async_receive_status", receive),
+        patch.object(session, "_async_recover_status", AsyncMock(return_value={"report": 1})),
+    ):
+        await session._async_listen_until_poll(1, publish)
+    assert reports == [{"report": 1}, {"report": 2}]
+    first, second = receive.await_args_list
+    assert first.args[0] <= 2
+    assert socket.STATUS_INTERVAL < second.args[0] <= socket.STATUS_INTERVAL + 1
