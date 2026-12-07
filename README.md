@@ -13,10 +13,9 @@ phone secret, MQTT broker or packet capture is required.
 | Channel | Use it for | What's available |
 | --- | --- | --- |
 | [Stable 3.2.2](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.2.2) | Everyday use | Physically approved Bluetooth setup and read-only Weber Cloud readings on supported controllers. The original Smart Grilling Hub is the main supported device. |
-| [Beta 3.3.0rc16](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.3.0rc16) | Opt-in hardware testing | Keeps waiting for physical approval if a Saber controller sends an unreadable Bluetooth message after the pairing request. Includes name-only Searwood discovery, read-only probe targets and the SmokeFire fuel fix. |
+| [Beta 3.3.0rc17](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.3.0rc17) | Opt-in hardware testing | Adds pairing and cloud telemetry recovery improvements. Model-specific testing remains in progress. |
 
-Stable 3.3.0 is waiting on the physical acceptance checks, including a
-one-hour Connect Hub run with no update gap over 30 seconds. See
+Stable 3.3.0 is waiting on the remaining physical acceptance checks. See
 [all published releases](https://github.com/ProspectOre/weber-connect-unofficial/releases)
 and the [tested models and firmware](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/product-compatibility.md).
 
@@ -38,13 +37,11 @@ Install Weber Connect Unofficial through HACS:
 2. Restart Home Assistant when HACS prompts you.
 3. Open **Settings → Devices & services**. Select the discovered Weber
    controller, or choose **Add integration → Weber Connect Unofficial**.
-4. Before closing the Weber app, turn off Bluetooth on that phone or tablet and
-   confirm the hub still appears online through Wi-Fi. Leave Bluetooth off.
-   Initial setup always needs Home Assistant internet access and a working
-   hub-to-Weber Cloud connection.
-5. Fully close the Weber app on every phone or tablet that uses it, and turn off
-   Bluetooth on any other one. This prevents a phone from reclaiming the hub
-   while Home Assistant pairs.
+4. Connect the hub to Wi-Fi and make sure Home Assistant has internet access.
+   On the standalone Hub, check that the Wi-Fi light is solid. Home Assistant
+   will verify the cloud connection after you approve pairing.
+5. Fully close the Weber app and turn off Bluetooth on each phone or tablet
+   that uses the hub so it is free to pair with Home Assistant.
 6. Wake the hub and continue setup. Approval happens on the physical hub, not
    in the Weber app. On a standalone Smart Grilling Hub, wait for all four
    probe indicators to light, then press down once on the top/display within

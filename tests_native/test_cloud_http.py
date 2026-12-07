@@ -121,12 +121,25 @@ def test_associated_appliances_filters_rows_and_authorizes_request() -> None:
             client.associated_appliances()
 
 
-def test_wake_messaging_uses_https_and_bearer_token() -> None:
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (b'{"success":true,"connection_state":"online"}', "online"),
+        (b'{"success":true,"connection_state":"offline"}', "offline"),
+        (b'{"success":false,"connection_state":"online"}', None),
+        (b'{"success":1,"connection_state":"online"}', None),
+        (b'{"success":true,"connection_state":"unexpected private value"}', None),
+        (b'{"success":true,"connection_state":[]}', None),
+        (b"[]", None),
+        (b"", None),
+    ],
+)
+def test_wake_messaging_uses_https_and_bearer_token(body: bytes, expected: str | None) -> None:
     client = WeberCloudClient(CloudConfig(DEVICE_ID, "password"))
     client._token = "token"
     client._token_expiry = time.time() + 3600
-    with patch.object(client, "_open", return_value=b"") as open_request:
-        client.wake_messaging(APPLIANCE_ID)
+    with patch.object(client, "_open", return_value=body) as open_request:
+        assert client.wake_messaging(APPLIANCE_ID) == expected
     request = open_request.call_args.args[0]
     assert request.full_url.startswith("https://messaging.walker-cloud.com/")
     assert request.get_header("Authorization") == "Bearer token"

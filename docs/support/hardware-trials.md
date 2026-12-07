@@ -80,3 +80,10 @@ second tester has not yet reported a restart test. [Second RC14 result](https://
 These observations support the power-button instruction only when an EP-series
 WiFi Thermometer shows three dashes. They do not establish approval behavior
 for other thermometer models or controller families.
+
+## Pulse and iGrill
+
+For a Pulse 1000, Pulse 2000 or iGrill thermometer, check the separate
+ESPHome component's supported-model list and sensor examples. Its maintainers
+record results by model. This integration's Connect Hub tests apply only to
+the Weber Connect protocol. [ESPHome iGrill and Pulse support](https://github.com/bendikwa/esphome-igrill#supported-devices)

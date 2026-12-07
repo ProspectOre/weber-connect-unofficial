@@ -611,3 +611,43 @@ async def test_cloud_retry_discards_expired_progress_but_retains_pairing(hass: o
     assert instance._cloud_deadline is None
     assert instance._identity is IDENTITY
     assert instance._pairing_result is PAIRING
+
+
+@pytest.mark.asyncio
+async def test_reauth_keeps_stored_transport_evidence_while_bluetooth_starts(hass: object) -> None:
+    """A transient Bluetooth startup error must not erase stored model evidence."""
+    from custom_components.weber_connect.const import (
+        CONF_TRANSPORT_FAMILY,
+        CONF_VERIFY_GATT_FAMILY,
+    )
+    from custom_components.weber_connect.transport_family import TransportFamily
+
+    instance = flow(hass)
+    entry = SimpleNamespace(
+        data={
+            "address": ADDRESS,
+            CONF_TRANSPORT_FAMILY: TransportFamily.SABER.value,
+            CONF_VERIFY_GATT_FAMILY: False,
+        },
+        title="Stored Hub",
+        unique_id=ADDRESS,
+        entry_id="stored-entry",
+    )
+    with (
+        patch.object(instance, "_get_repair_entry", return_value=entry),
+        patch.object(instance, "_async_in_progress", return_value=False),
+        patch.object(instance, "async_set_unique_id", AsyncMock()),
+        patch.object(
+            instance,
+            "async_step_reauth_confirm",
+            AsyncMock(return_value={"type": "form"}),
+        ),
+        patch(
+            "custom_components.weber_connect.config_flow.bluetooth.async_discovered_service_info",
+            side_effect=RuntimeError("Bluetooth is still starting"),
+        ),
+    ):
+        assert await instance._async_begin_repair() == {"type": "form"}
+
+    assert instance._transport_evidence.family is TransportFamily.SABER
+    assert instance._transport_evidence.verify_gatt_family is False

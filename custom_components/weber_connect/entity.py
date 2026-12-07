@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant
@@ -26,6 +28,9 @@ _LEGACY_MODEL_LABELS = {
     7: "Spirit Smart Grill",
     8: "Genesis Smart Grill",
 }
+
+
+_SEARWOOD_TITLE = re.compile(r"searwood (xl )?600(?:[ -][0-9a-f]{4})?", re.IGNORECASE)
 
 
 def _is_smokefire_title(title: str) -> bool:
@@ -78,7 +83,10 @@ class WeberEntity(CoordinatorEntity[WeberCoordinator]):
         model_id_value = entry.data.get(CONF_MODEL_ID)
         model_id = model_id_value if type(model_id_value) is int else None
         title = entry.title.strip()
-        if model_id in (None, 1, 2) and _is_smokefire_title(title):
+        searwood = _SEARWOOD_TITLE.fullmatch(title)
+        if model_id in (None, 1) and searwood:
+            model = "Searwood XL 600" if searwood.group(1) else "Searwood 600"
+        elif model_id in (None, 1, 2) and _is_smokefire_title(title):
             model = "SmokeFire"
         elif model_id in _LEGACY_MODEL_LABELS:
             model = _LEGACY_MODEL_LABELS[model_id]

@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INTEGRATION = ROOT / "custom_components" / "weber_connect"
-VERSION = "3.3.0rc16"
+VERSION = "3.3.0rc17"
 # A presentation-only release may reuse evidence for an unchanged runtime. Keep
 # each exception keyed to the exact release so changing VERSION automatically
 # requires matching fresh evidence unless a new exception is deliberately added.
@@ -305,8 +305,8 @@ def check_privacy_and_scope() -> None:
     bluetooth = (INTEGRATION / "bluetooth.py").read_text(encoding="utf-8")
     if "async_ble_device_from_address" not in bluetooth:
         fail("Bluetooth transport must resolve devices through Home Assistant")
-    if "ble_device_callback" not in bluetooth:
-        fail("Bluetooth retries must re-resolve the best adapter or proxy")
+    if "await establish_connection(" not in bluetooth:
+        fail("Bluetooth transport must use Home Assistant connector routing for retries")
     if "async_ble_device_from_address" in (INTEGRATION / "weber_cloud.py").read_text():
         fail("cloud code must not own Bluetooth adapter selection")
     # A quoted .storage path, or Home Assistant's STORAGE_DIR constant joined to the config dir.

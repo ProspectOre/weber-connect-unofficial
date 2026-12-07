@@ -277,8 +277,8 @@ class WeberCloudClient:
             [row for row in devices if isinstance(row, dict)] if isinstance(devices, list) else []
         )
 
-    def wake_messaging(self, appliance_id: str) -> None:
-        """Prompt Weber's relay before opening the companion WebSocket."""
+    def wake_messaging(self, appliance_id: str) -> str | None:
+        """Read the relay's device status before opening the companion WebSocket."""
 
         normalized = appliance_id.replace(":", "").strip().lower()
         if not HEX_ID_RE.fullmatch(normalized):
@@ -290,4 +290,12 @@ class WeberCloudClient:
         request.add_header("User-Agent", USER_AGENT)
         request.add_header("Accept-Encoding", "gzip")
         request.add_header("Authorization", f"Bearer {self.token()}")
-        self._open(request)
+        body = self._open(request)
+        try:
+            result = json.loads(body)
+        except ValueError, RecursionError:
+            return None
+        if not isinstance(result, dict) or result.get("success") is not True:
+            return None
+        state = result.get("connection_state")
+        return state if isinstance(state, str) and state in ("online", "offline") else None

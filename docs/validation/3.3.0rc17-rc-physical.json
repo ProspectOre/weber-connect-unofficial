@@ -1,0 +1,652 @@
+{
+  "candidate": "3.3.0rc17",
+  "release_channel": "prerelease",
+  "evidence_date": "2026-12-07",
+  "runtime_sha256": "b7799e3e77fd0c481bc8bee0f803124cf64257801c12233955983a191e801654",
+  "identifiers": "redacted",
+  "status": "pending_hardware_validation",
+  "verified": {},
+  "pending": [
+    "Distinguish Hub LAN reachability from relay delivery during a cook-report gap. Complete remaining product-specific hardware trials."
+  ],
+  "instructions": "docs/validation/3.3.0rc17-readiness.md",
+  "product_matrix": "docs/product-compatibility.md",
+  "earlier_unpublished_build_trial": {
+    "home_assistant": "2026.12.0",
+    "verified_rc16_rollback_tree": true,
+    "loaded_same_entry_after_restart": true,
+    "preserved_entity_ids": 24,
+    "connected_probe_readings_after_restart": 1,
+    "post_restart_sample_age_seconds": 0.958,
+    "proxy_firmware": "2026.11.1",
+    "pairing_route": "ESPHome Bluetooth proxy",
+    "pairing_connect_attempts": 2,
+    "same_entry_reconfiguration": "reconfigure_successful",
+    "cloud_association": true,
+    "fresh_probe_after_reconfiguration": true,
+    "stock_app_bluetooth_off": "The Samsung tablet showed the Hub offline and requested Bluetooth in three detail samples while Home Assistant continued receiving fresh readings. Cloud-only app coexistence is unresolved.",
+    "runtime_sha256": "8bbcf7b4d9371f68ddc8660d43b9ce57158373e2d0df7df4bc89797e6ebabf77"
+  },
+  "before_cloud_recovery_fix": {
+    "home_assistant": "2026.12.0",
+    "installed_runtime_sha256": "90829e7a8dec5d9f6cc302f66010784b241cc2fca9c43d49f32ff8968359d964",
+    "restart_recovered": true,
+    "same_entry_reconfiguration": "reconfigure_successful",
+    "cloud_association": true,
+    "pairing_route": "ESPHome 2026.11.1 Bluetooth proxy",
+    "pairing_connect_attempts": 1,
+    "preserved_entity_ids": 24,
+    "live_probe_after_pairing": true,
+    "endurance": {
+      "passed": false,
+      "duration_seconds": 525.033,
+      "samples": 106,
+      "freshness_limit_seconds": 30,
+      "sample_age_at_stop_seconds": 30.206,
+      "subsequent_failed_updates": 5,
+      "last_update_before_gap_utc": "2026-12-07T07:02:50.107057Z",
+      "readings_resumed_utc": "2026-12-07T07:05:34.387280Z",
+      "recovery": "automatic",
+      "transport_error": "TimeoutError",
+      "cause": "Wi-Fi reboot reported; the trace cannot isolate a Hub, relay, or client failure.",
+      "network_event": "Owner placed the Wi-Fi system reboot at this first outage only. Eight of ten independent connectivity sensors with history transitioned off or unavailable."
+    }
+  },
+  "subscription_recovery_trial": {
+    "runtime_sha256": "31e301e5bf7900a99831331ce46b45245f860971f53e30e2f4e75b9476575e94",
+    "restart_recovered": true,
+    "entry_id_matches_november": true,
+    "baseline_entity_ids_retained": 24,
+    "registered_entities_with_state": 25,
+    "live_probe_after_restart": true,
+    "endurance": {
+      "status": "stopped_for_reviewed_runtime",
+      "samples": 215,
+      "duration_seconds": 1070.057,
+      "peak_sample_age_seconds": 10.227,
+      "new_failed_updates": 0,
+      "complete": false
+    }
+  },
+  "reviewed_recovery_trial": {
+    "runtime_sha256": "c17a67d31807037e7860b7ce6f325ad2c94ed10cfda1f8aeaa220b5c4420e07e",
+    "restart_recovered": true,
+    "same_entry": true,
+    "baseline_entity_ids_retained": 24,
+    "registered_entities_with_state": 25,
+    "endurance": {
+      "passed": false,
+      "duration_seconds": 785.038,
+      "samples": 158,
+      "capture_errors": 0,
+      "last_update_before_gap_utc": "2026-12-07T07:47:13.552481Z",
+      "readings_resumed_utc": "2026-12-07T07:47:50.722748Z",
+      "update_gap_seconds": 37.170267,
+      "failed_updates": 1,
+      "recovered_automatically": true,
+      "network_event": "Owner confirmed the earlier Wi-Fi reboot did not occur in this interval. None of the ten independent connectivity sensors with history transitioned off or unavailable.",
+      "recovery_trace": "One appliance-status frame, no cook status during renewal. The first replacement sent its reads with under eight seconds left. The following socket received a fresh probe after the cutoff. Upstream source of the missing cook frames is unconfirmed."
+    },
+    "subsequent_silence": {
+      "oldest_sample_seconds": 119.16,
+      "gateway_replied": true,
+      "observed_receive_window_messages": 0,
+      "fresh_by_local_time": "23:51:20 PST",
+      "recovered_automatically": true
+    },
+    "eero_status": "Owner observed the Hub online after recovery. Status during the gap was not captured."
+  },
+  "five_second_poll_trial": {
+    "runtime_sha256": "64d3c3b19557974dff7b2aefc3d39468d59bdbdee6333223e80aa18160895bec",
+    "installed_files_verified": 34,
+    "rollback_verified": true,
+    "home_assistant": "2026.12.0",
+    "same_entry_after_restart": true,
+    "baseline_entity_ids_retained": 24,
+    "registered_entities_with_state": 25,
+    "live_probe_after_restart": true,
+    "endurance": {
+      "passed": false,
+      "duration_seconds": 35.031,
+      "samples": 8,
+      "last_update_before_gap_utc": "2026-12-07T07:53:04.232901Z",
+      "readings_resumed_utc": "2026-12-07T07:53:40.481058Z",
+      "gap_seconds": 36.248157,
+      "age_at_failed_sample_seconds": 33.657,
+      "failed_updates": 1,
+      "capture_errors": 0,
+      "stale_probe_cleared": true,
+      "recovery": "automatic",
+      "replacement_socket_appliance_status_frames": 2,
+      "replacement_socket_cook_status_frames": 0,
+      "replacement_receive_timeout_seconds": 12,
+      "gateway_probes": 46,
+      "gateway_probe_failures": 0
+    },
+    "warmed_probe_comparison": {
+      "app_version": "2.13.0.2704",
+      "probe_slot": 4,
+      "owner_observed_hub_display_change": true,
+      "wifi_only_samples": 21,
+      "initial_ha_celsius": 24.3,
+      "peak_ha_celsius": 29.4,
+      "oem_during_warming": "Requested Bluetooth and displayed no probe temperature while HA received the temperature rise.",
+      "after_bluetooth_restored": {
+        "oem_fahrenheit": 84,
+        "ha_celsius": 29.2
+      },
+      "bluetooth_restored": true
+    }
+  },
+  "connection_state_trial": {
+    "runtime_sha256": "66a0e292ab99b7186a9f6eca4bd3243cf181c7fa50c1dbf464af42443c3eb5ea",
+    "archive_sha256": "fdac3c11412e906e35d6a0b9ebd23e2d14dfff3ebabe22abca41a16ee9864c92",
+    "home_assistant": "2026.12.0",
+    "original_entry_after_restart": true,
+    "original_entity_ids_present": 24,
+    "registered_enabled_entities_with_state": 25,
+    "interrupted_run": {
+      "duration_seconds": 460.007,
+      "capture_errors": 1,
+      "observed_probe_gaps_over_30s_before_interruption": 0,
+      "core_exit_code": 0,
+      "core_exit_utc": "2026-12-07T08:53:07Z",
+      "result": "Inconclusive. HA restarted during the observer run. The integration resumed on the same entry."
+    },
+    "endurance": {
+      "passed": false,
+      "samples_until_stop": 63,
+      "seconds_until_first_failed_update": 310.035,
+      "capture_errors": 0,
+      "last_probe_before_gap_utc": "2026-12-07T08:59:11.192231Z",
+      "failed_updates_before_recovery": 9,
+      "expired_probe_cleared": true,
+      "entry_reloaded_during_gap": false,
+      "gateway_replies_through_qualification_stop": 79,
+      "gateway_misses_through_qualification_stop": 0,
+      "reply_observations": "The existing socket received an appliance-status reply reporting both cloud and Wi-Fi connected, and an appliance-capabilities reply. A later replacement received another status reporting both connected. Neither receive window contained a cook-status reply.",
+      "first_fresh_update_sampled_by_observer_utc": "2026-12-07T09:04:04.678675Z",
+      "observed_update_timestamp_gap_seconds": 293.486444,
+      "recorder_marked_probe_unknown_utc": "2026-12-07T08:59:41.211332Z",
+      "recorder_restored_probe_utc": "2026-12-07T09:04:04.336003Z",
+      "seconds_from_last_update_to_recorder_restoration": 293.143772
+    },
+    "samsung_comparison_during_gap": {
+      "app_version": "2.13.0.2704",
+      "bluetooth_on_probe_4_display_f": 76,
+      "wifi_only_samples": 8,
+      "wifi_only_samples_requesting_bluetooth": 7,
+      "wifi_only_samples_displaying_76f": 1,
+      "ha_samples_with_fresh_probe_during_comparison": 0,
+      "bluetooth_restored_probe_4_display_f": 76,
+      "tablet_home_screen_restored": true,
+      "interpretation": "The tablet requested Bluetooth during the Wi-Fi-only comparison. HA resumed after the comparison, without reloading or re-pairing. The trace does not identify whether the Hub or the relay withheld cook data."
+    }
+  },
+  "oem_end_to_end_trial": {
+    "runtime_sha256": "1ff69db0e83ef3c09f746cc58027b81eb390a5673d2a0bd9919340559f9e54e7",
+    "archive_sha256": "89f4fc9270edd314cc2a313ba82defd64d13b3a390c9b0126d306de06769085b",
+    "home_assistant": "2026.12.0",
+    "appliance": "Connect Smart Grilling Hub",
+    "status_message_version": 10,
+    "entry_matches_november": true,
+    "preserved_baseline_entity_ids": 24,
+    "registered_enabled_entities_with_state": 25,
+    "fresh_wired_probe_slot": 4,
+    "restart_recovered": true,
+    "relay_state_at_first_connection": "online",
+    "physical_approval": "Owner saw the prompt and pressed the Hub display once.",
+    "same_entry_reconfiguration": "reconfigure_successful",
+    "cloud_association": true,
+    "pairing_window_utc": [
+      "2026-12-07T10:42:23Z",
+      "2026-12-07T10:42:35Z"
+    ],
+    "tablet_bluetooth_restored": true,
+    "pairing_route": "Unknown on this run. The successful flow and standard HA logs did not retain the scanner source.",
+    "fresh_post_pairing_probe_celsius": 24.3,
+    "fresh_post_pairing_update_utc": "2026-12-07T10:42:37.673051Z",
+    "first_observation": {
+      "status": "observer_interrupted",
+      "samples": 79,
+      "duration_seconds": 390.051,
+      "max_age_seconds": 9.286,
+      "failed_updates_change": 0,
+      "capture_errors": 0,
+      "complete": false
+    },
+    "core_restart_interruption": {
+      "result": "Core restart interrupted qualification",
+      "duration_seconds": 890.092,
+      "samples": 179,
+      "max_age_before_interruption_seconds": 7.139,
+      "max_observed_update_gap_seconds": 10.956216,
+      "observer_error": "Core HTTP API connection refused",
+      "supervisor_restarting_homeassistant_local": "2026-12-07T03:06:14.915-08:00",
+      "core_exited_utc": "2026-12-07T11:06:26Z",
+      "core_exit_code": 0,
+      "gateway_checks_through_api_interruption": 222,
+      "gateway_failures_through_api_interruption": 0,
+      "first_fresh_update_after_core_restart_utc": "2026-12-07T11:07:29.740115Z",
+      "baseline_entity_ids_restored": 24
+    },
+    "established_poll_timing": {
+      "sampling_period_seconds": 0.5,
+      "ordinary_two_request_polls_with_next_accepted_report": 67,
+      "max_upper_bound_seconds": 2.024,
+      "median_upper_bound_seconds": 0.517,
+      "interrupted_observations": 0,
+      "method": "Read HA counters twice per second. For each ordinary pair of requests on the same socket, bound the time until HA accepted its next cook report. This measures temporal proximity and includes sampling uncertainty. The stream can also carry unsolicited reports."
+    },
+    "power_loss_recovery": {
+      "owner_confirmed_display_off": true,
+      "last_pre_disconnect_report_utc": "2026-12-07T11:15:19.414825+00:00",
+      "ha_cleared_probe_utc": "2026-12-07T11:10:12.970691+00:00",
+      "last_temperature_before_clear_f": 75.56,
+      "ha_probe_state_before_disconnect": "no_reading",
+      "ha_disconnected_utc": "2026-12-07T11:15:49.416885+00:00",
+      "disconnect_seconds_after_last_report": 30.002,
+      "first_restored_probe_utc": "2026-12-07T11:16:16.527494+00:00",
+      "first_restored_temperature_f": 75.2,
+      "hub_telemetry_restored_automatically": true,
+      "original_entity_ids_present": true,
+      "failed_updates_after_restoration": 2,
+      "entry_state_after_restoration": "loaded",
+      "observation": "Temperature cleared while the Hub was still reporting idle status with no probe measurement. Connection went offline after reports stopped. The exact physical power-on time was not measured.",
+      "owner_confirmed_temperature_on_display_after_power_on": true
+    },
+    "physical_pairing_cancellation": {
+      "started_utc": "2026-12-07T11:18:40.361412+00:00",
+      "cancelled_utc": "2026-12-07T11:18:49.431379+00:00",
+      "flow_steps": [
+        "preparing",
+        "pairing"
+      ],
+      "allocated_scanner_before_cancellation": "ESPHomeScanner",
+      "deleted_flow": true,
+      "flow_closed": true,
+      "tablet_bluetooth_restored": true,
+      "same_entity_ids": true,
+      "fresh_probe_after_cancellation": true
+    }
+  },
+  "version_fallback_trial": {
+    "runtime_sha256": "d38c1e0d8db79a881f45d78ec1714891a7425132d1a511dc1b29e2cf68145a30",
+    "archive_sha256": "ec193de6ccd9fe336e9be672af9dd8c71abc45b7577707335d5bad7d0808740b",
+    "files": 34,
+    "home_assistant": "2026.12.0",
+    "appliance": "Connect Smart Grilling Hub",
+    "status_message_version": 10,
+    "restart_recovered": true,
+    "matches_november_entry": true,
+    "baseline_entities_retained": 24,
+    "registered_entities_with_state": 25,
+    "fresh_probe_slot": 4,
+    "targeted_retry_observation": "Two established polls received appliance status reporting both Wi-Fi and cloud connected with no cook report in the initial window. HA sent a cook-only retry in each case. The next cook reports arrived on the original socket with no failed updates or subscription renewal. The timing cannot distinguish a requested reply from an unsolicited report.",
+    "endurance": {
+      "passed": false,
+      "duration_seconds": 1955.033,
+      "samples": 392,
+      "capture_errors": 0,
+      "failed_updates": 1,
+      "maximum_sampled_update_age_seconds": 21.96,
+      "maximum_observed_update_gap_seconds": 26.432545,
+      "disconnected_samples": 0,
+      "missing_probe_samples": 0,
+      "source_timeouts": 5,
+      "recorded_timeout_message_counts": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "relay_reports_at_recorded_socket_opens": [
+        "online"
+      ],
+      "gateway_misses_through_stop": 0,
+      "gateway_samples_through_stop": 512,
+      "recovery_intervals": {
+        "first_reconnecting_utc": "2026-12-07T12:02:01.436195+00:00",
+        "back_to_reading_utc": "2026-12-07T12:02:04.279042+00:00",
+        "connectivity_entity": "on",
+        "probe_temperature_at_interruption_f": 74.84
+      },
+      "subscription_renewals": 33,
+      "fast_recoveries": 16,
+      "cook_only_retries": 2,
+      "new_socket_connections": 18,
+      "duplicate_cook_reports": 0,
+      "malformed_cook_reports": 0,
+      "independent_connectivity": {
+        "period_utc": [
+          "2026-12-07T11:54:00Z",
+          "2026-12-07T12:03:00Z"
+        ],
+        "independent_connectivity_sensors_with_history": 10,
+        "sensors_transitioning_off_or_unavailable": 0
+      }
+    }
+  },
+  "bounded_reconnect_trial": {
+    "runtime_sha256": "1e33cb40062f8711fe5e1223c9a6be810704b91ad696df0fe5739b3593ae6d3b",
+    "archive_sha256": "d1e7fb3771857ca671a73ecbb311f3b6f6aabc2c17316d441241bba9d819b1d7",
+    "files": 34,
+    "home_assistant": "2026.12.0",
+    "appliance": "Connect Smart Grilling Hub with wired Probe 4",
+    "status_message_version": 10,
+    "rollback_tree_verified": true,
+    "matches_november_entry": true,
+    "baseline_entity_ids_retained": 24,
+    "registered_entities_with_state": 25,
+    "fresh_probe_after_install_and_restart": true,
+    "first_observation": {
+      "status": "interrupted_by_core_restart",
+      "duration_seconds": 990.097,
+      "samples": 199,
+      "new_failed_updates": 0,
+      "disconnected_samples": 0,
+      "missing_probe_samples": 0,
+      "maximum_sampled_update_age_seconds": 20.028,
+      "maximum_observed_update_gap_seconds": 10.500403,
+      "gateway_checks": 247,
+      "gateway_misses": 1,
+      "supervisor_restart_utc": "2026-12-07T12:47:35.363Z",
+      "core_exit_code": 0,
+      "capture_errors": 1
+    },
+    "fresh_probe_after_supervisor_restart": true,
+    "post_restart_observation": {
+      "status": "stopped_for_cadence_fix",
+      "duration_seconds": 2280.068,
+      "samples": 457,
+      "valid_samples": 456,
+      "same_baseline_entity_ids": true,
+      "new_failed_updates": 0,
+      "disconnected_samples": 0,
+      "missing_probe_samples": 0,
+      "new_socket_connections": 52,
+      "subscription_renewals": 65,
+      "gateway_checks_within_observation": 566,
+      "gateway_misses": 0,
+      "consecutive_sockets_4_through_7": {
+        "timings": "Seconds from preceding cook report to first timeout, second timeout and next cook report.",
+        "observations": [
+          [
+            6.008,
+            8.32,
+            10.316
+          ],
+          [
+            6.008,
+            8.319,
+            10.055
+          ],
+          [
+            6.011,
+            8.326,
+            10.059
+          ],
+          [
+            6.007,
+            8.32,
+            10.047
+          ]
+        ]
+      },
+      "stop_reason": "Planned Home Assistant Core restart to install the cadence fix after reproducing repeated socket replacement."
+    }
+  },
+  "recovered_socket_cadence_trial": {
+    "runtime_sha256": "737ab6908593d43328bb492039798fea365dd573c35f2b867756906621243de6",
+    "archive_sha256": "f735f5e415ca9c8025772ccd00b663953b037aea7483d46d1f29c0c3952ebf53",
+    "files": 34,
+    "home_assistant": "2026.12.0",
+    "same_november_entry": true,
+    "preserved_baseline_entity_ids": 24,
+    "enabled_entities_with_state": 25,
+    "endurance": {
+      "passed": false,
+      "duration_seconds": 120.033,
+      "samples": 25,
+      "new_failed_updates": 1,
+      "capture_errors": 0,
+      "disconnected_samples": 0,
+      "missing_probe_samples": 0,
+      "age_clock": "Home Assistant Core UTC",
+      "last_report_before_gap_utc": "2026-12-07T13:30:24.573980+00:00",
+      "relay_at_replacement_open": "offline",
+      "appliance_status_on_replacement": [
+        {
+          "cloud": "connecting",
+          "wifi": "connected"
+        },
+        {
+          "cloud": "connected",
+          "wifi": "connected"
+        }
+      ],
+      "cook_reports_on_replacement": 0,
+      "replacement_timed_out_after_seconds": 24.931,
+      "next_connection_relay_status": "online",
+      "recovered_without_intervention": true,
+      "latest_report_at_recovery_utc": "2026-12-07T13:30:51.319601+00:00",
+      "seconds_to_latest_recovered_report": 26.746,
+      "recorder_probe_temperature_f": 73.76,
+      "recorder_connectivity_stayed_on": true,
+      "probe_reconnecting_seconds": 1.793,
+      "gateway_checks_around_run": 56,
+      "gateway_misses": 0
+    },
+    "subsequent_silence": {
+      "last_good_report_utc": "2026-12-07T13:32:28.285966Z",
+      "probe_temperature_cleared_utc": "2026-12-07T13:32:58.290052Z",
+      "first_recorded_temperature_recovery_utc": "2026-12-07T13:33:18.351525Z",
+      "gap_seconds": 50.065559,
+      "probe_unknown_seconds": 20.061473,
+      "sockets_with_appliance_status_but_no_cook": 3,
+      "relay_at_open": "online on all three sockets",
+      "appliance_reports": "Wi-Fi and cloud connected on all three sockets",
+      "recovered_automatically": true,
+      "cause": "No cook report arrived on these sockets during the gap. The source of the omission remains unknown."
+    }
+  },
+  "cloud_rejoin_trial": {
+    "runtime_sha256": "e28f85d79a07679f5e898fec2efb955a7ecf9bfe28ba33e361902715bb83b594",
+    "archive_sha256": "d087c2ae244eed2f881efc1f731e92c0de2258fc99505b2c9cee9a03e3af20a8",
+    "files": 34,
+    "home_assistant": "2026.12.0",
+    "entry_matches_november": true,
+    "preserved_baseline_entity_ids": 24,
+    "registered_entities_with_state": 25,
+    "fresh_probe_after_restart": true,
+    "endurance": {
+      "passed": false,
+      "duration_seconds": 3270.045,
+      "samples": 655,
+      "capture_errors": 0,
+      "disconnected_samples": 1,
+      "missing_probe_samples": 1,
+      "new_failed_updates": 1,
+      "additional_socket_connections": 2,
+      "subscription_renewals": 9,
+      "max_sampled_age_seconds": 30.074,
+      "age_clock": "Home Assistant Core UTC",
+      "start_at": "2026-12-07T05:37:04-08:00",
+      "last_valid_sample_at": "2026-12-07T06:31:31-08:00",
+      "stop_reason": "telemetry missing, stale, or no longer on the same healthy RC17 entry",
+      "network_checks_from_observer": 813,
+      "gateway_misses": 0,
+      "public_internet_echo_misses": 0,
+      "last_good_report_at_stop_utc": "2026-12-07T14:31:01.420919+00:00",
+      "relay_at_connect": {
+        "state": "online",
+        "checked_at": "2026-12-07T14:31:27.475700+00:00"
+      },
+      "last_timeout_windows": [
+        {
+          "at_utc": "2026-12-07T14:30:31.233046+00:00",
+          "socket": 1,
+          "message_types": [],
+          "relay_at_open": "online"
+        },
+        {
+          "at_utc": "2026-12-07T14:30:51.151275+00:00",
+          "socket": 1,
+          "message_types": [],
+          "relay_at_open": "online"
+        },
+        {
+          "at_utc": "2026-12-07T14:31:11.421564+00:00",
+          "socket": 1,
+          "message_types": [],
+          "relay_at_open": "online"
+        },
+        {
+          "at_utc": "2026-12-07T14:31:13.729680+00:00",
+          "socket": 1,
+          "message_types": [],
+          "relay_at_open": "online"
+        },
+        {
+          "at_utc": "2026-12-07T14:31:26.354804+00:00",
+          "socket": 2,
+          "message_types": [],
+          "relay_at_open": "online"
+        }
+      ],
+      "latest_sampled_recovery_utc": "2026-12-07T14:31:42.439546+00:00",
+      "maximum_observed_update_gap_before_expiry_seconds": 11.391165,
+      "gap_between_accepted_reports_seconds": 41.019,
+      "probe_cleared_at_utc": "2026-12-07T14:31:31.425670+00:00",
+      "probe_recovered_at_utc": "2026-12-07T14:31:42.443490+00:00",
+      "probe_unknown_seconds": 11.018,
+      "probe_temperature_f_after_recovery": 73.22,
+      "automatic_recovery": true,
+      "network_vantage_point": "Observer on the same LAN; local gateway and public Internet echo checks through recovery.",
+      "new_successful_updates_before_stop": 378
+    }
+  },
+  "samsung_distance_comparison": {
+    "runtime_sha256": "e28f85d79a07679f5e898fec2efb955a7ecf9bfe28ba33e361902715bb83b594",
+    "appliance": "Connect Smart Grilling Hub with wired Probe 4",
+    "stock_app": "Weber Connect on Samsung tablet",
+    "tablet_report": "Owner moved the tablet away and saw the probe temperature rise over Wi-Fi.",
+    "observation_limit": "The tablet display and active Bluetooth link were not independently captured. This comparison did not overlap a Home Assistant outage.",
+    "ha_start_utc": "2026-12-07T18:05:57.207327+00:00",
+    "ha_end_utc": "2026-12-07T18:08:04.000303+00:00",
+    "home_assistant_probe_c_start": 24.7,
+    "home_assistant_probe_c_peak": 25.5,
+    "new_successful_ha_updates": 35,
+    "new_failed_ha_updates": 0,
+    "probe_present_in_all_samples": true,
+    "subsequent_morning_run": {
+      "duration_seconds": 690.046,
+      "samples": 139,
+      "passed": false,
+      "report_gap_seconds": 54.294,
+      "probe_unknown_seconds": 24.292,
+      "recovered_f": 76.46,
+      "previous_cook_report_utc": "2026-12-07T18:19:15.970493+00:00",
+      "next_cook_report_utc": "2026-12-07T18:20:10.264508+00:00",
+      "gateway_and_internet_checks": 175,
+      "gateway_misses": 0,
+      "internet_misses": 0,
+      "oem_display_during_gap": "Unavailable while tablet was disconnected from USB.",
+      "gatt_history": "The retained Weber app log between 10:07 and the 10:20 recovery recorded no successful Bluetooth connection. The warm-up preceded the retained interval."
+    },
+    "simultaneous_usb_observation": {
+      "appliance": "Original Connect Smart Grilling Hub, wired Probe 4",
+      "owner_observations": [
+        "Hub Wi-Fi light was solid at the distant location.",
+        "The Hub display rose when the owner warmed Probe 4 and set it down."
+      ],
+      "tablet_wifi_associated_all_observed_samples": true,
+      "tablet_bluetooth_enabled_all_observed_samples": true,
+      "bluetooth": "After one brief reconnection, the Weber app disconnected at 10:30:03 Pacific. No successful GATT connection was recorded before either display recovered. The last successful connection had the same visible address suffix as the Hub.",
+      "retained_gatt_events_following_disconnection": 76,
+      "successful_gatt_events_through_recovery": 0,
+      "simultaneous_stock_app_offline_and_ha_no_probe_samples": 46,
+      "ha_last_cook_before_gap_utc": "2026-12-07T18:30:13.412629+00:00",
+      "ha_probe_cleared_utc": "2026-12-07T18:30:43.415331+00:00",
+      "ha_first_restored_temperature_utc": "2026-12-07T18:35:20.302233+00:00",
+      "ha_restored_f": 70.34,
+      "seconds_between_last_report_and_restored_entity": 306.89,
+      "ha_probe_unknown_seconds": 276.887,
+      "stock_app_first_sample_with_restored_probe_utc": "2026-12-07T18:35:31.468069+00:00",
+      "stock_app_restored_f": 69.0,
+      "relay": "Reported online when the first replacement opened, then offline at subsequent connection attempts. Fresh cook reports later returned on a socket opened while the relay had reported offline.",
+      "stock_app_reopen_showed_offline": true,
+      "after_recovery_app_offline_with_numeric_ha_probe": {
+        "first_sample_utc": "2026-12-07T18:36:12.036520+00:00",
+        "last_sample_utc": "2026-12-07T18:39:30.495425+00:00",
+        "paired_samples": 40,
+        "distinct_ha_report_times": 22,
+        "ha_probe_min_c": 20.2,
+        "ha_probe_max_c": 20.6
+      },
+      "inference": "The physical probe worked during a shared loss of remote readings. The observations do not distinguish the Hub Wi-Fi path from the upstream relay."
+    },
+    "usual_spot_after_owner_returned_hub": {
+      "paired_samples": 5,
+      "first_sample_utc": "2026-12-07T18:41:03.017045+00:00",
+      "last_sample_utc": "2026-12-07T18:41:38.587061+00:00",
+      "stock_app_f_start": 72,
+      "stock_app_f_end": 73,
+      "ha_probe_c_start": 22.2,
+      "ha_probe_c_end": 22.7,
+      "tablet_wifi_associated": true,
+      "last_observed_successful_bluetooth_connection_pacific": "2026-12-07T10:40:03.595-08:00"
+    }
+  },
+  "usual_location_one_hour_with_weber_app": {
+    "runtime_sha256": "e28f85d79a07679f5e898fec2efb955a7ecf9bfe28ba33e361902715bb83b594",
+    "setup": "Hub in its usual location, wired Probe 4, stock app open with both radios enabled. Hub LAN address identified by the owner in the router.",
+    "started_utc": "2026-12-07T18:44:30.865289+00:00",
+    "ended_utc": "2026-12-07T19:44:30.898958+00:00",
+    "duration_seconds": 3600.098,
+    "samples": 721,
+    "endurance_passed": true,
+    "maximum_observed_update_gap_seconds": 20.316432,
+    "maximum_sampled_update_age_seconds": 20.268,
+    "disconnected_samples": 0,
+    "missing_probe_samples": 0,
+    "capture_errors": 0,
+    "new_successful_ha_updates": 430,
+    "new_failed_ha_updates": 0,
+    "app_numeric_samples": 688,
+    "app_observations": 688,
+    "network_checks": {
+      "hub": {
+        "completed_checks": 1640,
+        "replies": 1594,
+        "no_reply": 46
+      },
+      "gateway": {
+        "completed_checks": 1782,
+        "replies": 1782,
+        "no_reply": 0
+      },
+      "internet": {
+        "completed_checks": 1711,
+        "replies": 1690,
+        "no_reply": 21
+      }
+    }
+  },
+  "bluetooth_off_one_hour": {
+    "runtime_sha256": "b7799e3e77fd0c481bc8bee0f803124cf64257801c12233955983a191e801654",
+    "duration_seconds": 3600.04,
+    "samples": 721,
+    "passed": true,
+    "new_successful_updates": 634,
+    "new_failed_updates": 0,
+    "maximum_observed_report_gap_seconds": 27.664265,
+    "maximum_sampled_age_seconds": 22.726,
+    "tablet_bluetooth_off_samples": 690,
+    "same_entity_ids": true,
+    "missing_probe_samples": 0,
+    "disconnected_samples": 0,
+    "capture_errors": 0
+  }
+}

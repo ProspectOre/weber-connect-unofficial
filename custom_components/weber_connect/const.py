@@ -10,6 +10,7 @@ MANUFACTURER: Final = "Weber"
 # Defensive decoding ceiling, not a promise that an appliance has this many ports.
 # Entities are created only for reported or previously registered physical slots.
 MAX_PROBE_SLOTS: Final = 16
+CLOUD_READING_MAX_AGE: Final = 30.0
 PROBE_TARGET_FIELDS: Final = (
     "target_temperature",
     "target_lower_temperature",

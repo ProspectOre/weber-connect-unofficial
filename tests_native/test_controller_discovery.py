@@ -93,7 +93,19 @@ def gatt_connection(
     )
 
 
-@pytest.mark.parametrize("name", ["SEARWOOD 600 1234", "Searwood 600", "searwood 600-1234"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "SEARWOOD 600 1234",
+        "Searwood 600",
+        "searwood 600-1234",
+        "Weber Connect Hub",
+        "weber smart grill",
+        "Connect Hub",
+        "CONNECT HUB",
+        "connect hub",
+    ],
+)
 def test_hass_manifest_matches_the_name_only_candidates(name: str) -> None:
     path = Path(__file__).resolve().parents[1] / "custom_components/weber_connect/manifest.json"
     matchers = json.loads(path.read_text())["bluetooth"]

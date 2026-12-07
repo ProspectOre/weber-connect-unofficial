@@ -99,6 +99,10 @@ def test_entity_identity_depends_only_on_hub_and_physical_slot() -> None:
     ("model_id", "title", "expected"),
     [
         (2, "Device ABCD", "SmokeFire"),
+        (1, "SEARWOOD 600 1234", "Searwood 600"),
+        (None, "Searwood XL 600", "Searwood XL 600"),
+        (None, "SEARWOOD 6000", "Weber Connect controller"),
+        (8, "Searwood 600", "Genesis Smart Grill"),
         (1, "Connect Hub ABCD", "Connect Smart Grilling Hub"),
         (1, "SmokeFire ABCD", "SmokeFire"),
         (7, "SmokeFire 0638", "Spirit Smart Grill"),

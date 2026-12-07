@@ -354,9 +354,8 @@ async def test_pairing_releases_connection_when_setup_is_interrupted(
 
 
 @pytest.mark.asyncio
-async def test_connect_re_resolves_best_adapter_or_proxy_for_retries() -> None:
+async def test_connect_delegates_route_selection_to_home_assistant() -> None:
     first_device = SimpleNamespace(address=ADDRESS, name="Hub")
-    second_device = SimpleNamespace(address=ADDRESS, name="Hub via proxy")
     client = FakeClient()
     disconnected = Mock()
     establish = AsyncMock(return_value=client)
@@ -364,7 +363,7 @@ async def test_connect_re_resolves_best_adapter_or_proxy_for_retries() -> None:
         patch.object(
             transport.bluetooth,
             "async_ble_device_from_address",
-            side_effect=[first_device, second_device],
+            return_value=first_device,
         ) as resolve,
         patch.object(transport, "establish_connection", establish),
     ):
@@ -372,9 +371,8 @@ async def test_connect_re_resolves_best_adapter_or_proxy_for_retries() -> None:
             await transport._connect(SimpleNamespace(), ADDRESS, disconnected_callback=disconnected)
             is client
         )
-        callback = establish.await_args.kwargs["ble_device_callback"]
-        assert callback() is second_device
-    assert resolve.call_count == 2
+    resolve.assert_called_once()
+    assert establish.await_args.args[1] is first_device
     assert establish.await_args.kwargs["disconnected_callback"] is disconnected
     assert establish.await_args.kwargs["use_services_cache"] is True
     assert establish.await_args.kwargs["max_attempts"] == 1
@@ -686,12 +684,16 @@ def _set_appliance_table(client: FakeClient, *, silabs: bool = False) -> None:
         )
 
 
-@pytest.mark.parametrize("operation", ["qualification", "saber", "silabs", "silabs_unavailable"])
+@pytest.mark.parametrize(
+    "operation", ["qualification", "empty_qualification", "saber", "silabs", "silabs_unavailable"]
+)
 async def test_strict_pairing_refreshes_partial_service_table(pairing_clock, operation):
     silabs = operation.startswith("silabs")
     stale = FakeClient()
     del stale.characteristics[transport.RESPONSE_UUID]
     _set_appliance_table(stale, silabs=silabs)
+    if operation == "empty_qualification":
+        stale.services.services.clear()
     fresh = FakeClient([_pairing_required(), _pairing_confirmed()])
     if operation == "silabs_unavailable":
         del fresh.characteristics[transport.COMMAND_UUID]
@@ -702,7 +704,7 @@ async def test_strict_pairing_refreshes_partial_service_table(pairing_clock, ope
         patch.object(transport, "async_pair_exchange", AsyncMock()) as exchange,
     ):
         hass = SimpleNamespace()
-        if operation == "qualification":
+        if operation in {"qualification", "empty_qualification"}:
             evidence = transport.TransportEvidence(
                 transport.TransportFamily.UNKNOWN,
                 transport.Qualification.NEEDS_GATT,
@@ -993,6 +995,59 @@ async def test_pairing_ignores_telemetry_before_confirmation(pairing_clock):
     assert client.disconnected
 
 
+def _opaque_saber_greeting() -> bytes:
+    # This has the same envelope shape as the unreadable reply seen on the Hub.
+    opaque = bytearray(build_command_frame(8, 11, 0x83, bytes(132)))
+    opaque[7] = 1
+    opaque[8] = 1
+    opaque[-2] = crc8(bytes(opaque[7:-2]))
+    return bytes(opaque)
+
+
+async def test_decoded_version_reply_supersedes_earlier_opaque_greeting(pairing_clock):
+    corrected = build_command_frame(1, 10, 0x87, b"\x00\x01\x00")
+    client = FakeClient([_opaque_saber_greeting(), corrected])
+
+    def device_confirmation(event):
+        if event == SupportEvent.REQUESTED:
+            client.responses.append(_pairing_confirmed())
+
+    with patch.object(transport, "_connect", AsyncMock(return_value=client)):
+        result = await transport.async_pair(
+            SimpleNamespace(), ADDRESS, IDENTITY, progress_callback=device_confirmation
+        )
+    assert result.message_version == 10
+    assert result.appliance_id == bytes(range(16)).hex()
+    assert client.disconnected
+
+
+@pytest.mark.parametrize("usable_greeting", [True, False])
+async def test_saber_greeting_waits_for_reply_after_opaque_frame(pairing_clock, usable_greeting):
+    responses = [_opaque_saber_greeting()]
+    if usable_greeting:
+        responses.extend([_pairing_required(), _pairing_confirmed()])
+    client = FakeClient(responses)
+    events = []
+
+    async def pair():
+        return await transport.async_pair(
+            SimpleNamespace(), ADDRESS, IDENTITY, progress_callback=events.append
+        )
+
+    with patch.object(transport, "_connect", AsyncMock(return_value=client)):
+        if usable_greeting:
+            assert (await pair()).appliance_id == bytes(range(16)).hex()
+            assert events.count(SupportEvent.HANDSHAKE) == 1
+            assert events.count(SupportEvent.REQUESTED) == 1
+            assert SupportEvent.CONFIRMED in events
+        else:
+            with pytest.raises(transport.WeberBluetoothFrameError, match="unsupported encrypted"):
+                await pair()
+            assert events.count(SupportEvent.HANDSHAKE) == 3
+            assert SupportEvent.REQUESTED not in events
+    assert client.disconnected
+
+
 @pytest.mark.parametrize("confirm", [True, False])
 async def test_saber_pairing_waits_for_confirmation_after_opaque_frame(pairing_clock, confirm):
     opaque = bytearray(_pairing_confirmed())
@@ -1142,10 +1197,26 @@ async def test_pairing_continues_after_unrecognized_handshake_responses(pairing_
     assert result.message_version == 11
 
 
-async def test_pairing_translates_services_disappearing_after_setup(pairing_clock):
-    client = FakeClient()
-    client.write_gatt_char = AsyncMock(
+async def test_stale_first_greeting_reconnects_before_approval(pairing_clock):
+    stale = FakeClient()
+    stale.write_gatt_char = AsyncMock(
         side_effect=[None, BleakCharacteristicNotFoundError(transport.COMMAND_UUID)]
+    )
+    fresh = FakeClient([_pairing_required(), _pairing_confirmed()])
+    events = []
+    with patch.object(transport, "_connect", AsyncMock(side_effect=[stale, fresh])):
+        result = await transport.async_pair(
+            SimpleNamespace(), ADDRESS, IDENTITY, progress_callback=events.append
+        )
+    assert result.appliance_id == bytes(range(16)).hex()
+    assert events.count(SupportEvent.REQUESTED) == 1
+    assert stale.disconnected and fresh.disconnected
+
+
+async def test_pairing_translates_services_disappearing_after_setup(pairing_clock):
+    client = FakeClient([_pairing_required()])
+    client.write_gatt_char = AsyncMock(
+        side_effect=[None, None, BleakCharacteristicNotFoundError(transport.COMMAND_UUID)]
     )
     with patch.object(transport, "_connect", AsyncMock(return_value=client)):
         with pytest.raises(transport.WeberBluetoothError, match="services changed"):

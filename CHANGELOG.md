@@ -1,5 +1,45 @@
 # Changelog
 
+## 3.3.0rc17 — Bluetooth discovery, pairing and cooking status
+
+- Correct the Wi-Fi setup and recovery instructions for the Samsung app, which
+  can hide the probe when Bluetooth is off. HA verifies the cloud connection
+  after physical approval.
+- Use the message version saved during pairing for cloud status and capability
+  reads. Older entries without a supported version keep the version 10 default.
+  If the paired version is rejected or yields no cook report during initial
+  reads, the next scheduled connection tries version 10. A version-11
+  controller can also fall back after an asynchronous cook report precedes
+  a rejection. An ambiguous error during an optional probe-program read
+  preserves the status version.
+- Clear live temperatures when the last cook report reaches 30 seconds of age.
+  An exact repeat with the same sequence, boot count and positive uptime cannot
+  refresh the reading. If the appliance reports Wi-Fi and cloud connected
+  while cook reports are missing, retry just the cook-status read. A quiet
+  socket can still be replaced within the same deadline. Diagnostics include
+  the relay state at connection and the messages received during timeouts.
+  If the replacement receives no frames or sees the appliance rejoin the
+  cloud, allow one paced reconnect inside the original freshness deadline
+  when enough time remains.
+  After reconnecting, keep listening for the Hub's next regular report.
+  A poll immediately after a fresh report no longer triggers a renewal
+  before the normal reporting interval has elapsed.
+- Keep listening within the greeting deadline when a Saber controller sends
+  an unreadable frame before the pairing request. If no usable greeting
+  follows, setup reports the unreadable reply.
+
+- Retry a missing Bluetooth command handle during initial setup before asking
+  for approval. Clear obsolete SiLabs capabilities and key references when
+  reconfiguration confirms a Saber controller. Update websockets to 17.4.
+- Show the Searwood 600 or XL 600 model on entries whose title identifies that
+  product and whose controller model code is missing or shared with the Hub.
+- Discover name-only Weber and Connect Hub advertisements in the supported
+  capitalizations. Refresh an empty Bluetooth service table before attempting
+  to identify a controller.
+- Reject truncated cloud cook reports before updating readings or probe targets.
+  Cooking stays unknown while the grill reports a cook mode without device
+  state, or supplies an unknown cook mode and no usable activity evidence.
+
 ## 3.3.0rc16 — Saber Bluetooth setup
 
 - Keep waiting for approval when the controller sends an unreadable Bluetooth
