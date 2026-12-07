@@ -7,7 +7,6 @@
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Verify an uninterrupted one-hour run on the release runtime.",
     "Distinguish Hub LAN reachability from relay delivery during a cook-report gap. Complete remaining product-specific hardware trials."
   ],
   "instructions": "docs/validation/3.3.0rc17-readiness.md",
