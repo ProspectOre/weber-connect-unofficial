@@ -7,8 +7,8 @@
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Identify where cook reports stopped during the 41.019-second gap and verify an uninterrupted one-hour run on the release runtime.",
-    "Compare changing probe readings with the stock app over Wi-Fi outside Bluetooth range. Complete remaining product-specific hardware trials."
+    "Verify an uninterrupted one-hour run on the release runtime.",
+    "Distinguish Hub LAN reachability from relay delivery during a cook-report gap. Complete remaining product-specific hardware trials."
   ],
   "instructions": "docs/validation/3.3.0rc17-readiness.md",
   "product_matrix": "docs/product-compatibility.md",
@@ -526,6 +526,67 @@
       "automatic_recovery": true,
       "network_vantage_point": "Observer on the same LAN; local gateway and public Internet echo checks through recovery.",
       "new_successful_updates_before_stop": 378
+    }
+  },
+  "samsung_distance_comparison": {
+    "runtime_sha256": "e28f85d79a07679f5e898fec2efb955a7ecf9bfe28ba33e361902715bb83b594",
+    "appliance": "Connect Smart Grilling Hub with wired Probe 4",
+    "stock_app": "Weber Connect on Samsung tablet",
+    "tablet_report": "Owner moved the tablet away and saw the probe temperature rise over Wi-Fi.",
+    "observation_limit": "The tablet display and active Bluetooth link were not independently captured. This comparison did not overlap a Home Assistant outage.",
+    "ha_start_utc": "2026-12-07T18:05:57.207327+00:00",
+    "ha_end_utc": "2026-12-07T18:08:04.000303+00:00",
+    "home_assistant_probe_c_start": 24.7,
+    "home_assistant_probe_c_peak": 25.5,
+    "new_successful_ha_updates": 35,
+    "new_failed_ha_updates": 0,
+    "probe_present_in_all_samples": true,
+    "subsequent_morning_run": {
+      "duration_seconds": 690.046,
+      "samples": 139,
+      "passed": false,
+      "report_gap_seconds": 54.294,
+      "probe_unknown_seconds": 24.292,
+      "recovered_f": 76.46,
+      "previous_cook_report_utc": "2026-12-07T18:19:15.970493+00:00",
+      "next_cook_report_utc": "2026-12-07T18:20:10.264508+00:00",
+      "gateway_and_internet_checks": 175,
+      "gateway_misses": 0,
+      "internet_misses": 0,
+      "oem_display_during_gap": "Unavailable while tablet was disconnected from USB.",
+      "gatt_history": "The retained Weber app log between 10:07 and the 10:20 recovery recorded no successful Bluetooth connection. The warm-up preceded the retained interval."
+    },
+    "simultaneous_usb_observation": {
+      "appliance": "Original Connect Smart Grilling Hub, wired Probe 4",
+      "owner_observations": [
+        "Hub Wi-Fi light was solid at the distant location.",
+        "The Hub display rose when the owner warmed Probe 4 and set it down."
+      ],
+      "tablet_wifi_associated_all_observed_samples": true,
+      "tablet_bluetooth_enabled_all_observed_samples": true,
+      "bluetooth": "After one brief reconnection, the Weber app disconnected at 10:30:03 Pacific. No successful GATT connection was recorded before either display recovered. The last successful connection had the same visible address suffix as the Hub.",
+      "retained_gatt_events_following_disconnection": 76,
+      "successful_gatt_events_through_recovery": 0,
+      "simultaneous_stock_app_offline_and_ha_no_probe_samples": 46,
+      "ha_last_cook_before_gap_utc": "2026-12-07T18:30:13.412629+00:00",
+      "ha_probe_cleared_utc": "2026-12-07T18:30:43.415331+00:00",
+      "ha_first_restored_temperature_utc": "2026-12-07T18:35:20.302233+00:00",
+      "ha_restored_f": 70.34,
+      "seconds_between_last_report_and_restored_entity": 306.89,
+      "ha_probe_unknown_seconds": 276.887,
+      "stock_app_first_sample_with_restored_probe_utc": "2026-12-07T18:35:31.468069+00:00",
+      "stock_app_restored_f": 69.0,
+      "relay": "Reported online when the first replacement opened, then offline at subsequent connection attempts. Fresh cook reports later returned on a socket opened while the relay had reported offline.",
+      "stock_app_reopen_showed_offline": true,
+      "after_recovery_app_offline_with_numeric_ha_probe": {
+        "first_sample_utc": "2026-12-07T18:36:12.036520+00:00",
+        "last_sample_utc": "2026-12-07T18:39:30.495425+00:00",
+        "paired_samples": 40,
+        "distinct_ha_report_times": 22,
+        "ha_probe_min_c": 20.2,
+        "ha_probe_max_c": 20.6
+      },
+      "inference": "The physical probe worked during a shared loss of remote readings. The observations do not distinguish the Hub Wi-Fi path from the upstream relay."
     }
   }
 }
