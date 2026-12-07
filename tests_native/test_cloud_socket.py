@@ -517,6 +517,36 @@ async def test_malformed_cook_reports_alone_do_not_refresh_or_confirm_the_versio
     assert session.receive_timeouts[0]["malformed_cook_statuses"] == 2
 
 
+async def test_repeated_clocked_cook_report_cannot_restore_freshness_after_reconnect():
+    def report(boot: int, uptime: int, mode: int = 1) -> bytes:
+        return routed(
+            0x80,
+            tlv(9, boot.to_bytes(4, "little"))
+            + tlv(10, uptime.to_bytes(8, "little"))
+            + tlv(3, bytes([mode])),
+        )
+
+    original = report(1, 120)
+    first = FakeConnection([original])
+    replacement = FakeConnection([original])
+    session = socket.WeberCloudSession(
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.02, subscribe_delay=0
+    )
+    with patch.object(socket, "connect", AsyncMock(side_effect=[first, replacement])):
+        await session.async_request_status()
+        await session._async_close_connection()
+        with pytest.raises(TimeoutError):
+            await session.async_request_status()
+        assert session._last_cook_status_at is None
+        assert session.receive_timeouts[-1]["duplicate_cook_statuses"] == 1
+        # Same temperature with a new clock, different data on the same
+        # tick, a device reboot, and unclocked legacy frames each remain usable.
+        for frame in (report(1, 121), report(1, 121, 2), report(2, 1), routed(0x80), routed(0x80)):
+            replacement.responses.append(frame)
+            assert (await session._async_receive_status())["kind"] == "cook_session_status"
+    assert session.duplicate_cook_statuses == 1
+
+
 @pytest.mark.asyncio
 async def test_malformed_appliance_tlv_container_fails_before_cache_mutation() -> None:
     valid_frame = tlv(1, b"\x40") + tlv(20, b"\x05")
@@ -654,7 +684,28 @@ def test_quiet_poll_leaves_room_for_replacement_before_network_setup() -> None:
 
 
 @pytest.mark.asyncio
-async def test_quiet_post_renewal_reconnects_before_freshness_deadline() -> None:
+@pytest.mark.parametrize("wifi,expected_retries", [(2, 1), (1, 0)])
+async def test_cook_only_retry_requires_a_current_confirmed_connection(wifi, expected_retries):
+    appliance = routed(0x83, tlv(4, b"\x03") + tlv(15, bytes([wifi])))
+    connection = FakeConnection([routed(0x80), appliance, None, routed(0x80)])
+    session = socket.WeberCloudSession(
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
+    )
+    with (
+        patch.object(socket, "ESTABLISHED_POLL_TIMEOUT", 0.01),
+        patch.object(socket, "connect", AsyncMock(return_value=connection)) as connect,
+    ):
+        await session.async_request_status()
+        assert (await session.async_request_status())["kind"] == "cook_session_status"
+    connect.assert_awaited_once()
+    assert session.cook_only_retries == expected_retries
+    assert session.subscription_renewals == 1 - expected_retries
+    if expected_retries:
+        assert assert_telemetry_requests(connection)[8:] == [0x05]
+
+
+@pytest.mark.asyncio
+async def test_silent_cook_only_retry_reconnects_before_freshness_deadline() -> None:
     connected = routed(0x83, tlv(4, b"\x03") + tlv(15, b"\x02"))
     partial = routed(0x83, tlv(1, b"\x40"))
     first = FakeConnection([routed(0x80), connected, None, partial, None])
@@ -682,7 +733,8 @@ async def test_quiet_post_renewal_reconnects_before_freshness_deadline() -> None
     assert connect.await_count == 2
     assert session.socket_connections == 2
     assert session.fast_recoveries == 1
-    assert session.subscription_renewals == 1
+    assert session.subscription_renewals == 0
+    assert session.cook_only_retries == 1
     assert len(session.receive_timeouts) == 2
     assert all(row["cook_statuses_before_timeout"] == 0 for row in session.receive_timeouts)
     assert all(row["message_types"] == [0x83] for row in session.receive_timeouts)
@@ -693,7 +745,7 @@ async def test_quiet_post_renewal_reconnects_before_freshness_deadline() -> None
     assert last_status_at is not None
     assert session._last_cook_status_at is not None
     assert session._last_cook_status_at > last_status_at
-    assert_telemetry_requests(first)
+    assert assert_telemetry_requests(first) == [0x0E, 0x05, 0x07] * 2 + [0x07, 0x05, 0x05]
     assert_telemetry_requests(second)
 
 
@@ -714,11 +766,17 @@ async def test_initial_timeout_records_non_cook_frames_and_allows_a_new_session(
     with (
         patch.object(socket.ssl, "create_default_context", return_value=object()),
         patch.object(socket, "connect", AsyncMock(side_effect=[first, second])),
+        patch.object(session.cloud_client, "wake_messaging", side_effect=["online", None]),
     ):
         with pytest.raises(TimeoutError):
             await session.async_request_status()
+        observation = session.relay_at_connect
+        assert observation is not None and observation["state"] == "online"
+        assert observation["checked_at"] <= session.receive_timeouts[0]["occurred_at"]
+        assert session.receive_timeouts[0]["relay_at_connect"] == observation
         await session._async_close_connection()
         result = await session.async_request_status()
+        assert session.relay_at_connect is None
 
     assert result["kind"] == "cook_session_status"
     assert session.fast_recoveries == 0

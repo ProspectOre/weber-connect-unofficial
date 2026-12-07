@@ -166,6 +166,11 @@ async def async_get_config_entry_diagnostics(
             if coordinator.cloud_session is not None
             else 0
         ),
+        "cloud_socket_duplicate_cook_statuses": (
+            coordinator.cloud_session.duplicate_cook_statuses
+            if coordinator.cloud_session is not None
+            else 0
+        ),
         "cloud_socket_sent_requests": (
             coordinator.cloud_session.sent_requests if coordinator.cloud_session is not None else 0
         ),
@@ -174,8 +179,18 @@ async def async_get_config_entry_diagnostics(
             if coordinator.cloud_session is not None
             else None
         ),
+        "cloud_socket_relay_at_connect": (
+            coordinator.cloud_session.relay_at_connect
+            if coordinator.cloud_session is not None
+            else None
+        ),
         "cloud_socket_subscription_renewals": (
             getattr(coordinator.cloud_session, "subscription_renewals", 0)
+            if coordinator.cloud_session is not None
+            else 0
+        ),
+        "cloud_socket_cook_only_retries": (
+            coordinator.cloud_session.cook_only_retries
             if coordinator.cloud_session is not None
             else 0
         ),

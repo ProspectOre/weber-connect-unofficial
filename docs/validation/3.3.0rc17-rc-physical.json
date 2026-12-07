@@ -2,7 +2,7 @@
   "candidate": "3.3.0rc17",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-07",
-  "runtime_sha256": "9cfb9488d1f6f53d193e495e3904b2a243454189c6a030a81decc2a519510683",
+  "runtime_sha256": "1ff69db0e83ef3c09f746cc58027b81eb390a5673d2a0bd9919340559f9e54e7",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
@@ -183,5 +183,26 @@
       "tablet_home_screen_restored": true,
       "interpretation": "The tablet requested Bluetooth during the Wi-Fi-only comparison. HA resumed after the comparison, without reloading or re-pairing. The trace does not identify whether the Hub or the relay withheld cook data."
     }
+  },
+  "oem_end_to_end_trial": {
+    "runtime_sha256": "1ff69db0e83ef3c09f746cc58027b81eb390a5673d2a0bd9919340559f9e54e7",
+    "archive_sha256": "89f4fc9270edd314cc2a313ba82defd64d13b3a390c9b0126d306de06769085b",
+    "home_assistant": "2026.12.0",
+    "appliance": "Connect Smart Grilling Hub",
+    "status_message_version": 10,
+    "entry_matches_november": true,
+    "preserved_baseline_entity_ids": 24,
+    "registered_enabled_entities_with_state": 25,
+    "fresh_wired_probe_slot": 4,
+    "restart_recovered": true,
+    "relay_state_at_first_connection": "online",
+    "physical_approval": "Owner saw the prompt and pressed the Hub display once.",
+    "same_entry_reconfiguration": "reconfigure_successful",
+    "cloud_association": true,
+    "pairing_window_utc": [
+      "2026-12-07T10:42:23Z",
+      "2026-12-07T10:42:35Z"
+    ],
+    "tablet_bluetooth_restored": true
   }
 }

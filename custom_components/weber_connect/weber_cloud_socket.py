@@ -163,7 +163,8 @@ class WeberCloudSession:
         self.request_timeout = request_timeout
         self.subscribe_delay = subscribe_delay
         self._connection: ClientConnection | None = None
-        self._wake_future: asyncio.Future[Any] | None = None
+        self._wake_future: asyncio.Future[str | None] | None = None
+        self.relay_at_connect: dict[str, str] | None = None
         self._sequence = 1
         self._subscribed = False
         self._closed = False
@@ -172,6 +173,8 @@ class WeberCloudSession:
         self.received_messages = 0
         self.received_cook_statuses = 0
         self.malformed_cook_statuses = 0
+        self.duplicate_cook_statuses = 0
+        self._last_clocked_cook_report: RoutedMessage | None = None
         self.sent_requests = 0
         self.last_failure_phase: str | None = None
         self.receive_timeouts: list[dict[str, Any]] = []
@@ -182,6 +185,7 @@ class WeberCloudSession:
         self.socket_connections = 0
         self.fast_recoveries = 0
         self.subscription_renewals = 0
+        self.cook_only_retries = 0
         self._appliance_status: dict[str, Any] = {}
         self._probe_targets = ProbeTargets()
         self._fuel_sample_times: dict[str, float] = {}
@@ -213,6 +217,7 @@ class WeberCloudSession:
         connection = self._connection
         if connection is not None:
             return connection
+        self.relay_at_connect = None
         try:
             token = await self.hass.async_add_executor_job(self.cloud_client.token)
         except WeberCloudAuthError as exc:
@@ -220,7 +225,12 @@ class WeberCloudSession:
                 "Weber rejected Home Assistant's private companion credential."
             ) from exc
         try:
-            await self._async_wake_messaging()
+            relay_state = await self._async_wake_messaging()
+            if relay_state is not None:
+                self.relay_at_connect = {
+                    "state": relay_state,
+                    "checked_at": datetime.now(timezone.utc).isoformat(),
+                }
         except WeberCloudAuthError as exc:
             raise WeberCloudCredentialError(
                 "Weber rejected Home Assistant's private companion credential."
@@ -253,7 +263,7 @@ class WeberCloudSession:
         self.socket_connections += 1
         return self._connection
 
-    async def _async_wake_messaging(self) -> None:
+    async def _async_wake_messaging(self) -> str | None:
         """Share a still-running executor wake request after async cancellation."""
 
         wake_future = self._wake_future
@@ -273,7 +283,7 @@ class WeberCloudSession:
                     done.exception()
 
             wake_future.add_done_callback(clear_wake)
-        await asyncio.shield(wake_future)
+        return await asyncio.shield(wake_future)
 
     async def _async_close_connection(self) -> None:
         connection, self._connection = self._connection, None
@@ -384,6 +394,7 @@ class WeberCloudSession:
         received_before = self.received_messages
         cook_statuses_before = self.received_cook_statuses
         malformed_before = self.malformed_cook_statuses
+        duplicates_before = self.duplicate_cook_statuses
         try:
             return await self._async_receive_status_once(connection, timeout)
         except TimeoutError:
@@ -396,11 +407,13 @@ class WeberCloudSession:
                         self.received_cook_statuses - cook_statuses_before
                     ),
                     "malformed_cook_statuses": self.malformed_cook_statuses - malformed_before,
+                    "duplicate_cook_statuses": self.duplicate_cook_statuses - duplicates_before,
                     "requests_sent_total": self.sent_requests,
                     "status_message_version": self.message_version,
                     "message_types": list(self._receive_window_types),
                     "appliance_connections": list(self._receive_window_connections),
                     "socket_connections": self.socket_connections,
+                    "relay_at_connect": self.relay_at_connect,
                     "occurred_at": datetime.now(timezone.utc).isoformat(),
                 },
             ]
@@ -523,6 +536,14 @@ class WeberCloudSession:
                     except ValueError:
                         self.malformed_cook_statuses += 1
                         continue
+                    # A device may reuse a sequence number. Only suppress an
+                    # identical report carrying the same boot counter and uptime.
+                    clocked = cook_status["boot_count"] is not None and bool(
+                        cook_status["time_since_boot_raw"]
+                    )
+                    if clocked and message == self._last_clocked_cook_report:
+                        self.duplicate_cook_statuses += 1
+                        continue
                     self._alternate_status_version = None
                     self._expire_inherited_fuel()
                     received_at = time.monotonic()
@@ -542,6 +563,7 @@ class WeberCloudSession:
                             self.max_recovery_seconds or 0.0, recovery_seconds
                         )
                         self._recovery_started_at = None
+                    self._last_clocked_cook_report = message if clocked else None
                     self._last_cook_status_at = asyncio.get_running_loop().time()
                     return {
                         **cook_status,
@@ -570,6 +592,16 @@ class WeberCloudSession:
                 while True:
                     try:
                         if renew_subscription:
+                            connections = self._receive_window_connections
+                            if connections and connections[-1] == {
+                                "cloud": "connected",
+                                "wifi": "connected",
+                            }:
+                                # This socket still delivers appliance status.
+                                # Ask only for the missing cook report before reconnecting.
+                                await self._async_send(0x05, message_version=self.message_version)
+                                self.cook_only_retries += 1
+                                return await self._async_receive_status(POST_RENEWAL_POLL_TIMEOUT)
                             self._subscribed = False
                             await self._async_subscribe()
                             self.subscription_renewals += 1

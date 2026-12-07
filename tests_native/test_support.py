@@ -244,6 +244,33 @@ def test_bluetooth_summary_marks_missing_actual_source_unknown(hass: object) -> 
     assert summary["path_kind"] == "unknown"
 
 
+@pytest.mark.parametrize("error", [KeyError, RuntimeError])
+def test_bluetooth_summary_handles_scanner_disappearing(
+    hass: object, error: type[Exception]
+) -> None:
+    """A vanished scanner keeps diagnostics available with an unknown path."""
+    with (
+        patch(
+            "custom_components.weber_connect.support.bluetooth.async_discovered_service_info",
+            return_value=[],
+        ),
+        patch(
+            "custom_components.weber_connect.support.bluetooth.async_scanner_devices_by_address",
+            return_value=[],
+        ),
+        patch(
+            "custom_components.weber_connect.support.bluetooth.async_scanner_by_source",
+            side_effect=error("scanner unavailable"),
+        ),
+    ):
+        summary = bluetooth_summary(hass, SECRET, "proxy-source")
+
+    assert summary["available"] is True
+    assert summary["selected_connectable"] is False
+    assert summary["path_kind"] == "unknown"
+    assert SECRET not in str(summary)
+
+
 @pytest.mark.parametrize(
     "stage",
     [
