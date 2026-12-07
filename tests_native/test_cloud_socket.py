@@ -572,8 +572,9 @@ def test_quiet_poll_leaves_room_for_replacement_before_network_setup() -> None:
 
 @pytest.mark.asyncio
 async def test_quiet_post_renewal_reconnects_before_freshness_deadline() -> None:
-    appliance_status = routed(0x83, tlv(1, b"\x40"))
-    first = FakeConnection([routed(0x80), appliance_status, None, appliance_status, None])
+    connected = routed(0x83, tlv(4, b"\x03") + tlv(15, b"\x02"))
+    partial = routed(0x83, tlv(1, b"\x40"))
+    first = FakeConnection([routed(0x80), connected, None, partial, None])
     second = FakeConnection([routed(0x80)])
     session = socket.WeberCloudSession(
         FakeHass(),
@@ -602,6 +603,10 @@ async def test_quiet_post_renewal_reconnects_before_freshness_deadline() -> None
     assert len(session.receive_timeouts) == 2
     assert all(row["cook_statuses_before_timeout"] == 0 for row in session.receive_timeouts)
     assert all(row["message_types"] == [0x83] for row in session.receive_timeouts)
+    assert [row["appliance_connections"] for row in session.receive_timeouts] == [
+        [{"cloud": "connected", "wifi": "connected"}],
+        [{"cloud": None, "wifi": None}],
+    ]
     assert last_status_at is not None
     assert session._last_cook_status_at is not None
     assert session._last_cook_status_at > last_status_at
@@ -611,7 +616,9 @@ async def test_quiet_post_renewal_reconnects_before_freshness_deadline() -> None
 
 @pytest.mark.asyncio
 async def test_initial_timeout_records_non_cook_frames_and_allows_a_new_session() -> None:
-    first = FakeConnection([routed(0x83, tlv(1, b"\x40")), None])
+    incomplete = routed(0x83, tlv(4, b"\x03") * 2 + tlv(15, b""))
+    disconnected = routed(0x83, tlv(4, b"\x01"))
+    first = FakeConnection([incomplete, disconnected, None])
     second = FakeConnection([routed(0x80)])
     session = socket.WeberCloudSession(
         FakeHass(),  # type: ignore[arg-type]
@@ -632,11 +639,15 @@ async def test_initial_timeout_records_non_cook_frames_and_allows_a_new_session(
 
     assert result["kind"] == "cook_session_status"
     assert session.fast_recoveries == 0
-    assert session.received_messages == 2
+    assert session.received_messages == 3
     assert session.received_cook_statuses == 1
-    assert session.receive_timeouts[0]["messages_before_timeout"] == 1
+    assert session.receive_timeouts[0]["messages_before_timeout"] == 2
     assert session.receive_timeouts[0]["cook_statuses_before_timeout"] == 0
-    assert session.receive_timeouts[0]["message_types"] == [0x83]
+    assert session.receive_timeouts[0]["message_types"] == [0x83, 0x83]
+    assert session.receive_timeouts[0]["appliance_connections"] == [
+        {"cloud": "invalid", "wifi": "invalid"},
+        {"cloud": "disconnected", "wifi": None},
+    ]
     assert session.receive_timeouts[0]["socket_connections"] == 1
     assert session.last_failure_phase == "status_window_timeout"
 

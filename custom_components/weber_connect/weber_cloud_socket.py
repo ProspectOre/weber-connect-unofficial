@@ -168,6 +168,7 @@ class WeberCloudSession:
         self.last_failure_phase: str | None = None
         self.receive_timeouts: list[dict[str, Any]] = []
         self._receive_window_types: list[int] = []
+        self._receive_window_connections: list[dict[str, str | None]] = []
         self.error_kind = "connection"
         self.last_error_type: str | None = None
         self.socket_connections = 0
@@ -371,6 +372,7 @@ class WeberCloudSession:
             self.last_failure_phase = "connect"
             raise
         self._receive_window_types = []
+        self._receive_window_connections = []
         received_before = self.received_messages
         cook_statuses_before = self.received_cook_statuses
         try:
@@ -386,6 +388,7 @@ class WeberCloudSession:
                     ),
                     "requests_sent_total": self.sent_requests,
                     "message_types": list(self._receive_window_types),
+                    "appliance_connections": list(self._receive_window_connections),
                     "socket_connections": self.socket_connections,
                     "occurred_at": datetime.now(timezone.utc).isoformat(),
                 },
@@ -432,6 +435,19 @@ class WeberCloudSession:
                             "Cloud appliance-status TLV container is malformed."
                         )
                     appliance_status = parse_appliance_status_payload(message.payload)
+                    # Preserve each reply's own fields before merging partial statuses.
+                    connections = {}
+                    for name, tag in (("cloud", 4), ("wifi", 15)):
+                        values = fields.get(tag, [])
+                        connections[name] = (
+                            "invalid"
+                            if values and (len(values) != 1 or len(values[0]) != 1)
+                            else appliance_status[f"{name}_connection_status"]
+                        )
+                    self._receive_window_connections = [
+                        *self._receive_window_connections[-19:],
+                        connections,
+                    ]
                     fuel_fields = fields.get(20, [])
                     offline_report = appliance_status["device_state"] == "off" or (
                         appliance_status["cloud_connection_status"] == "disconnected"
