@@ -864,6 +864,7 @@ async def async_pair(
                 except WeberBluetoothTelemetryError:
                     _LOGGER.warning("Ignored unauthenticated telemetry during Weber pairing")
                 else:
+                    unsupported_greeting = None
                     break
             else:
                 continue

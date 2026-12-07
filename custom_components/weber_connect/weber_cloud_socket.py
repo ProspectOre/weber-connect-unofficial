@@ -42,9 +42,8 @@ MESSAGE_VERSION = 10
 READ_ONLY_REQUEST_TYPES = frozenset({0x05, 0x07, 0x0E})
 STATUS_INTERVAL = 10.0
 STATUS_TIMEOUT = 12.0
-# A normal interval, both quiet reads, and the replacement status read
-# must fit inside the 30-second freshness window. A replacement on the
-# original Connect Hub has taken over ten seconds to return cook status.
+# A shorter first quiet poll leaves more time to reconnect. Socket setup
+# and the replacement read share the remaining freshness window.
 ESTABLISHED_POLL_TIMEOUT = 5.0
 # After renewing a quiet socket's read-only subscription, reserve most of the
 # freshness window for one replacement-socket attempt if cook status is still

@@ -539,7 +539,7 @@ async def test_socket_lost_while_renewing_gets_one_replacement(failure: Exceptio
     assert_telemetry_requests(second)
 
 
-def test_quiet_poll_reserves_a_full_replacement_read_before_expiry() -> None:
+def test_quiet_poll_leaves_room_for_replacement_before_network_setup() -> None:
     # A Hub has taken 10.65 seconds to deliver the replacement's first status.
     # Include the normal poll interval and pacing for both six-read subscriptions.
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)

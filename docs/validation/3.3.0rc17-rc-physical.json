@@ -2,7 +2,7 @@
   "candidate": "3.3.0rc17",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-06",
-  "runtime_sha256": "64d3c3b19557974dff7b2aefc3d39468d59bdbdee6333223e80aa18160895bec",
+  "runtime_sha256": "5efcf3a7261b098f2b446672dda052a75ca9d06bb9fbd1daedb457d9cd033942",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
@@ -97,7 +97,7 @@
     },
     "eero_status": "Owner observed the Hub online after recovery. Status during the gap was not captured."
   },
-  "connect_hub_trial": {
+  "five_second_poll_trial": {
     "runtime_sha256": "64d3c3b19557974dff7b2aefc3d39468d59bdbdee6333223e80aa18160895bec",
     "installed_files_verified": 34,
     "rollback_verified": true,

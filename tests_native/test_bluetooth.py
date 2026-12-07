@@ -995,14 +995,35 @@ async def test_pairing_ignores_telemetry_before_confirmation(pairing_clock):
     assert client.disconnected
 
 
-@pytest.mark.parametrize("usable_greeting", [True, False])
-async def test_saber_greeting_waits_for_reply_after_opaque_frame(pairing_clock, usable_greeting):
+def _opaque_saber_greeting() -> bytes:
     # This has the same envelope shape as the unreadable reply seen on the Hub.
     opaque = bytearray(build_command_frame(8, 11, 0x83, bytes(132)))
     opaque[7] = 1
     opaque[8] = 1
     opaque[-2] = crc8(bytes(opaque[7:-2]))
-    responses = [bytes(opaque)]
+    return bytes(opaque)
+
+
+async def test_decoded_version_reply_supersedes_earlier_opaque_greeting(pairing_clock):
+    corrected = build_command_frame(1, 10, 0x87, b"\x00\x01\x00")
+    client = FakeClient([_opaque_saber_greeting(), corrected])
+
+    def device_confirmation(event):
+        if event == SupportEvent.REQUESTED:
+            client.responses.append(_pairing_confirmed())
+
+    with patch.object(transport, "_connect", AsyncMock(return_value=client)):
+        result = await transport.async_pair(
+            SimpleNamespace(), ADDRESS, IDENTITY, progress_callback=device_confirmation
+        )
+    assert result.message_version == 10
+    assert result.appliance_id == bytes(range(16)).hex()
+    assert client.disconnected
+
+
+@pytest.mark.parametrize("usable_greeting", [True, False])
+async def test_saber_greeting_waits_for_reply_after_opaque_frame(pairing_clock, usable_greeting):
+    responses = [_opaque_saber_greeting()]
     if usable_greeting:
         responses.extend([_pairing_required(), _pairing_confirmed()])
     client = FakeClient(responses)
