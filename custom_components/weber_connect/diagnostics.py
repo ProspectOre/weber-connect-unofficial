@@ -164,6 +164,11 @@ async def async_get_config_entry_diagnostics(
         "cloud_socket_sent_requests": (
             coordinator.cloud_session.sent_requests if coordinator.cloud_session is not None else 0
         ),
+        "cloud_socket_status_message_version": (
+            coordinator.cloud_session.message_version
+            if coordinator.cloud_session is not None
+            else None
+        ),
         "cloud_socket_subscription_renewals": (
             getattr(coordinator.cloud_session, "subscription_renewals", 0)
             if coordinator.cloud_session is not None

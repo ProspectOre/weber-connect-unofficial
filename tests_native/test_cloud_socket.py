@@ -111,6 +111,63 @@ async def test_cloud_status_reads_use_the_saved_controller_version(saved, expect
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [routed(0x87), None], ids=["rejected", "silent"])
+async def test_legacy_cloud_version_recovers_v11_entry_on_normal_reconnect(
+    reply: bytes | None,
+) -> None:
+    first = FakeConnection([reply])
+    replacement = FakeConnection([routed(0x80)])
+    session = socket.WeberCloudSession(
+        FakeHass(),
+        FakeCloudClient(),
+        APPLIANCE_ID,
+        message_version=11,
+        timeout=0.02,
+        subscribe_delay=0,
+    )
+    errors: list[str] = []
+    updates = []
+
+    def received(status: dict) -> None:
+        updates.append(status["kind"])
+        session._closed = True
+
+    with (
+        patch.object(socket, "connect", AsyncMock(side_effect=[first, replacement])),
+        patch.object(socket, "RECONNECT_DELAYS", (0.001,)),
+    ):
+        await asyncio.wait_for(session.async_run(received, errors.append), timeout=2)
+
+    assert len(errors) == 1
+    assert updates == ["cook_session_status"]
+    assert session.message_version == 10
+    for connection, version in [(first, 11), (replacement, 10)]:
+        assert assert_telemetry_requests(connection) == [0x0E, 0x05, 0x07] * 2
+        assert {
+            socket.decode_routed_message(frame).message_version for frame in connection.sent
+        } == {version}
+    if reply is None:
+        assert session.receive_timeouts[0]["status_message_version"] == 11
+
+
+@pytest.mark.asyncio
+async def test_both_unconfirmed_versions_retry_and_success_keeps_working_version() -> None:
+    session = socket.WeberCloudSession(
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=9, subscribe_delay=0
+    )
+    for expected_version, reply in [(9, 0x87), (10, 0x87), (9, 0x80), (9, 0x87)]:
+        assert session.message_version == expected_version
+        session._connection = FakeConnection([routed(reply)])
+        if reply == 0x87:
+            with pytest.raises(socket.WeberCloudRequestRejected):
+                await session.async_request_status()
+        else:
+            await session.async_request_status()
+        await session._async_close_connection()
+    assert session.message_version == 9
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("connected", [False, True])
 async def test_send_rejects_nontelemetry_commands_before_any_io(connected: bool) -> None:
     connection = FakeConnection()
@@ -721,6 +778,7 @@ async def test_request_budget_bounds_stalled_send_and_receive() -> None:
         FakeHass(),
         FakeCloudClient(),
         APPLIANCE_ID,
+        message_version=11,
         timeout=1.0,
         request_timeout=0.02,
         subscribe_delay=0,
@@ -732,6 +790,7 @@ async def test_request_budget_bounds_stalled_send_and_receive() -> None:
         with pytest.raises(TimeoutError):
             await session.async_request_status()
     assert session.last_failure_phase == "request_window_timeout"
+    assert session.message_version == 11
     connect.assert_awaited_once()
     await session.async_close()
     assert connection.closed
@@ -742,6 +801,7 @@ async def test_request_budget_bounds_stalled_send_and_receive() -> None:
         FakeHass(),
         FakeCloudClient(),
         APPLIANCE_ID,
+        message_version=11,
         timeout=1.0,
         request_timeout=0.02,
         subscribe_delay=0,
@@ -753,6 +813,7 @@ async def test_request_budget_bounds_stalled_send_and_receive() -> None:
         with pytest.raises(TimeoutError):
             await session.async_request_status()
     assert session.last_failure_phase == "request_window_timeout"
+    assert session.message_version == 10
     connect.assert_awaited_once()
     await session.async_close()
     assert connection.closed

@@ -2,7 +2,7 @@
   "candidate": "3.3.0rc17",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-07",
-  "runtime_sha256": "66a0e292ab99b7186a9f6eca4bd3243cf181c7fa50c1dbf464af42443c3eb5ea",
+  "runtime_sha256": "047ac29f44212985b80a19d5b9cc913f7e71159c8a3c852d8a03dfe483b4e458",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},

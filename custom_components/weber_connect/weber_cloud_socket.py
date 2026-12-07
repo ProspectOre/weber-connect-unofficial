@@ -65,6 +65,10 @@ class WeberCloudCredentialError(WeberCloudSocketError):
     """The generated companion credential is no longer accepted."""
 
 
+class WeberCloudRequestRejected(WeberCloudSocketError):
+    """The controller returned an error for a routed appliance request."""
+
+
 @dataclass(frozen=True, slots=True)
 class RoutedMessage:
     """One decoded companion-routing envelope."""
@@ -151,6 +155,9 @@ class WeberCloudSession:
             message_version
             if type(message_version) is int and message_version in SUPPORTED_PROGRAM_VERSIONS
             else MESSAGE_VERSION
+        )
+        self._alternate_status_version: int | None = (
+            MESSAGE_VERSION if self.message_version != MESSAGE_VERSION else None
         )
         self.timeout = timeout
         self.request_timeout = request_timeout
@@ -387,6 +394,7 @@ class WeberCloudSession:
                         self.received_cook_statuses - cook_statuses_before
                     ),
                     "requests_sent_total": self.sent_requests,
+                    "status_message_version": self.message_version,
                     "message_types": list(self._receive_window_types),
                     "appliance_connections": list(self._receive_window_connections),
                     "socket_connections": self.socket_connections,
@@ -420,7 +428,7 @@ class WeberCloudSession:
                 self._receive_window_types = [*self._receive_window_types[-19:], message.type_value]
                 if message.type_value == 0x87:
                     self._probe_targets.controller_error(time.monotonic())
-                    raise WeberCloudSocketError("The hub rejected the cloud request.")
+                    raise WeberCloudRequestRejected("The hub rejected the cloud request.")
                 if message.type_value == PROGRAM_RESPONSE:
                     self._probe_targets.receive(
                         message.payload,
@@ -620,7 +628,25 @@ class WeberCloudSession:
             await self._async_close_connection()
         if not self._subscribed:
             await self._async_subscribe()
-            return await self._async_receive_status()
+            cook_count = self.received_cook_statuses
+            try:
+                status = await self._async_receive_status()
+            except WeberCloudRequestRejected, TimeoutError, asyncio.CancelledError:
+                # Try the other read version on the normal reconnect schedule
+                # until a usable cook report confirms one. The outer request
+                # deadline can cancel this receive before its own timeout.
+                if (
+                    self._alternate_status_version is not None
+                    and self.received_cook_statuses == cook_count
+                ):
+                    self.message_version, self._alternate_status_version = (
+                        self._alternate_status_version,
+                        self.message_version,
+                    )
+                    self._subscribed = False
+                raise
+            self._alternate_status_version = None
+            return status
         await self._async_send(0x07, message_version=self.message_version)
         await self._async_send(0x05, message_version=self.message_version)
         # Use a short verification window after subscription renewal so one

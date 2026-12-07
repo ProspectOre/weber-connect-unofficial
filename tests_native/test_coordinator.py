@@ -39,6 +39,7 @@ class FakeTransport:
         self.received_messages = 2
         self.received_cook_statuses = 1
         self.sent_requests = 6
+        self.message_version = 10
         self.last_failure_phase = "status_window_timeout"
         self.receive_timeouts = [
             {
@@ -523,6 +524,7 @@ async def test_diagnostics_are_minimal_and_redact_legacy_and_current_secrets(
     ]
     assert diagnostics["cloud_socket_connections"] == 2
     assert diagnostics["cloud_socket_fast_recoveries"] == 1
+    assert diagnostics["cloud_socket_status_message_version"] == 10
     assert diagnostics["cloud_socket_last_error_type"] == "TimeoutError"
     assert diagnostics["cloud_telemetry"] == {
         "fuel_level_reports": 12,
@@ -626,6 +628,7 @@ async def test_diagnostics_before_cloud_session_exists_are_safe(hass: object) ->
     report = await async_get_config_entry_diagnostics(hass, coordinator.entry)  # type: ignore[arg-type]
     assert report["cloud_socket_connections"] == 0
     assert report["cloud_socket_fast_recoveries"] == 0
+    assert report["cloud_socket_status_message_version"] is None
     assert report["cloud_socket_subscription_renewals"] == 0
     assert report["cloud_socket_last_error_type"] is None
     assert report["cloud_socket_received_types"] == []

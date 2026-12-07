@@ -2,25 +2,25 @@
   "candidate": "3.3.0rc17",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-07",
-  "runtime_sha256": "66a0e292ab99b7186a9f6eca4bd3243cf181c7fa50c1dbf464af42443c3eb5ea",
-  "change": "Recover incomplete Bluetooth discovery, wait for a usable Saber greeting, and distinguish incomplete telemetry from confirmed cook state. Expire stale telemetry after 30 seconds and renew a quiet read-only subscription before replacing the socket. Apply the saved controller version to cloud status reads. Timeout diagnostics record the Wi-Fi and cloud states in each appliance reply.",
+  "runtime_sha256": "047ac29f44212985b80a19d5b9cc913f7e71159c8a3c852d8a03dfe483b4e458",
+  "change": "Recover incomplete Bluetooth discovery, wait for a usable Saber greeting, and distinguish incomplete telemetry from confirmed cook state. Expire stale telemetry after 30 seconds and renew a quiet read-only subscription before replacing the socket. Apply the saved controller version to cloud status reads. Timeout diagnostics record the Wi-Fi and cloud states in each appliance reply. Try the legacy cloud-read version on a normal reconnect when initial reads at the saved version are rejected or silent.",
   "tests": {
     "status": "passed",
     "scope": "Full native suite on both pinned Home Assistant lanes. Counts are per lane.",
     "required_coverage_percent": 100,
-    "passed": 899,
+    "passed": 902,
     "subtests_passed": 5,
     "combined_statement_branch_coverage_percent": 100,
     "failed": 0,
-    "statements": 3497,
-    "branches": 980
+    "statements": 3508,
+    "branches": 982
   },
   "home_assistant_lanes": [
     {
       "homeassistant": "2026.7.2",
       "status": "passed",
       "scope": "full_native_suite",
-      "passed": 899,
+      "passed": 902,
       "subtests_passed": 5,
       "combined_statement_branch_coverage_percent": 100
     },
@@ -28,7 +28,7 @@
       "homeassistant": "2026.10.4",
       "status": "passed",
       "scope": "full_native_suite",
-      "passed": 899,
+      "passed": 902,
       "subtests_passed": 5,
       "combined_statement_branch_coverage_percent": 100
     }
