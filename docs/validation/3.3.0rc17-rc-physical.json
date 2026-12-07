@@ -270,5 +270,63 @@
       "same_entity_ids": true,
       "fresh_probe_after_cancellation": true
     }
+  },
+  "version_fallback_trial": {
+    "runtime_sha256": "d38c1e0d8db79a881f45d78ec1714891a7425132d1a511dc1b29e2cf68145a30",
+    "archive_sha256": "ec193de6ccd9fe336e9be672af9dd8c71abc45b7577707335d5bad7d0808740b",
+    "files": 34,
+    "home_assistant": "2026.12.0",
+    "appliance": "Connect Smart Grilling Hub",
+    "status_message_version": 10,
+    "restart_recovered": true,
+    "matches_november_entry": true,
+    "baseline_entities_retained": 24,
+    "registered_entities_with_state": 25,
+    "fresh_probe_slot": 4,
+    "targeted_retry_observation": "Two established polls received appliance status reporting both Wi-Fi and cloud connected with no cook report in the initial window. HA sent a cook-only retry in each case. The next cook reports arrived on the original socket with no failed updates or subscription renewal. The timing cannot distinguish a requested reply from an unsolicited report.",
+    "endurance": {
+      "passed": false,
+      "duration_seconds": 1955.033,
+      "samples": 392,
+      "capture_errors": 0,
+      "failed_updates": 1,
+      "maximum_sampled_update_age_seconds": 21.96,
+      "maximum_observed_update_gap_seconds": 26.432545,
+      "disconnected_samples": 0,
+      "missing_probe_samples": 0,
+      "source_timeouts": 5,
+      "recorded_timeout_message_counts": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "relay_reports_at_recorded_socket_opens": [
+        "online"
+      ],
+      "gateway_misses_through_stop": 0,
+      "gateway_samples_through_stop": 512,
+      "recovery_intervals": {
+        "first_reconnecting_utc": "2026-12-07T12:02:01.436195+00:00",
+        "back_to_reading_utc": "2026-12-07T12:02:04.279042+00:00",
+        "connectivity_entity": "on",
+        "probe_temperature_at_interruption_f": 74.84
+      },
+      "subscription_renewals": 33,
+      "fast_recoveries": 16,
+      "cook_only_retries": 2,
+      "new_socket_connections": 18,
+      "duplicate_cook_reports": 0,
+      "malformed_cook_reports": 0,
+      "independent_connectivity": {
+        "period_utc": [
+          "2026-12-07T11:54:00Z",
+          "2026-12-07T12:03:00Z"
+        ],
+        "independent_connectivity_sensors_with_history": 10,
+        "sensors_transitioning_off_or_unavailable": 0
+      }
+    }
   }
 }
