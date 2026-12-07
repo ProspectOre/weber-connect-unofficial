@@ -56,7 +56,7 @@
         "timers": [],
         "burners": []
       },
-      "expected_cooking": false
+      "expected_cooking": null
     },
     {
       "name": "active device in cleaning mode",

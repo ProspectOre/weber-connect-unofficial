@@ -215,7 +215,11 @@ def normalize_state(
     elif (
         any(value not in (None, "UNKNOWN") for value in all_session_states)
         or any(value not in (None, "unknown") for value in burner_states)
-        or state["cook_mode"] is not None
+        or state["cook_mode"] not in (None, "unknown")
+        or (
+            state["cook_mode"] == "unknown"
+            and state["device_state"] in {"idle", "shutting_down", "off"}
+        )
     ):
         state["cooking"] = False
     else:

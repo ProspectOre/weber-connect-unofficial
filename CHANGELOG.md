@@ -15,6 +15,8 @@
   while cook reports are missing, retry just the cook-status read. A quiet
   socket can still be replaced within the same deadline. Diagnostics include
   the relay state at connection and the messages received during timeouts.
+  If the replacement receives no frames and enough time remains, allow one
+  paced reconnect inside the original 30-second freshness deadline.
 - Keep listening within the greeting deadline when a Saber controller sends
   an unreadable frame before the pairing request. If no usable greeting
   follows, setup reports the unreadable reply.
@@ -29,7 +31,7 @@
   to identify a controller.
 - Reject truncated cloud cook reports before updating readings or probe targets.
   Cooking stays unknown while the grill reports a cook mode without device
-  state, or supplies only unknown session or burner states.
+  state, or supplies an unknown cook mode and no usable activity evidence.
 
 ## 3.3.0rc16 — Saber Bluetooth setup
 

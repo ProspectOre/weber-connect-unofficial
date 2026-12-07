@@ -52,6 +52,15 @@ POST_RENEWAL_POLL_TIMEOUT = 2.0
 FUEL_STATUS_MAX_AGE = 60.0
 FUEL_STATUS_TAGS = {"fuel_level": 20, "fuel_percent": 27}
 RECONNECT_DELAYS = (1.0, 2.0, 5.0, 10.0, 30.0)
+MINIMUM_RECOVERY_RECEIVE_WINDOW = 1.0
+SUBSCRIPTION_REQUESTS = (
+    (0x0E, b""),
+    (0x05, b""),
+    (0x07, b""),
+    (0x0E, b""),
+    (0x05, b""),
+    (0x07, b""),
+)
 
 StatusCallback = Callable[[dict[str, Any]], None]
 ErrorCallback = Callable[[str], None]
@@ -368,15 +377,7 @@ class WeberCloudSession:
     async def _async_subscribe(self) -> None:
         """Initialize telemetry using only capability and current-status reads."""
 
-        requests = (
-            (0x0E, b""),
-            (0x05, b""),
-            (0x07, b""),
-            (0x0E, b""),
-            (0x05, b""),
-            (0x07, b""),
-        )
-        for type_value, payload in requests:
+        for type_value, payload in SUBSCRIPTION_REQUESTS:
             await self._async_send(type_value, payload, message_version=self.message_version)
             if self.subscribe_delay:
                 await asyncio.sleep(self.subscribe_delay)
@@ -586,18 +587,19 @@ class WeberCloudSession:
                         },
                     }
 
-    def _status_request_window(self) -> asyncio.Timeout:
+    def _status_request_deadline(self) -> float:
         """Bound a poll and its reconnect by the age of the last cook status."""
         deadline = asyncio.get_running_loop().time() + self.request_timeout
         if self._last_cook_status_at is not None:
             deadline = min(deadline, self._last_cook_status_at + CLOUD_READING_MAX_AGE)
-        return asyncio.timeout_at(deadline)
+        return deadline
 
     async def async_request_status(self) -> dict[str, Any]:
         """Request one current status without rebuilding the socket."""
 
         previous_connection = self._connection
-        request_window = self._status_request_window()
+        deadline = self._status_request_deadline()
+        request_window = asyncio.timeout_at(deadline)
         renew_subscription = False
         try:
             async with request_window:
@@ -641,7 +643,7 @@ class WeberCloudSession:
                             # One short post-renewal poll found no cook status.
                             # Replace the socket now, while the original freshness
                             # window still has time for a successful handshake.
-                            return await self._async_recover_status()
+                            return await self._async_recover_status(deadline)
                     except ConnectionClosed, OSError:
                         # Quiet windows are renewed on the same socket above. Only
                         # an actual transport failure gets a fresh-connection attempt.
@@ -650,16 +652,35 @@ class WeberCloudSession:
                             or self._connection is not previous_connection
                         ):
                             raise
-                        return await self._async_recover_status()
+                        return await self._async_recover_status(deadline)
         except TimeoutError:
             if request_window.expired():
                 self.last_failure_phase = "request_window_timeout"
             raise
 
-    async def _async_recover_status(self) -> dict[str, Any]:
-        """Make one fresh-connection attempt after an established socket fails."""
+    async def _async_recover_status(self, deadline: float) -> dict[str, Any]:
+        """Recover once, with one paced retry only after a silent replacement."""
         await self._async_close_connection()
-        status = await self._async_request_status_once()
+        previous_timeout = self.receive_timeouts[-1] if self.receive_timeouts else None
+        try:
+            status = await self._async_request_status_once()
+        except TimeoutError:
+            if not self.receive_timeouts or self.receive_timeouts[-1] is previous_timeout:
+                raise
+            if self.receive_timeouts[-1]["messages_before_timeout"] != 0:
+                raise
+            reconnect_delay = RECONNECT_DELAYS[0]
+            subscribe_budget = self.subscribe_delay * len(SUBSCRIPTION_REQUESTS)
+            minimum_window = reconnect_delay + subscribe_budget + MINIMUM_RECOVERY_RECEIVE_WINDOW
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= minimum_window:
+                raise
+            await asyncio.sleep(reconnect_delay)
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= subscribe_budget + MINIMUM_RECOVERY_RECEIVE_WINDOW:
+                raise
+            await self._async_close_connection()
+            status = await self._async_request_status_once(receive_timeout=remaining)
         self.fast_recoveries += 1
         return status
 
@@ -678,7 +699,7 @@ class WeberCloudSession:
         if not self._subscribed:
             await self._async_subscribe()
             try:
-                return await self._async_receive_status()
+                return await self._async_receive_status(receive_timeout)
             except WeberCloudRequestRejected:
                 # An explicit rejection selects the alternate version when the
                 # frame is decoded, including while listening between polls.
@@ -797,10 +818,11 @@ class WeberCloudSession:
                         recovered = True
                         # Preserve the same bounded one-shot recovery used by
                         # polling when a persistent socket closes between polls.
-                        recovery_window = self._status_request_window()
+                        recovery_deadline = self._status_request_deadline()
+                        recovery_window = asyncio.timeout_at(recovery_deadline)
                         try:
                             async with recovery_window:
-                                status = await self._async_recover_status()
+                                status = await self._async_recover_status(recovery_deadline)
                         except TimeoutError:
                             if recovery_window.expired():
                                 self.last_failure_phase = "recovery_window_timeout"

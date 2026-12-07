@@ -952,7 +952,7 @@ async def test_expired_request_window_does_not_retry_a_timeout() -> None:
 
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
     with (
-        patch.object(session, "_status_request_window", return_value=ExpiredWindow()),
+        patch.object(socket.asyncio, "timeout_at", return_value=ExpiredWindow()),
         patch.object(
             session,
             "_async_request_status_once",
@@ -1594,6 +1594,147 @@ async def test_silent_replacement_cannot_restart_the_freshness_clock() -> None:
 
 
 @pytest.mark.asyncio
+async def test_silent_replacement_retries_once_within_original_freshness_deadline() -> None:
+    original = FakeConnection([routed(0x80), None, None])
+    silent_replacement = FakeConnection([None])
+    recovered = FakeConnection([routed(0x80)])
+    session = socket.WeberCloudSession(
+        FakeHass(),
+        FakeCloudClient(),
+        APPLIANCE_ID,
+        request_timeout=30,
+        subscribe_delay=0,
+    )
+    last_update = asyncio.get_running_loop().time() - 6.4
+
+    with (
+        patch.object(
+            socket,
+            "connect",
+            AsyncMock(
+                side_effect=[
+                    original,
+                    silent_replacement,
+                    recovered,
+                ]
+            ),
+        ) as connect,
+        patch.object(socket, "RECONNECT_DELAYS", (1.0,)),
+    ):
+        await session.async_request_status()
+        session.receive_timeouts = [{"messages_before_timeout": 99} for _ in range(5)]
+        session._last_cook_status_at = last_update
+        status = await session.async_request_status()
+
+    elapsed_since_last_update = asyncio.get_running_loop().time() - last_update
+    assert status["kind"] == "cook_session_status"
+    assert 26.0 <= elapsed_since_last_update < 30.0
+    assert connect.await_count == 3
+    assert session.fast_recoveries == 1
+    assert [row["messages_before_timeout"] for row in session.receive_timeouts] == [
+        99,
+        99,
+        0,
+        0,
+        0,
+    ]
+    assert silent_replacement.closed
+    await session.async_close()
+
+
+@pytest.mark.asyncio
+async def test_silent_replacement_with_received_frames_does_not_retry() -> None:
+    original = FakeConnection([routed(0x80), None, None])
+    replacement = FakeConnection([routed(0x83, tlv(4, b"\x03") + tlv(15, b"\x02")), None])
+    session = socket.WeberCloudSession(
+        FakeHass(),
+        FakeCloudClient(),
+        APPLIANCE_ID,
+        timeout=0.02,
+        request_timeout=1,
+        subscribe_delay=0,
+    )
+    with (
+        patch.object(socket, "ESTABLISHED_POLL_TIMEOUT", 0.01),
+        patch.object(socket, "POST_RENEWAL_POLL_TIMEOUT", 0.01),
+        patch.object(socket, "connect", AsyncMock(side_effect=[original, replacement])) as connect,
+    ):
+        await session.async_request_status()
+        with pytest.raises(TimeoutError):
+            await session.async_request_status()
+
+    assert connect.await_count == 2
+    assert session.receive_timeouts[-1]["messages_before_timeout"] == 1
+    assert session.fast_recoveries == 0
+    await session.async_close()
+
+
+@pytest.mark.asyncio
+async def test_replacement_does_not_retry_without_backoff_and_read_budget() -> None:
+    original = FakeConnection([routed(0x80), None, None])
+    replacement = FakeConnection([None])
+    session = socket.WeberCloudSession(
+        FakeHass(),
+        FakeCloudClient(),
+        APPLIANCE_ID,
+        timeout=0.03,
+        request_timeout=1,
+        subscribe_delay=0,
+    )
+    with (
+        patch.object(socket, "CLOUD_READING_MAX_AGE", 0.075),
+        patch.object(socket, "ESTABLISHED_POLL_TIMEOUT", 0.01),
+        patch.object(socket, "POST_RENEWAL_POLL_TIMEOUT", 0.01),
+        patch.object(socket, "RECONNECT_DELAYS", (0.01,)),
+        patch.object(socket, "connect", AsyncMock(side_effect=[original, replacement])) as connect,
+    ):
+        await session.async_request_status()
+        session._last_cook_status_at = asyncio.get_running_loop().time() - 0.02
+        with pytest.raises(TimeoutError):
+            await session.async_request_status()
+
+    assert connect.await_count == 2
+    assert session.receive_timeouts[-1]["messages_before_timeout"] == 0
+    assert session.fast_recoveries == 0
+    await session.async_close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("timeout_during_read", "remaining_times", "expected_backoffs"),
+    [(False, [], 0), (True, [1.5], 0), (True, [4.0, 0.5], 1)],
+    ids=["prior-receipt-only", "short-before-backoff", "short-after-backoff"],
+)
+async def test_final_reconnect_needs_a_new_silent_read_and_remaining_time(
+    timeout_during_read, remaining_times, expected_backoffs
+) -> None:
+    session = socket.WeberCloudSession(
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
+    )
+    session.receive_timeouts = [{"messages_before_timeout": 0}]
+
+    async def time_out() -> None:
+        if timeout_during_read:
+            session.receive_timeouts.append({"messages_before_timeout": 0})
+        raise TimeoutError
+
+    deadline = 30.0
+    clock = MagicMock()
+    clock.time.side_effect = [deadline - remaining for remaining in remaining_times]
+    with (
+        patch.object(session, "_async_request_status_once", side_effect=time_out) as request,
+        patch.object(socket.asyncio, "get_running_loop", return_value=clock),
+        patch.object(socket.asyncio, "sleep", new_callable=AsyncMock) as backoff,
+        pytest.raises(TimeoutError),
+    ):
+        await session._async_recover_status(deadline)
+
+    request.assert_awaited_once()
+    assert backoff.await_count == expected_backoffs
+    assert session.fast_recoveries == 0
+
+
+@pytest.mark.asyncio
 async def test_request_deadline_during_recovery_is_recorded() -> None:
     first = FakeConnection([routed(0x80), ConnectionResetError("socket closed")])
     gate = asyncio.Event()
@@ -1639,7 +1780,7 @@ async def test_listen_recovery_deadline_is_recorded() -> None:
     session._connection = connection  # type: ignore[assignment]
     gate = asyncio.Event()
 
-    async def stalled_recovery() -> dict[str, object]:
+    async def stalled_recovery(_deadline: float) -> dict[str, object]:
         await gate.wait()
         return {"kind": "cook_session_status"}
 
@@ -1662,6 +1803,9 @@ async def test_listen_recovery_timeout_before_deadline_is_propagated() -> None:
         def expired(self) -> bool:
             return False
 
+        def when(self) -> float:
+            return asyncio.get_running_loop().time() + 1
+
     connection = FakeConnection([ConnectionResetError()])
     session = socket.WeberCloudSession(
         FakeHass(),
@@ -1671,7 +1815,7 @@ async def test_listen_recovery_timeout_before_deadline_is_propagated() -> None:
     )
     session._connection = connection  # type: ignore[assignment]
     with (
-        patch.object(session, "_status_request_window", return_value=UnexpiredWindow()),
+        patch.object(socket.asyncio, "timeout_at", return_value=UnexpiredWindow()),
         patch.object(
             session,
             "_async_recover_status",

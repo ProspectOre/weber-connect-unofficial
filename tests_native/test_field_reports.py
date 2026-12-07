@@ -129,7 +129,8 @@ def test_synthetic_non_cook_controls_do_not_claim_cooking(
 ) -> None:
     for control in smokefire_report["synthetic_controls"]:
         state = normalize_state(control["raw_status"], source="cloud", connected=True)
-        assert state["cooking"] is control["expected_cooking"] is False
+        assert state["cooking"] is control["expected_cooking"]
+        assert state["cooking"] is not True
 
 
 @pytest.mark.parametrize(
@@ -137,6 +138,8 @@ def test_synthetic_non_cook_controls_do_not_claim_cooking(
     [
         ({"probes": [{"probe_number": 1, "state": "UNKNOWN"}]}, None),
         ({"burners": [{"number": 1, "state": None}]}, None),
+        ({"cook_mode": "unknown", "burners": [{"number": 1, "state": "unknown"}]}, None),
+        ({"cook_mode": "unknown", "device_state": "idle"}, False),
         ({"burners": [{"number": 1, "state": "off"}]}, False),
         ({"probes": [{"probe_number": 1, "state": "PROBED"}]}, False),
         ({"cook_mode": "manual", "device_state": "unknown"}, None),
