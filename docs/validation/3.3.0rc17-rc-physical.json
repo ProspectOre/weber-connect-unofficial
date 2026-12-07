@@ -87,6 +87,56 @@
       "recovered_automatically": true,
       "network_event": "Owner confirmed the earlier Wi-Fi reboot did not occur in this interval. None of the ten independent connectivity sensors with history transitioned off or unavailable.",
       "recovery_trace": "One appliance-status frame, no cook status during renewal. The first replacement sent its reads with under eight seconds left. The following socket received a fresh probe after the cutoff. Upstream source of the missing cook frames is unconfirmed."
+    },
+    "subsequent_silence": {
+      "oldest_sample_seconds": 119.16,
+      "gateway_replied": true,
+      "observed_receive_window_messages": 0,
+      "fresh_by_local_time": "23:51:20 PST",
+      "recovered_automatically": true
+    },
+    "eero_status": "Owner observed the Hub online after recovery. Status during the gap was not captured."
+  },
+  "connect_hub_trial": {
+    "runtime_sha256": "64d3c3b19557974dff7b2aefc3d39468d59bdbdee6333223e80aa18160895bec",
+    "installed_files_verified": 34,
+    "rollback_verified": true,
+    "home_assistant": "2026.12.0",
+    "same_entry_after_restart": true,
+    "baseline_entity_ids_retained": 24,
+    "registered_entities_with_state": 25,
+    "live_probe_after_restart": true,
+    "endurance": {
+      "passed": false,
+      "duration_seconds": 35.031,
+      "samples": 8,
+      "last_update_before_gap_utc": "2026-12-07T07:53:04.232901Z",
+      "readings_resumed_utc": "2026-12-07T07:53:40.481058Z",
+      "gap_seconds": 36.248157,
+      "age_at_failed_sample_seconds": 33.657,
+      "failed_updates": 1,
+      "capture_errors": 0,
+      "stale_probe_cleared": true,
+      "recovery": "automatic",
+      "replacement_socket_appliance_status_frames": 2,
+      "replacement_socket_cook_status_frames": 0,
+      "replacement_receive_timeout_seconds": 12,
+      "gateway_probes": 46,
+      "gateway_probe_failures": 0
+    },
+    "warmed_probe_comparison": {
+      "app_version": "2.13.0.2704",
+      "probe_slot": 4,
+      "owner_observed_hub_display_change": true,
+      "wifi_only_samples": 21,
+      "initial_ha_celsius": 24.3,
+      "peak_ha_celsius": 29.4,
+      "oem_during_warming": "Requested Bluetooth and displayed no probe temperature while HA received the temperature rise.",
+      "after_bluetooth_restored": {
+        "oem_fahrenheit": 84,
+        "ha_celsius": 29.2
+      },
+      "bluetooth_restored": true
     }
   }
 }
