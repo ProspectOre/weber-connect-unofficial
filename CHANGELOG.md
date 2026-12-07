@@ -4,10 +4,14 @@
 
 - Use the message version saved during pairing for cloud status and capability
   reads. Older entries without a supported version keep the version 10 default.
+  If the paired version is rejected or yields no cook report during initial
+  reads, the next scheduled connection tries version 10.
 - Clear live temperatures when the last cook report reaches 30 seconds of age.
-  Renew a quiet read-only subscription once and allow a replacement socket
-  within that same deadline. Diagnostics record recent timeout phases and
-  message types for field reports.
+  An exact repeat with the same sequence, boot count and positive uptime cannot
+  refresh the reading. If the appliance reports Wi-Fi and cloud connected
+  while cook reports are missing, retry just the cook-status read. A quiet
+  socket can still be replaced within the same deadline. Diagnostics include
+  the relay state at connection and the messages received during timeouts.
 - Keep listening within the greeting deadline when a Saber controller sends
   an unreadable frame before the pairing request. If no usable greeting
   follows, setup reports the unreadable reply.

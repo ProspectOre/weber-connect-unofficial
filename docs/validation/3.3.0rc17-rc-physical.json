@@ -203,6 +203,41 @@
       "2026-12-07T10:42:23Z",
       "2026-12-07T10:42:35Z"
     ],
-    "tablet_bluetooth_restored": true
+    "tablet_bluetooth_restored": true,
+    "pairing_route": "Unknown on this run. The successful flow and standard HA logs did not retain the scanner source.",
+    "fresh_post_pairing_probe_celsius": 24.3,
+    "fresh_post_pairing_update_utc": "2026-12-07T10:42:37.673051Z",
+    "first_observation": {
+      "status": "observer_interrupted",
+      "samples": 79,
+      "duration_seconds": 390.051,
+      "max_age_seconds": 9.286,
+      "failed_updates_change": 0,
+      "capture_errors": 0,
+      "complete": false
+    },
+    "core_restart_interruption": {
+      "result": "Core restart interrupted qualification",
+      "duration_seconds": 890.092,
+      "samples": 179,
+      "max_age_before_interruption_seconds": 7.139,
+      "max_observed_update_gap_seconds": 10.956216,
+      "observer_error": "Core HTTP API connection refused",
+      "supervisor_restarting_homeassistant_local": "2026-12-07T03:06:14.915-08:00",
+      "core_exited_utc": "2026-12-07T11:06:26Z",
+      "core_exit_code": 0,
+      "gateway_checks_through_api_interruption": 222,
+      "gateway_failures_through_api_interruption": 0,
+      "first_fresh_update_after_core_restart_utc": "2026-12-07T11:07:29.740115Z",
+      "baseline_entity_ids_restored": 24
+    },
+    "established_poll_timing": {
+      "sampling_period_seconds": 0.5,
+      "ordinary_two_request_polls_with_next_accepted_report": 67,
+      "max_upper_bound_seconds": 2.024,
+      "median_upper_bound_seconds": 0.517,
+      "interrupted_observations": 0,
+      "method": "Read HA counters twice per second. For each ordinary pair of requests on the same socket, bound the time until HA accepted its next cook report. This measures temporal proximity and includes sampling uncertainty. The stream can also carry unsolicited reports."
+    }
   }
 }
