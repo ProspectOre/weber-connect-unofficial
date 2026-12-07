@@ -7,8 +7,8 @@
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Verify an uninterrupted one-hour run on the release runtime.",
-    "Verify power-loss recovery, physical cancellation, cloud-only app coexistence and remaining product-specific hardware gates."
+    "Identify where cook reports stopped during the 41.019-second gap and verify an uninterrupted one-hour run on the release runtime.",
+    "Compare changing probe readings with the stock app over Wi-Fi outside Bluetooth range. Complete remaining product-specific hardware trials."
   ],
   "instructions": "docs/validation/3.3.0rc17-readiness.md",
   "product_matrix": "docs/product-compatibility.md",
@@ -450,6 +450,82 @@
       "appliance_reports": "Wi-Fi and cloud connected on all three sockets",
       "recovered_automatically": true,
       "cause": "No cook report arrived on these sockets during the gap. The source of the omission remains unknown."
+    }
+  },
+  "cloud_rejoin_trial": {
+    "runtime_sha256": "e28f85d79a07679f5e898fec2efb955a7ecf9bfe28ba33e361902715bb83b594",
+    "archive_sha256": "d087c2ae244eed2f881efc1f731e92c0de2258fc99505b2c9cee9a03e3af20a8",
+    "files": 34,
+    "home_assistant": "2026.12.0",
+    "entry_matches_november": true,
+    "preserved_baseline_entity_ids": 24,
+    "registered_entities_with_state": 25,
+    "fresh_probe_after_restart": true,
+    "endurance": {
+      "passed": false,
+      "duration_seconds": 3270.045,
+      "samples": 655,
+      "capture_errors": 0,
+      "disconnected_samples": 1,
+      "missing_probe_samples": 1,
+      "new_failed_updates": 1,
+      "additional_socket_connections": 2,
+      "subscription_renewals": 9,
+      "max_sampled_age_seconds": 30.074,
+      "age_clock": "Home Assistant Core UTC",
+      "start_at": "2026-12-07T05:37:04-08:00",
+      "last_valid_sample_at": "2026-12-07T06:31:31-08:00",
+      "stop_reason": "telemetry missing, stale, or no longer on the same healthy RC17 entry",
+      "network_checks_from_observer": 813,
+      "gateway_misses": 0,
+      "public_internet_echo_misses": 0,
+      "last_good_report_at_stop_utc": "2026-12-07T14:31:01.420919+00:00",
+      "relay_at_connect": {
+        "state": "online",
+        "checked_at": "2026-12-07T14:31:27.475700+00:00"
+      },
+      "last_timeout_windows": [
+        {
+          "at_utc": "2026-12-07T14:30:31.233046+00:00",
+          "socket": 1,
+          "message_types": [],
+          "relay_at_open": "online"
+        },
+        {
+          "at_utc": "2026-12-07T14:30:51.151275+00:00",
+          "socket": 1,
+          "message_types": [],
+          "relay_at_open": "online"
+        },
+        {
+          "at_utc": "2026-12-07T14:31:11.421564+00:00",
+          "socket": 1,
+          "message_types": [],
+          "relay_at_open": "online"
+        },
+        {
+          "at_utc": "2026-12-07T14:31:13.729680+00:00",
+          "socket": 1,
+          "message_types": [],
+          "relay_at_open": "online"
+        },
+        {
+          "at_utc": "2026-12-07T14:31:26.354804+00:00",
+          "socket": 2,
+          "message_types": [],
+          "relay_at_open": "online"
+        }
+      ],
+      "latest_sampled_recovery_utc": "2026-12-07T14:31:42.439546+00:00",
+      "maximum_observed_update_gap_before_expiry_seconds": 11.391165,
+      "gap_between_accepted_reports_seconds": 41.019,
+      "probe_cleared_at_utc": "2026-12-07T14:31:31.425670+00:00",
+      "probe_recovered_at_utc": "2026-12-07T14:31:42.443490+00:00",
+      "probe_unknown_seconds": 11.018,
+      "probe_temperature_f_after_recovery": 73.22,
+      "automatic_recovery": true,
+      "network_vantage_point": "Observer on the same LAN; local gateway and public Internet echo checks through recovery.",
+      "new_successful_updates_before_stop": 378
     }
   }
 }
