@@ -2,7 +2,7 @@
   "schema_version": 1,
   "current_candidate": {
     "version": "3.3.0rc17",
-    "publication_status": "unpublished",
+    "publication_status": "published_beta",
     "hardware_status": "pending_hardware_validation",
     "receipts": {
       "readiness": "docs/validation/3.3.0rc17-readiness.md",
