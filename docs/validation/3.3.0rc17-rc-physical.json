@@ -138,5 +138,47 @@
       },
       "bluetooth_restored": true
     }
+  },
+  "connection_state_trial": {
+    "runtime_sha256": "66a0e292ab99b7186a9f6eca4bd3243cf181c7fa50c1dbf464af42443c3eb5ea",
+    "archive_sha256": "fdac3c11412e906e35d6a0b9ebd23e2d14dfff3ebabe22abca41a16ee9864c92",
+    "home_assistant": "2026.12.0",
+    "original_entry_after_restart": true,
+    "original_entity_ids_present": 24,
+    "registered_enabled_entities_with_state": 25,
+    "interrupted_run": {
+      "duration_seconds": 460.007,
+      "capture_errors": 1,
+      "observed_probe_gaps_over_30s_before_interruption": 0,
+      "core_exit_code": 0,
+      "core_exit_utc": "2026-12-07T08:53:07Z",
+      "result": "Inconclusive. HA restarted during the observer run. The integration resumed on the same entry."
+    },
+    "endurance": {
+      "passed": false,
+      "samples_until_stop": 63,
+      "seconds_until_first_failed_update": 310.035,
+      "capture_errors": 0,
+      "last_probe_before_gap_utc": "2026-12-07T08:59:11.192231Z",
+      "fresh_probe_returned_utc": "2026-12-07T09:04:04.678675Z",
+      "probe_gap_seconds": 293.486444,
+      "failed_updates_before_recovery": 9,
+      "expired_probe_cleared": true,
+      "entry_reloaded_during_gap": false,
+      "gateway_replies_through_qualification_stop": 79,
+      "gateway_misses_through_qualification_stop": 0,
+      "reply_observations": "The existing socket received an appliance-status reply reporting both cloud and Wi-Fi connected, and an appliance-capabilities reply. A later replacement received another status reporting both connected. Neither receive window contained a cook-status reply."
+    },
+    "samsung_comparison_during_gap": {
+      "app_version": "2.13.0.2704",
+      "bluetooth_on_probe_4_display_f": 76,
+      "wifi_only_samples": 8,
+      "wifi_only_samples_requesting_bluetooth": 7,
+      "wifi_only_samples_displaying_76f": 1,
+      "ha_samples_with_fresh_probe_during_comparison": 0,
+      "bluetooth_restored_probe_4_display_f": 76,
+      "tablet_home_screen_restored": true,
+      "interpretation": "The tablet requested Bluetooth during the Wi-Fi-only comparison. HA resumed after the comparison, without reloading or re-pairing. The trace does not identify whether the Hub or the relay withheld cook data."
+    }
   }
 }
