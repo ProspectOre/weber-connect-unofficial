@@ -10,14 +10,16 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HassJob, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import (
     CLOUD_OFFLINE_RETAINED_KEYS,
+    CLOUD_READING_MAX_AGE,
     CONF_APPLIANCE_ID,
     CONF_CLOUD_PASSWORD,
     CONF_COMPANION_ID,
@@ -60,6 +62,10 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
         self.source = "cloud"
         self._transport_task: asyncio.Task[None] | None = None
+        self._reading_expiry: Callable[[], None] | None = None
+        self._reading_expiry_job = HassJob(
+            self._async_expire_readings, "expire Weber telemetry", cancel_on_shutdown=True
+        )
         self.support_journal = SupportJournal()
         self.last_error: str | None = None
         self.last_successful_update: str | None = None
@@ -126,6 +132,10 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.last_error = None
         self.last_successful_update = datetime.now(timezone.utc).isoformat()
         self.consecutive_failures = 0
+        self._async_cancel_reading_expiry()
+        self._reading_expiry = async_call_later(
+            self.hass, CLOUD_READING_MAX_AGE, self._reading_expiry_job
+        )
         ir.async_delete_issue(
             self.hass,
             DOMAIN,
@@ -176,7 +186,9 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.last_error = message
         self.failed_updates += 1
         self.consecutive_failures += 1
-        if self.consecutive_failures < OFFLINE_FAILURE_THRESHOLD:
+        if self.consecutive_failures >= OFFLINE_FAILURE_THRESHOLD:
+            self._async_expire_readings()
+        elif self.last_successful_update is None or self._reading_expiry is not None:
             pending = dict(self.data or self.initial_state())
             reading_status = "reconnecting" if self.last_successful_update else "waiting"
             pending["reading_status"] = reading_status
@@ -186,23 +198,6 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 for target_key in PROBE_TARGET_FIELDS:
                     pending[f"probe_{number}_{target_key}"] = None
             self.async_set_updated_data(pending)
-        if self.consecutive_failures >= OFFLINE_FAILURE_THRESHOLD:
-            offline_state = normalize_state(
-                None,
-                source=self.source,
-                connected=False,
-                last_successful_update=self.last_successful_update,
-            )
-            if self.source == "cloud":
-                # Connection state and the timestamp communicate that this data
-                # is stale. Retain the last hub snapshot through a cloud outage
-                # so a transport failure cannot turn every slow-changing hub
-                # entity unknown; live cooking and probe values remain cleared.
-                previous_state = self.data or {}
-                offline_state.update(
-                    {key: previous_state.get(key) for key in CLOUD_OFFLINE_RETAINED_KEYS}
-                )
-            self.async_set_updated_data(offline_state)
         if self.source == "cloud" and self.cloud_session is not None:
             if self.cloud_session.error_kind == "credentials":
                 ir.async_create_issue(
@@ -218,6 +213,29 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
                 return
 
+    @callback
+    def _async_cancel_reading_expiry(self) -> None:
+        if self._reading_expiry is not None:
+            self._reading_expiry()
+            self._reading_expiry = None
+
+    @callback
+    def _async_expire_readings(self, _now: datetime | None = None) -> None:
+        """Clear stale telemetry even when a network operation is still pending."""
+        self._async_cancel_reading_expiry()
+        offline_state = normalize_state(
+            None,
+            source=self.source,
+            connected=False,
+            last_successful_update=self.last_successful_update,
+        )
+        if self.source == "cloud":
+            previous_state = self.data or {}
+            offline_state.update(
+                {key: previous_state.get(key) for key in CLOUD_OFFLINE_RETAINED_KEYS}
+            )
+        self.async_set_updated_data(offline_state)
+
     async def async_close(self) -> None:
         """Cancel all entry work and release the selected transport."""
 
@@ -226,6 +244,7 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             with suppress(asyncio.CancelledError):
                 await self._transport_task
         self._transport_task = None
+        self._async_cancel_reading_expiry()
         await self._transport.async_close()
         await self.async_shutdown()
         await self.hass.async_add_executor_job(self.cloud_client.close)

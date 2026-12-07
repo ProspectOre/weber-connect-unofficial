@@ -225,7 +225,7 @@ async def test_between_poll_timeout_or_wake_awaits_reader_cancellation(wake):
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
     started, cancelled = asyncio.Event(), asyncio.Event()
 
-    async def receive():
+    async def receive(*_args):
         started.set()
         try:
             await asyncio.Future()
@@ -253,9 +253,7 @@ async def test_between_poll_listener_does_not_start_after_stop(stop):
     receive.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    "failure", [socket.ConnectionClosed(None, None), OSError(), TimeoutError()]
-)
+@pytest.mark.parametrize("failure", [socket.ConnectionClosed(None, None), OSError()])
 async def test_between_poll_transport_failure_has_one_fast_recovery(failure):
     connection = FakeConnection([message(0x80, active_probe()), failure])
     replacement = FakeConnection([message(0x80, active_probe())])
@@ -277,6 +275,24 @@ async def test_between_poll_transport_failure_has_one_fast_recovery(failure):
     assert not errors
     assert session.fast_recoveries == 1
     assert connection.closed and replacement.closed
+
+
+async def test_between_poll_timeout_does_not_trigger_fast_recovery():
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
+    connection = FakeConnection()
+    session._connection = connection
+
+    async def quiet_timeout(*_args):
+        raise TimeoutError
+
+    with (
+        patch.object(session, "_async_receive_status", quiet_timeout),
+        patch.object(session, "_async_recover_status", AsyncMock()) as recover,
+    ):
+        await asyncio.wait_for(session._async_listen_until_poll(0.05, lambda _: None), timeout=1)
+
+    recover.assert_not_awaited()
+    assert not connection.closed
 
 
 async def test_between_poll_failed_fast_recovery_reports_failure():
@@ -381,7 +397,7 @@ async def test_status_callback_failure_is_reported_and_updates_resume():
 async def test_between_poll_failure_during_stop_does_not_reconnect(stop):
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
 
-    async def receive():
+    async def receive(*_args):
         if stop == "closed":
             session._closed = True
         else:

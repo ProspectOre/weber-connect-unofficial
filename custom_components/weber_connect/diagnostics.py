@@ -146,6 +146,34 @@ async def async_get_config_entry_diagnostics(
             if coordinator.cloud_session is not None
             else []
         ),
+        "cloud_socket_receive_timeouts": (
+            [dict(row) for row in coordinator.cloud_session.receive_timeouts]
+            if coordinator.cloud_session is not None
+            else []
+        ),
+        "cloud_socket_received_messages": (
+            coordinator.cloud_session.received_messages
+            if coordinator.cloud_session is not None
+            else 0
+        ),
+        "cloud_socket_received_cook_statuses": (
+            coordinator.cloud_session.received_cook_statuses
+            if coordinator.cloud_session is not None
+            else 0
+        ),
+        "cloud_socket_sent_requests": (
+            coordinator.cloud_session.sent_requests if coordinator.cloud_session is not None else 0
+        ),
+        "cloud_socket_subscription_renewals": (
+            getattr(coordinator.cloud_session, "subscription_renewals", 0)
+            if coordinator.cloud_session is not None
+            else 0
+        ),
+        "cloud_socket_last_failure_phase": (
+            coordinator.cloud_session.last_failure_phase
+            if coordinator.cloud_session is not None
+            else None
+        ),
         "cloud_socket_connections": (
             coordinator.cloud_session.socket_connections
             if coordinator.cloud_session is not None

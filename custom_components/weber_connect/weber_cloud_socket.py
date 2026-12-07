@@ -9,13 +9,14 @@ import struct
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 from homeassistant.core import HomeAssistant
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from .const import CLOUD_OFFLINE_RETAINED_KEYS, MAX_PROBE_SLOTS
+from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE_SLOTS
 from .probe_targets import ProbeTargets
 from .programs import (
     PROBE_SESSION,
@@ -41,6 +42,11 @@ MESSAGE_VERSION = 10
 READ_ONLY_REQUEST_TYPES = frozenset({0x05, 0x07, 0x0E})
 STATUS_INTERVAL = 10.0
 STATUS_TIMEOUT = 12.0
+ESTABLISHED_POLL_TIMEOUT = STATUS_INTERVAL
+# After renewing a quiet socket's read-only subscription, reserve most of the
+# freshness window for one replacement-socket attempt if cook status is still
+# absent. Waiting through another full poll would leave no recovery budget.
+POST_RENEWAL_POLL_TIMEOUT = 2.0
 FUEL_STATUS_MAX_AGE = 60.0
 FUEL_STATUS_TAGS = {"fuel_level": 20, "fuel_percent": 27}
 RECONNECT_DELAYS = (1.0, 2.0, 5.0, 10.0, 30.0)
@@ -147,10 +153,17 @@ class WeberCloudSession:
         self._closed = False
         self._wake = asyncio.Event()
         self.received_types: list[int] = []
+        self.received_messages = 0
+        self.received_cook_statuses = 0
+        self.sent_requests = 0
+        self.last_failure_phase: str | None = None
+        self.receive_timeouts: list[dict[str, Any]] = []
+        self._receive_window_types: list[int] = []
         self.error_kind = "connection"
         self.last_error_type: str | None = None
         self.socket_connections = 0
         self.fast_recoveries = 0
+        self.subscription_renewals = 0
         self._appliance_status: dict[str, Any] = {}
         self._probe_targets = ProbeTargets()
         self._fuel_sample_times: dict[str, float] = {}
@@ -160,6 +173,7 @@ class WeberCloudSession:
         self.fuel_level_changes = 0
         self._last_reported_fuel_level: str | None = None
         self._recovery_started_at: float | None = None
+        self._last_cook_status_at: float | None = None
         self.last_recovery_seconds: float | None = None
         self.max_recovery_seconds: float | None = None
         self.fuel_level_code_counts = {
@@ -246,6 +260,7 @@ class WeberCloudSession:
     async def _async_close_connection(self) -> None:
         connection, self._connection = self._connection, None
         self._subscribed = False
+        self._last_cook_status_at = None
         self._probe_targets.clear()
         # Only fuel carried across a socket change has a 60-second lifetime.
         # Current cloud status must be reported again on the new connection.
@@ -298,18 +313,27 @@ class WeberCloudSession:
             )
         ):
             raise WeberCloudSocketError("Only supported telemetry requests are permitted.")
-        connection = await self._async_connect()
+        try:
+            connection = await self._async_connect()
+        except Exception:
+            self.last_failure_phase = "connect"
+            raise
         sequence = self._next_sequence()
-        await connection.send(
-            encode_routed_message(
-                self.cloud_client.config.device_id,
-                self.appliance_id,
-                sequence,
-                type_value,
-                payload,
-                message_version=message_version,
+        try:
+            await connection.send(
+                encode_routed_message(
+                    self.cloud_client.config.device_id,
+                    self.appliance_id,
+                    sequence,
+                    type_value,
+                    payload,
+                    message_version=message_version,
+                )
             )
-        )
+        except Exception:
+            self.last_failure_phase = "send"
+            raise
+        self.sent_requests += 1
         return sequence
 
     async def _async_subscribe(self) -> None:
@@ -329,9 +353,43 @@ class WeberCloudSession:
                 await asyncio.sleep(self.subscribe_delay)
         self._subscribed = True
 
-    async def _async_receive_status(self) -> dict[str, Any]:
-        connection = await self._async_connect()
-        async with asyncio.timeout(self.timeout):
+    async def _async_receive_status(self, timeout: float | None = None) -> dict[str, Any]:
+        """Record timeout context for receive, frame processing, and optional reads."""
+
+        try:
+            connection = await self._async_connect()
+        except Exception:
+            self.last_failure_phase = "connect"
+            raise
+        self._receive_window_types = []
+        received_before = self.received_messages
+        cook_statuses_before = self.received_cook_statuses
+        try:
+            return await self._async_receive_status_once(connection, timeout)
+        except TimeoutError:
+            self.last_failure_phase = "status_window_timeout"
+            self.receive_timeouts = [
+                *self.receive_timeouts[-4:],
+                {
+                    "messages_before_timeout": self.received_messages - received_before,
+                    "cook_statuses_before_timeout": (
+                        self.received_cook_statuses - cook_statuses_before
+                    ),
+                    "requests_sent_total": self.sent_requests,
+                    "message_types": list(self._receive_window_types),
+                    "socket_connections": self.socket_connections,
+                    "occurred_at": datetime.now(timezone.utc).isoformat(),
+                },
+            ]
+            raise
+        except Exception:
+            self.last_failure_phase = "receive_status"
+            raise
+
+    async def _async_receive_status_once(
+        self, connection: ClientConnection, timeout: float | None
+    ) -> dict[str, Any]:
+        async with asyncio.timeout(self.timeout if timeout is None else timeout):
             while True:
                 raw = await connection.recv()
                 if not isinstance(raw, bytes):
@@ -345,6 +403,9 @@ class WeberCloudSession:
                         "Cloud socket message was routed to or from an unexpected device."
                     )
                 self.received_types = [*self.received_types[-19:], message.type_value]
+                self.received_messages += 1
+                self.received_cook_statuses += message.type_value == 0x80
+                self._receive_window_types = [*self._receive_window_types[-19:], message.type_value]
                 if message.type_value == 0x87:
                     self._probe_targets.controller_error(time.monotonic())
                     raise WeberCloudSocketError("The hub rejected the cloud request.")
@@ -443,6 +504,7 @@ class WeberCloudSession:
                             self.max_recovery_seconds or 0.0, recovery_seconds
                         )
                         self._recovery_started_at = None
+                    self._last_cook_status_at = asyncio.get_running_loop().time()
                     return {
                         **cook_status,
                         **{
@@ -452,20 +514,65 @@ class WeberCloudSession:
                         },
                     }
 
+    def _status_request_window(self) -> asyncio.Timeout:
+        """Bound a poll and its reconnect by the age of the last cook status."""
+        deadline = asyncio.get_running_loop().time() + self.request_timeout
+        if self._last_cook_status_at is not None:
+            deadline = min(deadline, self._last_cook_status_at + CLOUD_READING_MAX_AGE)
+        return asyncio.timeout_at(deadline)
+
     async def async_request_status(self) -> dict[str, Any]:
         """Request one current status without rebuilding the socket."""
 
         previous_connection = self._connection
-        async with asyncio.timeout(self.request_timeout):
-            try:
-                return await self._async_request_status_once()
-            except ConnectionClosed, OSError, TimeoutError:
-                # Only an already-established socket gets one immediate fresh
-                # connection attempt. The same-socket resubscribe path is
-                # intentionally absent so it cannot stack another read window.
-                if previous_connection is None or self._connection is not previous_connection:
-                    raise
-                return await self._async_recover_status()
+        request_window = self._status_request_window()
+        subscription_renewed = False
+        try:
+            async with request_window:
+                while True:
+                    try:
+                        if subscription_renewed:
+                            return await self._async_request_status_once(
+                                receive_timeout=POST_RENEWAL_POLL_TIMEOUT
+                            )
+                        return await self._async_request_status_once()
+                    except TimeoutError:
+                        if request_window.expired():
+                            raise
+                        if (
+                            self.last_failure_phase != "status_window_timeout"
+                            or previous_connection is None
+                            or self._connection is not previous_connection
+                            or self._last_cook_status_at is None
+                        ):
+                            raise
+                        if not subscription_renewed:
+                            # A live relay can forget the appliance subscription
+                            # while keeping its socket open. Renew only the
+                            # read-only subscription on that same socket, inside
+                            # this request's existing freshness deadline.
+                            self._subscribed = False
+                            await self._async_subscribe()
+                            self.subscription_renewals += 1
+                            subscription_renewed = True
+                        else:
+                            # One short post-renewal poll found no cook status.
+                            # Replace the socket now, while the original freshness
+                            # window still has time for a successful handshake.
+                            return await self._async_recover_status()
+                    except ConnectionClosed, OSError:
+                        # Quiet windows are renewed on the same socket above. Only
+                        # an actual transport failure gets a fresh-connection attempt.
+                        if (
+                            previous_connection is None
+                            or self._connection is not previous_connection
+                        ):
+                            raise
+                        return await self._async_recover_status()
+        except TimeoutError:
+            if request_window.expired():
+                self.last_failure_phase = "request_window_timeout"
+            raise
 
     async def _async_recover_status(self) -> dict[str, Any]:
         """Make one fresh-connection attempt after an established socket fails."""
@@ -474,7 +581,9 @@ class WeberCloudSession:
         self.fast_recoveries += 1
         return status
 
-    async def _async_request_status_once(self) -> dict[str, Any]:
+    async def _async_request_status_once(
+        self, *, receive_timeout: float | None = None
+    ) -> dict[str, Any]:
         """Send a status request and wait for a fresh cook-status frame."""
 
         if self._connection is not None and await self.hass.async_add_executor_job(
@@ -486,10 +595,14 @@ class WeberCloudSession:
             await self._async_close_connection()
         if not self._subscribed:
             await self._async_subscribe()
-        else:
-            await self._async_send(0x07)
-            await self._async_send(0x05)
-        return await self._async_receive_status()
+            return await self._async_receive_status()
+        await self._async_send(0x07)
+        await self._async_send(0x05)
+        # Use a short verification window after subscription renewal so one
+        # replacement attempt can still fit before the freshness deadline.
+        return await self._async_receive_status(
+            ESTABLISHED_POLL_TIMEOUT if receive_timeout is None else receive_timeout
+        )
 
     async def async_run(
         self,
@@ -519,7 +632,6 @@ class WeberCloudSession:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    await self._async_close_connection()
                     if self._recovery_started_at is None:
                         self._recovery_started_at = time.monotonic()
                     self.error_kind = (
@@ -532,6 +644,7 @@ class WeberCloudSession:
                     error_callback(
                         f"Weber Cloud connection failed ({self.last_error_type}): {detail}"
                     )
+                    await self._async_close_connection()
                     delay = RECONNECT_DELAYS[min(delay_index, len(RECONNECT_DELAYS) - 1)]
                     delay_index += 1
                 else:
@@ -556,7 +669,10 @@ class WeberCloudSession:
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 return
-            receiver = asyncio.create_task(self._async_receive_status())
+            # The listener owns this socket until the next poll boundary. Give
+            # its receive operation slightly longer than that boundary so a
+            # quiet interval cannot be mistaken for a dead connection.
+            receiver = asyncio.create_task(self._async_receive_status(max(self.timeout, delay + 1)))
             wake = asyncio.create_task(self._wake.wait())
             try:
                 done, _ = await asyncio.wait(
@@ -565,7 +681,11 @@ class WeberCloudSession:
                 if receiver in done:
                     try:
                         status = receiver.result()
-                    except ConnectionClosed, OSError, TimeoutError:
+                    except TimeoutError:
+                        # A quiet listener window ends at the next polling
+                        # boundary. It is not evidence of a dead WebSocket.
+                        return
+                    except ConnectionClosed, OSError:
                         if self._closed or self._wake.is_set():
                             return
                         if recovered:
@@ -575,8 +695,14 @@ class WeberCloudSession:
                         recovered = True
                         # Preserve the same bounded one-shot recovery used by
                         # polling when a persistent socket closes between polls.
-                        async with asyncio.timeout(self.request_timeout):
-                            status = await self._async_recover_status()
+                        recovery_window = self._status_request_window()
+                        try:
+                            async with recovery_window:
+                                status = await self._async_recover_status()
+                        except TimeoutError:
+                            if recovery_window.expired():
+                                self.last_failure_phase = "recovery_window_timeout"
+                            raise
                     status_callback(status)
                 if wake in done or not done:
                     return

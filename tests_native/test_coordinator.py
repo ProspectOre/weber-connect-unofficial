@@ -36,6 +36,20 @@ class FakeTransport:
         self.started = asyncio.Event()
         self.release = asyncio.Event()
         self.received_types = [0x80]
+        self.received_messages = 2
+        self.received_cook_statuses = 1
+        self.sent_requests = 6
+        self.last_failure_phase = "status_window_timeout"
+        self.receive_timeouts = [
+            {
+                "messages_before_timeout": 1,
+                "cook_statuses_before_timeout": 0,
+                "requests_sent_total": 6,
+                "message_types": [0x83],
+                "socket_connections": 2,
+                "occurred_at": "2026-11-12T08:00:00+00:00",
+            }
+        ]
         self.program_reads_suspended = False
         self.error_kind = "connection"
         self.socket_connections = 2
@@ -146,6 +160,40 @@ async def test_status_publishes_grill_and_reported_probe_state_and_clears_failur
     assert coordinator.last_error is None
     assert coordinator.consecutive_failures == 0
     assert coordinator.successful_updates == 1
+
+
+@pytest.mark.asyncio
+async def test_probe_readings_expire_while_the_transport_is_still_waiting(hass: object) -> None:
+    coordinator, _transport = _coordinator(hass, cloud=True)
+    expired = asyncio.Event()
+
+    def notice_expiry() -> None:
+        if not coordinator.data["connected"]:
+            expired.set()
+
+    remove_listener = coordinator.async_add_listener(notice_expiry)
+    try:
+        with patch.object(coordinator_module, "CLOUD_READING_MAX_AGE", 0.0):
+            coordinator._async_status({"probes": [{"probe_number": 3, "probe_temp_c": 25.0}]})
+        coordinator._async_status({"probes": [{"probe_number": 3, "probe_temp_c": 26.0}]})
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert not expired.is_set()
+        with patch.object(coordinator_module, "CLOUD_READING_MAX_AGE", 0.0):
+            coordinator._async_status({"probes": [{"probe_number": 3, "probe_temp_c": 27.0}]})
+        last_successful_update = coordinator.last_successful_update
+        assert coordinator.data["probe_3_temperature"] == 27.0
+        await asyncio.wait_for(expired.wait(), timeout=1)
+
+        assert coordinator.data["probe_3_temperature"] is None
+        assert coordinator.data["last_successful_update"] == last_successful_update
+        assert coordinator.failed_updates == 0
+        coordinator._async_error("the pending recovery timed out")
+        assert not coordinator.data["connected"]
+        assert coordinator.data["reading_status"] == "connection_lost"
+    finally:
+        remove_listener()
+        await coordinator.async_close()
 
 
 def test_three_cloud_failures_retain_only_slow_changing_hub_state(hass: object) -> None:
@@ -381,6 +429,7 @@ async def test_diagnostics_are_minimal_and_redact_legacy_and_current_secrets(
 ) -> None:
     coordinator, _transport = _coordinator(hass, cloud=True)
     _transport.program_reads_suspended = suspended
+    _transport.subscription_renewals = 2
     coordinator._async_status(
         {
             "actual_cavity_temp_c": 121.5,
@@ -447,6 +496,21 @@ async def test_diagnostics_are_minimal_and_redact_legacy_and_current_secrets(
     assert diagnostics["probe_slots"][1]["target_upper_temperature_c"] == 75.0
     assert diagnostics["probe_program_reads_suspended"] is suspended
     assert diagnostics["cloud_socket_received_types"] == [0x80]
+    assert diagnostics["cloud_socket_received_messages"] == 2
+    assert diagnostics["cloud_socket_received_cook_statuses"] == 1
+    assert diagnostics["cloud_socket_sent_requests"] == 6
+    assert diagnostics["cloud_socket_subscription_renewals"] == 2
+    assert diagnostics["cloud_socket_last_failure_phase"] == "status_window_timeout"
+    assert diagnostics["cloud_socket_receive_timeouts"] == [
+        {
+            "messages_before_timeout": 1,
+            "cook_statuses_before_timeout": 0,
+            "requests_sent_total": 6,
+            "message_types": [0x83],
+            "socket_connections": 2,
+            "occurred_at": "2026-11-12T08:00:00+00:00",
+        }
+    ]
     assert diagnostics["cloud_socket_connections"] == 2
     assert diagnostics["cloud_socket_fast_recoveries"] == 1
     assert diagnostics["cloud_socket_last_error_type"] == "TimeoutError"
@@ -552,6 +616,7 @@ async def test_diagnostics_before_cloud_session_exists_are_safe(hass: object) ->
     report = await async_get_config_entry_diagnostics(hass, coordinator.entry)  # type: ignore[arg-type]
     assert report["cloud_socket_connections"] == 0
     assert report["cloud_socket_fast_recoveries"] == 0
+    assert report["cloud_socket_subscription_renewals"] == 0
     assert report["cloud_socket_last_error_type"] is None
     assert report["cloud_socket_received_types"] == []
     assert report["cloud_telemetry"]["fuel_level_reports"] == 0

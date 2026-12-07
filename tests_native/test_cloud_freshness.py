@@ -37,10 +37,23 @@ pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 
 @pytest.mark.parametrize("failure", [ConnectionResetError("closed"), TimeoutError()])
-async def test_fast_reconnect_keeps_recent_fuel_without_synthetic_unknowns(hass, failure):
-    first = FakeConnection(
-        [routed(0x83, tlv(20, b"\x01") + tlv(27, b"\x64")), routed(0x80), failure]
-    )
+async def test_recent_fuel_survives_poll_timeout_or_socket_failure(hass, failure):
+    first_responses = [
+        routed(0x83, tlv(20, b"\x01") + tlv(27, b"\x64")),
+        routed(0x80),
+        failure,
+    ]
+    if isinstance(failure, TimeoutError):
+        # A read timeout retries on this same connection; a later cook frame
+        # is consumed before either fuel or probe values are changed.
+        first_responses.extend(
+            [
+                routed(0x80),
+                routed(0x83, tlv(20, b"\x05") + tlv(27, b"\x12")),
+                routed(0x80),
+            ]
+        )
+    first = FakeConnection(first_responses)
     second = FakeConnection(
         [routed(0x80), routed(0x83, tlv(20, b"\x05") + tlv(27, b"\x12")), routed(0x80)]
     )
@@ -58,7 +71,7 @@ async def test_fast_reconnect_keeps_recent_fuel_without_synthetic_unknowns(hass,
     assert observed == [("full", 100), ("full", 100), ("low", 18)]
     assert session.fuel_level_unknown_reports == 0
     assert session.fuel_level_changes == 1
-    assert session.fast_recoveries == 1
+    assert session.fast_recoveries == int(not isinstance(failure, TimeoutError))
     assert coordinator.failed_updates == 0
     await session.async_close()
 

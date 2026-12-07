@@ -2,6 +2,10 @@
 
 ## 3.3.0rc17 — Bluetooth discovery, pairing and cooking status
 
+- Clear live temperatures when the last cook report reaches 30 seconds of age.
+  Renew a quiet read-only subscription once and allow a replacement socket
+  within that same deadline. Diagnostics record recent timeout phases and
+  message types for field reports.
 - Keep listening within the greeting deadline when a Saber controller sends
   an unreadable frame before the pairing request. If no usable greeting
   follows, setup reports the unreadable reply.
