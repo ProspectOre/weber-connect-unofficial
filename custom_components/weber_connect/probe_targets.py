@@ -109,8 +109,8 @@ class ProbeTargets:
         record.pending_until = record.request_after
         self._pending[slot] = record
 
-    def controller_error(self, now: float) -> None:
-        """Suspend optional reads after an ambiguous error, without swallowing it.
+    def controller_error(self, now: float) -> bool:
+        """Return whether an outstanding optional read could explain the error.
 
         Controller sequences do not echo requests and errors carry no request
         identity. Preserve normal error/recovery handling, but do not repeatedly
@@ -123,6 +123,8 @@ class ProbeTargets:
         ):
             self.requests_suspended = True
             self.clear()
+            return True
+        return False
 
     def receive(self, payload: bytes, version: int, now: float) -> None:
         """Match embedded identity during the current request's bounded window.

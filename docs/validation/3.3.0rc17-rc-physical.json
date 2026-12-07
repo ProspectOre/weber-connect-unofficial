@@ -2,7 +2,7 @@
   "candidate": "3.3.0rc17",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-07",
-  "runtime_sha256": "1ff69db0e83ef3c09f746cc58027b81eb390a5673d2a0bd9919340559f9e54e7",
+  "runtime_sha256": "d38c1e0d8db79a881f45d78ec1714891a7425132d1a511dc1b29e2cf68145a30",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
@@ -238,6 +238,37 @@
       "median_upper_bound_seconds": 0.517,
       "interrupted_observations": 0,
       "method": "Read HA counters twice per second. For each ordinary pair of requests on the same socket, bound the time until HA accepted its next cook report. This measures temporal proximity and includes sampling uncertainty. The stream can also carry unsolicited reports."
+    },
+    "power_loss_recovery": {
+      "owner_confirmed_display_off": true,
+      "last_pre_disconnect_report_utc": "2026-12-07T11:15:19.414825+00:00",
+      "ha_cleared_probe_utc": "2026-12-07T11:10:12.970691+00:00",
+      "last_temperature_before_clear_f": 75.56,
+      "ha_probe_state_before_disconnect": "no_reading",
+      "ha_disconnected_utc": "2026-12-07T11:15:49.416885+00:00",
+      "disconnect_seconds_after_last_report": 30.002,
+      "first_restored_probe_utc": "2026-12-07T11:16:16.527494+00:00",
+      "first_restored_temperature_f": 75.2,
+      "hub_telemetry_restored_automatically": true,
+      "original_entity_ids_present": true,
+      "failed_updates_after_restoration": 2,
+      "entry_state_after_restoration": "loaded",
+      "observation": "Temperature cleared while the Hub was still reporting idle status with no probe measurement. Connection went offline after reports stopped. The exact physical power-on time was not measured.",
+      "owner_confirmed_temperature_on_display_after_power_on": true
+    },
+    "physical_pairing_cancellation": {
+      "started_utc": "2026-12-07T11:18:40.361412+00:00",
+      "cancelled_utc": "2026-12-07T11:18:49.431379+00:00",
+      "flow_steps": [
+        "preparing",
+        "pairing"
+      ],
+      "allocated_scanner_before_cancellation": "ESPHomeScanner",
+      "deleted_flow": true,
+      "flow_closed": true,
+      "tablet_bluetooth_restored": true,
+      "same_entity_ids": true,
+      "fresh_probe_after_cancellation": true
     }
   }
 }

@@ -5,7 +5,10 @@
 - Use the message version saved during pairing for cloud status and capability
   reads. Older entries without a supported version keep the version 10 default.
   If the paired version is rejected or yields no cook report during initial
-  reads, the next scheduled connection tries version 10.
+  reads, the next scheduled connection tries version 10. A version-11
+  controller can also fall back after an asynchronous cook report precedes
+  a rejection. An ambiguous error during an optional probe-program read
+  preserves the status version.
 - Clear live temperatures when the last cook report reaches 30 seconds of age.
   An exact repeat with the same sequence, boot count and positive uptime cannot
   refresh the reading. If the appliance reports Wi-Fi and cloud connected

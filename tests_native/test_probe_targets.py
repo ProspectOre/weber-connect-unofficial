@@ -237,7 +237,7 @@ def test_unsupported_version_duplicate_slots_reconnect_and_retired_replies():
 def test_ambiguous_error_suspends_optional_reads_across_reconnect():
     cache = ProbeTargets()
     row = probe()
-    cache.controller_error(0)
+    assert not cache.controller_error(0)
     assert not cache.requests_suspended
     cache.sync([row], 10, 0)
     cache.controller_error(1)
@@ -247,7 +247,7 @@ def test_ambiguous_error_suspends_optional_reads_across_reconnect():
     assert not cache.requests_suspended
     cache.receive(program_frame(), 10, 31)  # Drain the expired read before retrying.
     cache.requested(2, 31)
-    cache.controller_error(32)
+    assert cache.controller_error(32)
     assert cache.requests_suspended
     cache.clear()
     assert cache.sync([row], 10, 33) == []

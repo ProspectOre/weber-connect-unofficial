@@ -159,6 +159,7 @@ class WeberCloudSession:
         self._alternate_status_version: int | None = (
             MESSAGE_VERSION if self.message_version != MESSAGE_VERSION else None
         )
+        self._confirmed_status_version: int | None = None
         self.timeout = timeout
         self.request_timeout = request_timeout
         self.subscribe_delay = subscribe_delay
@@ -443,7 +444,13 @@ class WeberCloudSession:
                 self.received_cook_statuses += message.type_value == 0x80
                 self._receive_window_types = [*self._receive_window_types[-19:], message.type_value]
                 if message.type_value == 0x87:
-                    self._probe_targets.controller_error(time.monotonic())
+                    optional_read_pending = self._probe_targets.controller_error(time.monotonic())
+                    if self._alternate_status_version is not None and not optional_read_pending:
+                        self.message_version, self._alternate_status_version = (
+                            self._alternate_status_version,
+                            self.message_version,
+                        )
+                        self._subscribed = False
                     raise WeberCloudRequestRejected("The hub rejected the cloud request.")
                 if message.type_value == PROGRAM_RESPONSE:
                     self._probe_targets.receive(
@@ -544,7 +551,12 @@ class WeberCloudSession:
                     if clocked and message == self._last_clocked_cook_report:
                         self.duplicate_cook_statuses += 1
                         continue
-                    self._alternate_status_version = None
+                    if message.message_version == self.message_version:
+                        self._confirmed_status_version = self.message_version
+                        # Keep the legacy fallback available for controllers
+                        # whose higher paired version later rejects cloud reads.
+                        if message.message_version <= MESSAGE_VERSION:
+                            self._alternate_status_version = None
                     self._expire_inherited_fuel()
                     received_at = time.monotonic()
                     for slot in self._probe_targets.sync(
@@ -667,11 +679,19 @@ class WeberCloudSession:
             await self._async_subscribe()
             try:
                 return await self._async_receive_status()
-            except WeberCloudRequestRejected, TimeoutError, asyncio.CancelledError:
+            except WeberCloudRequestRejected:
+                # An explicit rejection selects the alternate version when the
+                # frame is decoded, including while listening between polls.
+                self._subscribed = False
+                raise
+            except TimeoutError, asyncio.CancelledError:
                 # Try the other read version on the normal reconnect schedule
                 # until a usable cook report confirms one. The outer request
                 # deadline can cancel this receive before its own timeout.
-                if self._alternate_status_version is not None:
+                if (
+                    self._alternate_status_version is not None
+                    and self._confirmed_status_version != self.message_version
+                ):
                     self.message_version, self._alternate_status_version = (
                         self._alternate_status_version,
                         self.message_version,
