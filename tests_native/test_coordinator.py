@@ -38,6 +38,7 @@ class FakeTransport:
         self.received_types = [0x80]
         self.received_messages = 2
         self.received_cook_statuses = 1
+        self.malformed_cook_statuses = 0
         self.sent_requests = 6
         self.message_version = 10
         self.last_failure_phase = "status_window_timeout"

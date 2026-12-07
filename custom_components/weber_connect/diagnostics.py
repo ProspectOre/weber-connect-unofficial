@@ -161,6 +161,11 @@ async def async_get_config_entry_diagnostics(
             if coordinator.cloud_session is not None
             else 0
         ),
+        "cloud_socket_malformed_cook_statuses": (
+            coordinator.cloud_session.malformed_cook_statuses
+            if coordinator.cloud_session is not None
+            else 0
+        ),
         "cloud_socket_sent_requests": (
             coordinator.cloud_session.sent_requests if coordinator.cloud_session is not None else 0
         ),

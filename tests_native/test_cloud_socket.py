@@ -480,15 +480,41 @@ async def test_incomplete_cook_status_cannot_replace_live_snapshot(nested_tag):
     broken = tlv(1, b"\x00") + bytes((10, 2, 1))
     payload = broken if nested_tag is None else tlv(nested_tag, broken)
     connection = FakeConnection([routed(0x80, payload), routed(0x80, tlv(3, b"\x01"))])
-    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
+    session = socket.WeberCloudSession(
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
+    )
     with (
-        patch.object(session, "_async_connect", AsyncMock(return_value=connection)),
+        patch.object(socket, "connect", AsyncMock(return_value=connection)) as connect,
         patch.object(session._probe_targets, "sync", return_value=[]) as sync,
     ):
-        with pytest.raises(socket.WeberCloudSocketError, match="TLV container is malformed"):
-            await session._async_receive_status()
+        assert (await session.async_request_status())["cook_mode_value"] == 1
+        sync.assert_called_once()
+        connect.assert_awaited_once()
+    assert session.malformed_cook_statuses == 1
+    assert session.received_cook_statuses == 2
+
+
+async def test_malformed_cook_reports_alone_do_not_refresh_or_confirm_the_version():
+    connection = FakeConnection([routed(0x80, b"\xff"), routed(0x80, b"\xff")])
+    session = socket.WeberCloudSession(
+        FakeHass(),
+        FakeCloudClient(),
+        APPLIANCE_ID,
+        message_version=11,
+        subscribe_delay=0,
+        timeout=0.02,
+    )
+    with (
+        patch.object(socket, "connect", AsyncMock(return_value=connection)),
+        patch.object(session._probe_targets, "sync") as sync,
+    ):
+        with pytest.raises(TimeoutError):
+            await session.async_request_status()
         sync.assert_not_called()
-        assert (await session._async_receive_status())["cook_mode_value"] == 1
+    assert session._last_cook_status_at is None
+    assert session.message_version == 10
+    assert session.receive_timeouts[0]["cook_statuses_before_timeout"] == 2
+    assert session.receive_timeouts[0]["malformed_cook_statuses"] == 2
 
 
 @pytest.mark.asyncio

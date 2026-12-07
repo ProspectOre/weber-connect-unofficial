@@ -171,6 +171,7 @@ class WeberCloudSession:
         self.received_types: list[int] = []
         self.received_messages = 0
         self.received_cook_statuses = 0
+        self.malformed_cook_statuses = 0
         self.sent_requests = 0
         self.last_failure_phase: str | None = None
         self.receive_timeouts: list[dict[str, Any]] = []
@@ -382,6 +383,7 @@ class WeberCloudSession:
         self._receive_window_connections = []
         received_before = self.received_messages
         cook_statuses_before = self.received_cook_statuses
+        malformed_before = self.malformed_cook_statuses
         try:
             return await self._async_receive_status_once(connection, timeout)
         except TimeoutError:
@@ -393,6 +395,7 @@ class WeberCloudSession:
                     "cook_statuses_before_timeout": (
                         self.received_cook_statuses - cook_statuses_before
                     ),
+                    "malformed_cook_statuses": self.malformed_cook_statuses - malformed_before,
                     "requests_sent_total": self.sent_requests,
                     "status_message_version": self.message_version,
                     "message_types": list(self._receive_window_types),
@@ -517,8 +520,10 @@ class WeberCloudSession:
                         cook_status = parse_cook_session_status_payload(
                             message.payload, strict=True
                         )
-                    except ValueError as exc:
-                        raise WeberCloudSocketError(str(exc)) from exc
+                    except ValueError:
+                        self.malformed_cook_statuses += 1
+                        continue
+                    self._alternate_status_version = None
                     self._expire_inherited_fuel()
                     received_at = time.monotonic()
                     for slot in self._probe_targets.sync(
@@ -628,25 +633,19 @@ class WeberCloudSession:
             await self._async_close_connection()
         if not self._subscribed:
             await self._async_subscribe()
-            cook_count = self.received_cook_statuses
             try:
-                status = await self._async_receive_status()
+                return await self._async_receive_status()
             except WeberCloudRequestRejected, TimeoutError, asyncio.CancelledError:
                 # Try the other read version on the normal reconnect schedule
                 # until a usable cook report confirms one. The outer request
                 # deadline can cancel this receive before its own timeout.
-                if (
-                    self._alternate_status_version is not None
-                    and self.received_cook_statuses == cook_count
-                ):
+                if self._alternate_status_version is not None:
                     self.message_version, self._alternate_status_version = (
                         self._alternate_status_version,
                         self.message_version,
                     )
                     self._subscribed = False
                 raise
-            self._alternate_status_version = None
-            return status
         await self._async_send(0x07, message_version=self.message_version)
         await self._async_send(0x05, message_version=self.message_version)
         # Use a short verification window after subscription renewal so one
