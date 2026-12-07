@@ -15,8 +15,7 @@ phone secret, MQTT broker or packet capture is required.
 | [Stable 3.2.2](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.2.2) | Everyday use | Physically approved Bluetooth setup and read-only Weber Cloud readings on supported controllers. The original Smart Grilling Hub is the main supported device. |
 | [Beta 3.3.0rc17](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.3.0rc17) | Opt-in hardware testing | Adds pairing and cloud telemetry recovery improvements. Model-specific testing remains in progress. |
 
-Stable 3.3.0 is waiting on the physical acceptance checks, including a
-one-hour Connect Hub run with no update gap over 30 seconds. See
+Stable 3.3.0 is waiting on the remaining physical acceptance checks. See
 [all published releases](https://github.com/ProspectOre/weber-connect-unofficial/releases)
 and the [tested models and firmware](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/product-compatibility.md).
 
