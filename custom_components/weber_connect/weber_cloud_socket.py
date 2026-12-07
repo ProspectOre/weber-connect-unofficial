@@ -657,7 +657,7 @@ class WeberCloudSession:
             raise
 
     async def _async_recover_status(self, deadline: float) -> dict[str, Any]:
-        """Recover once, with one paced retry only after a silent replacement."""
+        """Allow one paced retry after a silent replacement or an appliance rejoin."""
         await self._async_close_connection()
         previous_timeout = self.receive_timeouts[-1] if self.receive_timeouts else None
         try:
@@ -665,8 +665,17 @@ class WeberCloudSession:
         except TimeoutError:
             if not self.receive_timeouts or self.receive_timeouts[-1] is previous_timeout:
                 raise
-            if self.receive_timeouts[-1]["messages_before_timeout"] != 0:
-                raise
+            if self.receive_timeouts[-1]["messages_before_timeout"]:
+                # The Hub can rejoin the cloud after the replacement sent its
+                # initial reads. Only an observed transition warrants a new
+                # subscription here. A steady connected flag is insufficient.
+                states = self._receive_window_connections
+                if not (
+                    states
+                    and states[-1] == {"cloud": "connected", "wifi": "connected"}
+                    and any(s["cloud"] in ("connecting", "disconnected") for s in states[:-1])
+                ):
+                    raise
             reconnect_delay = RECONNECT_DELAYS[0]
             subscribe_budget = self.subscribe_delay * len(SUBSCRIPTION_REQUESTS)
             minimum_window = reconnect_delay + subscribe_budget + MINIMUM_RECOVERY_RECEIVE_WINDOW

@@ -1626,9 +1626,15 @@ async def test_silent_replacement_cannot_restart_the_freshness_clock() -> None:
 
 
 @pytest.mark.asyncio
-async def test_silent_replacement_retries_once_within_original_freshness_deadline() -> None:
+@pytest.mark.parametrize("rejoins", [False, True], ids=["silent", "cloud-rejoin"])
+async def test_replacement_recovers_once_within_original_freshness_deadline(rejoins: bool) -> None:
     original = FakeConnection([routed(0x80), None, None])
-    silent_replacement = FakeConnection([None])
+    reports = (
+        [routed(0x83, tlv(4, bytes([state])) + tlv(15, b"\x02")) for state in (2, 3)]
+        if rejoins
+        else []
+    )
+    replacement = FakeConnection([*reports, None])
     recovered = FakeConnection([routed(0x80)])
     session = socket.WeberCloudSession(
         FakeHass(),
@@ -1646,7 +1652,7 @@ async def test_silent_replacement_retries_once_within_original_freshness_deadlin
             AsyncMock(
                 side_effect=[
                     original,
-                    silent_replacement,
+                    replacement,
                     recovered,
                 ]
             ),
@@ -1668,16 +1674,25 @@ async def test_silent_replacement_retries_once_within_original_freshness_deadlin
         99,
         0,
         0,
-        0,
+        len(reports),
     ]
-    assert silent_replacement.closed
+    assert replacement.closed
     await session.async_close()
 
 
 @pytest.mark.asyncio
-async def test_silent_replacement_with_received_frames_does_not_retry() -> None:
+@pytest.mark.parametrize(
+    "reports",
+    [
+        [routed(0x88)],
+        [routed(0x83, tlv(4, b"\x03") + tlv(15, b"\x02"))],
+        [routed(0x83, tlv(4, bytes([state])) + tlv(15, b"\x02")) for state in (3, 2)],
+    ],
+    ids=["capabilities-only", "steady-connected", "still-connecting"],
+)
+async def test_replacement_without_a_cloud_rejoin_does_not_retry(reports: list[bytes]) -> None:
     original = FakeConnection([routed(0x80), None, None])
-    replacement = FakeConnection([routed(0x83, tlv(4, b"\x03") + tlv(15, b"\x02")), None])
+    replacement = FakeConnection([*reports, None])
     session = socket.WeberCloudSession(
         FakeHass(),
         FakeCloudClient(),
@@ -1697,7 +1712,7 @@ async def test_silent_replacement_with_received_frames_does_not_retry() -> None:
             await session.async_request_status()
 
     assert connect.await_count == 2
-    assert session.receive_timeouts[-1]["messages_before_timeout"] == 1
+    assert session.receive_timeouts[-1]["messages_before_timeout"] == len(reports)
     assert session.fast_recoveries == 0
     await session.async_close()
 

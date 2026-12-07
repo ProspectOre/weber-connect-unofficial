@@ -2,7 +2,7 @@
   "candidate": "3.3.0rc17",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-07",
-  "runtime_sha256": "737ab6908593d43328bb492039798fea365dd573c35f2b867756906621243de6",
+  "runtime_sha256": "e28f85d79a07679f5e898fec2efb955a7ecf9bfe28ba33e361902715bb83b594",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
@@ -396,6 +396,60 @@
         ]
       },
       "stop_reason": "Planned Home Assistant Core restart to install the cadence fix after reproducing repeated socket replacement."
+    }
+  },
+  "recovered_socket_cadence_trial": {
+    "runtime_sha256": "737ab6908593d43328bb492039798fea365dd573c35f2b867756906621243de6",
+    "archive_sha256": "f735f5e415ca9c8025772ccd00b663953b037aea7483d46d1f29c0c3952ebf53",
+    "files": 34,
+    "home_assistant": "2026.12.0",
+    "same_november_entry": true,
+    "preserved_baseline_entity_ids": 24,
+    "enabled_entities_with_state": 25,
+    "endurance": {
+      "passed": false,
+      "duration_seconds": 120.033,
+      "samples": 25,
+      "new_failed_updates": 1,
+      "capture_errors": 0,
+      "disconnected_samples": 0,
+      "missing_probe_samples": 0,
+      "age_clock": "Home Assistant Core UTC",
+      "last_report_before_gap_utc": "2026-12-07T13:30:24.573980+00:00",
+      "relay_at_replacement_open": "offline",
+      "appliance_status_on_replacement": [
+        {
+          "cloud": "connecting",
+          "wifi": "connected"
+        },
+        {
+          "cloud": "connected",
+          "wifi": "connected"
+        }
+      ],
+      "cook_reports_on_replacement": 0,
+      "replacement_timed_out_after_seconds": 24.931,
+      "next_connection_relay_status": "online",
+      "recovered_without_intervention": true,
+      "latest_report_at_recovery_utc": "2026-12-07T13:30:51.319601+00:00",
+      "seconds_to_latest_recovered_report": 26.746,
+      "recorder_probe_temperature_f": 73.76,
+      "recorder_connectivity_stayed_on": true,
+      "probe_reconnecting_seconds": 1.793,
+      "gateway_checks_around_run": 56,
+      "gateway_misses": 0
+    },
+    "subsequent_silence": {
+      "last_good_report_utc": "2026-12-07T13:32:28.285966Z",
+      "probe_temperature_cleared_utc": "2026-12-07T13:32:58.290052Z",
+      "first_recorded_temperature_recovery_utc": "2026-12-07T13:33:18.351525Z",
+      "gap_seconds": 50.065559,
+      "probe_unknown_seconds": 20.061473,
+      "sockets_with_appliance_status_but_no_cook": 3,
+      "relay_at_open": "online on all three sockets",
+      "appliance_reports": "Wi-Fi and cloud connected on all three sockets",
+      "recovered_automatically": true,
+      "cause": "No cook report arrived on these sockets during the gap. The source of the omission remains unknown."
     }
   }
 }

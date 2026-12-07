@@ -15,8 +15,9 @@
   while cook reports are missing, retry just the cook-status read. A quiet
   socket can still be replaced within the same deadline. Diagnostics include
   the relay state at connection and the messages received during timeouts.
-  If the replacement receives no frames and enough time remains, allow one
-  paced reconnect inside the original 30-second freshness deadline.
+  If the replacement receives no frames or sees the appliance rejoin the
+  cloud, allow one paced reconnect inside the original freshness deadline
+  when enough time remains.
   After reconnecting, keep listening for the Hub's next regular report.
   A poll immediately after a fresh report no longer triggers a renewal
   before the normal reporting interval has elapsed.
