@@ -160,14 +160,17 @@
       "seconds_until_first_failed_update": 310.035,
       "capture_errors": 0,
       "last_probe_before_gap_utc": "2026-12-07T08:59:11.192231Z",
-      "fresh_probe_returned_utc": "2026-12-07T09:04:04.678675Z",
-      "probe_gap_seconds": 293.486444,
       "failed_updates_before_recovery": 9,
       "expired_probe_cleared": true,
       "entry_reloaded_during_gap": false,
       "gateway_replies_through_qualification_stop": 79,
       "gateway_misses_through_qualification_stop": 0,
-      "reply_observations": "The existing socket received an appliance-status reply reporting both cloud and Wi-Fi connected, and an appliance-capabilities reply. A later replacement received another status reporting both connected. Neither receive window contained a cook-status reply."
+      "reply_observations": "The existing socket received an appliance-status reply reporting both cloud and Wi-Fi connected, and an appliance-capabilities reply. A later replacement received another status reporting both connected. Neither receive window contained a cook-status reply.",
+      "first_fresh_update_sampled_by_observer_utc": "2026-12-07T09:04:04.678675Z",
+      "observed_update_timestamp_gap_seconds": 293.486444,
+      "recorder_marked_probe_unknown_utc": "2026-12-07T08:59:41.211332Z",
+      "recorder_restored_probe_utc": "2026-12-07T09:04:04.336003Z",
+      "seconds_from_last_update_to_recorder_restoration": 293.143772
     },
     "samsung_comparison_during_gap": {
       "app_version": "2.13.0.2704",
