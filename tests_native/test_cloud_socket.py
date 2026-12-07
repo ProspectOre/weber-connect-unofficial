@@ -515,6 +515,31 @@ async def test_established_poll_renews_read_only_subscription_once_on_same_socke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [socket.ConnectionClosed(None, None), OSError("socket lost")])
+async def test_socket_lost_while_renewing_gets_one_replacement(failure: Exception) -> None:
+    first = FakeConnection([routed(0x80), None])
+    second = FakeConnection([routed(0x80)])
+    session = socket.WeberCloudSession(
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
+    )
+    with (
+        patch.object(socket, "ESTABLISHED_POLL_TIMEOUT", 0.01),
+        patch.object(socket, "connect", AsyncMock(side_effect=[first, second])) as connect,
+    ):
+        await session.async_request_status()
+        # The two established poll reads succeed. The first renewal read fails.
+        with patch.object(first, "send", AsyncMock(side_effect=[None, None, failure])):
+            status = await session.async_request_status()
+
+    assert status["kind"] == "cook_session_status"
+    assert first.closed and not second.closed
+    assert connect.await_count == 2
+    assert session.fast_recoveries == 1
+    assert session.subscription_renewals == 0
+    assert_telemetry_requests(second)
+
+
+@pytest.mark.asyncio
 async def test_quiet_post_renewal_reconnects_before_freshness_deadline() -> None:
     appliance_status = routed(0x83, tlv(1, b"\x40"))
     first = FakeConnection([routed(0x80), appliance_status, None, appliance_status, None])

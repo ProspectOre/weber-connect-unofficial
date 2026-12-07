@@ -2,7 +2,7 @@
   "candidate": "3.3.0rc17",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-06",
-  "runtime_sha256": "31e301e5bf7900a99831331ce46b45245f860971f53e30e2f4e75b9476575e94",
+  "runtime_sha256": "c17a67d31807037e7860b7ce6f325ad2c94ed10cfda1f8aeaa220b5c4420e07e",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
@@ -51,5 +51,14 @@
       "transport_error": "TimeoutError",
       "cause": "unconfirmed"
     }
+  },
+  "subscription_recovery_trial": {
+    "runtime_sha256": "31e301e5bf7900a99831331ce46b45245f860971f53e30e2f4e75b9476575e94",
+    "restart_recovered": true,
+    "entry_id_matches_november": true,
+    "baseline_entity_ids_retained": 24,
+    "registered_entities_with_state": 25,
+    "live_probe_after_restart": true,
+    "endurance": "In progress on this runtime when review identified a dropped-socket case during subscription renewal."
   }
 }

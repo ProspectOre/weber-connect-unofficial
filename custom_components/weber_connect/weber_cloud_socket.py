@@ -526,12 +526,15 @@ class WeberCloudSession:
 
         previous_connection = self._connection
         request_window = self._status_request_window()
-        subscription_renewed = False
+        renew_subscription = False
         try:
             async with request_window:
                 while True:
                     try:
-                        if subscription_renewed:
+                        if renew_subscription:
+                            self._subscribed = False
+                            await self._async_subscribe()
+                            self.subscription_renewals += 1
                             return await self._async_request_status_once(
                                 receive_timeout=POST_RENEWAL_POLL_TIMEOUT
                             )
@@ -546,15 +549,12 @@ class WeberCloudSession:
                             or self._last_cook_status_at is None
                         ):
                             raise
-                        if not subscription_renewed:
+                        if not renew_subscription:
                             # A live relay can forget the appliance subscription
                             # while keeping its socket open. Renew only the
                             # read-only subscription on that same socket, inside
                             # this request's existing freshness deadline.
-                            self._subscribed = False
-                            await self._async_subscribe()
-                            self.subscription_renewals += 1
-                            subscription_renewed = True
+                            renew_subscription = True
                         else:
                             # One short post-renewal poll found no cook status.
                             # Replace the socket now, while the original freshness
