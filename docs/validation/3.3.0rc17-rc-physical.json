@@ -599,5 +599,55 @@
       "tablet_wifi_associated": true,
       "last_observed_successful_bluetooth_connection_pacific": "2026-12-07T10:40:03.595-08:00"
     }
+  },
+  "usual_location_one_hour_with_weber_app": {
+    "runtime_sha256": "e28f85d79a07679f5e898fec2efb955a7ecf9bfe28ba33e361902715bb83b594",
+    "setup": "Hub in its usual location, wired Probe 4, stock app open with both radios enabled. Hub LAN address identified by the owner in the router.",
+    "started_utc": "2026-12-07T18:44:30.865289+00:00",
+    "ended_utc": "2026-12-07T19:44:30.898958+00:00",
+    "duration_seconds": 3600.098,
+    "samples": 721,
+    "endurance_passed": true,
+    "maximum_observed_update_gap_seconds": 20.316432,
+    "maximum_sampled_update_age_seconds": 20.268,
+    "disconnected_samples": 0,
+    "missing_probe_samples": 0,
+    "capture_errors": 0,
+    "new_successful_ha_updates": 430,
+    "new_failed_ha_updates": 0,
+    "app_numeric_samples": 688,
+    "app_observations": 688,
+    "network_checks": {
+      "hub": {
+        "completed_checks": 1640,
+        "replies": 1594,
+        "no_reply": 46
+      },
+      "gateway": {
+        "completed_checks": 1782,
+        "replies": 1782,
+        "no_reply": 0
+      },
+      "internet": {
+        "completed_checks": 1711,
+        "replies": 1690,
+        "no_reply": 21
+      }
+    }
+  },
+  "bluetooth_off_one_hour": {
+    "runtime_sha256": "b7799e3e77fd0c481bc8bee0f803124cf64257801c12233955983a191e801654",
+    "duration_seconds": 3600.04,
+    "samples": 721,
+    "passed": true,
+    "new_successful_updates": 634,
+    "new_failed_updates": 0,
+    "maximum_observed_report_gap_seconds": 27.664265,
+    "maximum_sampled_age_seconds": 22.726,
+    "tablet_bluetooth_off_samples": 690,
+    "same_entity_ids": true,
+    "missing_probe_samples": 0,
+    "disconnected_samples": 0,
+    "capture_errors": 0
   }
 }
