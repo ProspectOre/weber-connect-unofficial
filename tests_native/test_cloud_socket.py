@@ -539,6 +539,19 @@ async def test_socket_lost_while_renewing_gets_one_replacement(failure: Exceptio
     assert_telemetry_requests(second)
 
 
+def test_quiet_poll_reserves_a_full_replacement_read_before_expiry() -> None:
+    # A Hub has taken 10.65 seconds to deliver the replacement's first status.
+    # Include the normal poll interval and pacing for both six-read subscriptions.
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
+    seconds_before_replacement_read = (
+        socket.STATUS_INTERVAL
+        + socket.ESTABLISHED_POLL_TIMEOUT
+        + socket.POST_RENEWAL_POLL_TIMEOUT
+        + 2 * 6 * session.subscribe_delay
+    )
+    assert seconds_before_replacement_read + session.timeout < socket.CLOUD_READING_MAX_AGE
+
+
 @pytest.mark.asyncio
 async def test_quiet_post_renewal_reconnects_before_freshness_deadline() -> None:
     appliance_status = routed(0x83, tlv(1, b"\x40"))

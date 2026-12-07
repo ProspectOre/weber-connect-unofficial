@@ -2,12 +2,12 @@
   "candidate": "3.3.0rc17",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-06",
-  "runtime_sha256": "c17a67d31807037e7860b7ce6f325ad2c94ed10cfda1f8aeaa220b5c4420e07e",
+  "runtime_sha256": "64d3c3b19557974dff7b2aefc3d39468d59bdbdee6333223e80aa18160895bec",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Establish the cause of the cloud telemetry outage and verify an uninterrupted one-hour run on the release runtime.",
+    "Verify an uninterrupted one-hour run on the release runtime.",
     "Verify power-loss recovery, physical cancellation, cloud-only app coexistence and remaining product-specific hardware gates."
   ],
   "instructions": "docs/validation/3.3.0rc17-readiness.md",
@@ -49,7 +49,8 @@
       "readings_resumed_utc": "2026-12-07T07:05:34.387280Z",
       "recovery": "automatic",
       "transport_error": "TimeoutError",
-      "cause": "unconfirmed"
+      "cause": "Wi-Fi reboot reported; the trace cannot isolate a Hub, relay, or client failure.",
+      "network_event": "Owner placed the Wi-Fi system reboot at this first outage only. Eight of ten independent connectivity sensors with history transitioned off or unavailable."
     }
   },
   "subscription_recovery_trial": {
@@ -59,6 +60,33 @@
     "baseline_entity_ids_retained": 24,
     "registered_entities_with_state": 25,
     "live_probe_after_restart": true,
-    "endurance": "In progress on this runtime when review identified a dropped-socket case during subscription renewal."
+    "endurance": {
+      "status": "stopped_for_reviewed_runtime",
+      "samples": 215,
+      "duration_seconds": 1070.057,
+      "peak_sample_age_seconds": 10.227,
+      "new_failed_updates": 0,
+      "complete": false
+    }
+  },
+  "reviewed_recovery_trial": {
+    "runtime_sha256": "c17a67d31807037e7860b7ce6f325ad2c94ed10cfda1f8aeaa220b5c4420e07e",
+    "restart_recovered": true,
+    "same_entry": true,
+    "baseline_entity_ids_retained": 24,
+    "registered_entities_with_state": 25,
+    "endurance": {
+      "passed": false,
+      "duration_seconds": 785.038,
+      "samples": 158,
+      "capture_errors": 0,
+      "last_update_before_gap_utc": "2026-12-07T07:47:13.552481Z",
+      "readings_resumed_utc": "2026-12-07T07:47:50.722748Z",
+      "update_gap_seconds": 37.170267,
+      "failed_updates": 1,
+      "recovered_automatically": true,
+      "network_event": "Owner confirmed the earlier Wi-Fi reboot did not occur in this interval. None of the ten independent connectivity sensors with history transitioned off or unavailable.",
+      "recovery_trace": "One appliance-status frame, no cook status during renewal. The first replacement sent its reads with under eight seconds left. The following socket received a fresh probe after the cutoff. Upstream source of the missing cook frames is unconfirmed."
+    }
   }
 }
