@@ -126,6 +126,16 @@ def test_cloud_mode_constructs_only_cloud_transport(hass: object) -> None:
     assert coordinator.cloud_client is not None
 
 
+def test_coordinator_passes_paired_version_to_cloud_session(hass: object) -> None:
+    entry = _entry(hass)
+    entry.data[coordinator_module.CONF_MESSAGE_VERSION] = 11
+    with patch.object(coordinator_module, "WeberCloudSession") as build:
+        coordinator = WeberCoordinator(hass, entry)
+    build.assert_called_once_with(
+        hass, coordinator.cloud_client, entry.data[CONF_APPLIANCE_ID], message_version=11
+    )
+
+
 def test_retired_local_mode_migrates_fail_closed_to_cloud_transport(hass: object) -> None:
     coordinator, transport = _coordinator(hass, cloud=False)
     assert coordinator.options.connection_mode is ConnectionMode.PHONE_AND_HOME_ASSISTANT

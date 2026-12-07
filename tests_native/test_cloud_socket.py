@@ -93,6 +93,24 @@ def assert_telemetry_requests(connection: FakeConnection) -> list[int]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("saved", "expected"), [(5, 5), (9, 9), (10, 10), (11, 11), (None, 10), (True, 10), (12, 10)]
+)
+async def test_cloud_status_reads_use_the_saved_controller_version(saved, expected) -> None:
+    connection = FakeConnection([routed(0x80), routed(0x80)])
+    session = socket.WeberCloudSession(
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=saved, subscribe_delay=0
+    )
+    session._connection = connection
+    await session.async_request_status()
+    await session.async_request_status()
+    assert assert_telemetry_requests(connection) == [0x0E, 0x05, 0x07] * 2 + [0x07, 0x05]
+    assert {socket.decode_routed_message(frame).message_version for frame in connection.sent} == {
+        expected
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("connected", [False, True])
 async def test_send_rejects_nontelemetry_commands_before_any_io(connected: bool) -> None:
     connection = FakeConnection()

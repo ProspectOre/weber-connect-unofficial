@@ -138,6 +138,7 @@ class WeberCloudSession:
         cloud_client: Any,
         appliance_id: str,
         *,
+        message_version: int | None = None,
         timeout: float = STATUS_TIMEOUT,
         request_timeout: float = 30.0,
         subscribe_delay: float = 0.05,
@@ -145,6 +146,12 @@ class WeberCloudSession:
         self.hass = hass
         self.cloud_client = cloud_client
         self.appliance_id = appliance_id
+        # Entries predating version storage used version 10 for cloud reads.
+        self.message_version = (
+            message_version
+            if type(message_version) is int and message_version in SUPPORTED_PROGRAM_VERSIONS
+            else MESSAGE_VERSION
+        )
         self.timeout = timeout
         self.request_timeout = request_timeout
         self.subscribe_delay = subscribe_delay
@@ -350,7 +357,7 @@ class WeberCloudSession:
             (0x07, b""),
         )
         for type_value, payload in requests:
-            await self._async_send(type_value, payload)
+            await self._async_send(type_value, payload, message_version=self.message_version)
             if self.subscribe_delay:
                 await asyncio.sleep(self.subscribe_delay)
         self._subscribed = True
@@ -598,8 +605,8 @@ class WeberCloudSession:
         if not self._subscribed:
             await self._async_subscribe()
             return await self._async_receive_status()
-        await self._async_send(0x07)
-        await self._async_send(0x05)
+        await self._async_send(0x07, message_version=self.message_version)
+        await self._async_send(0x05, message_version=self.message_version)
         # Use a short verification window after subscription renewal so one
         # replacement attempt can still fit before the freshness deadline.
         return await self._async_receive_status(

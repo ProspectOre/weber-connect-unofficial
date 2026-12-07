@@ -23,6 +23,7 @@ from .const import (
     CONF_APPLIANCE_ID,
     CONF_CLOUD_PASSWORD,
     CONF_COMPANION_ID,
+    CONF_MESSAGE_VERSION,
     CONF_TRANSPORT_FAMILY,
     DOMAIN,
     MAX_PROBE_SLOTS,
@@ -83,7 +84,12 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             }
         )
         self.cloud_client = WeberCloudClient(config)
-        self.cloud_session = WeberCloudSession(hass, self.cloud_client, appliance_id)
+        self.cloud_session = WeberCloudSession(
+            hass,
+            self.cloud_client,
+            appliance_id,
+            message_version=entry.data.get(CONF_MESSAGE_VERSION),
+        )
         self._transport = self.cloud_session
 
         super().__init__(
