@@ -505,6 +505,26 @@ async def test_repair_key_save_failure_preserves_existing_entry_and_key_referenc
     save.assert_awaited_once()
 
 
+async def test_saber_reconfiguration_drops_retired_silabs_data(hass):
+    data = {CONF_ADDRESS: ADDRESS, CONF_APPLIANCE_ID: APPLIANCE_ID, CONF_TRANSPORT_FAMILY: "saber"}
+    entry = SimpleNamespace(
+        data={
+            **data,
+            CONF_PAIRING_KEY_REF: OLD_KEY_REF,
+            CONF_CAPABILITIES: {"probe_count": 4},
+            "custom": 1,
+        }
+    )
+    flow = _complete_flow(hass, source=config_entries.SOURCE_RECONFIGURE, entry_data=data)
+    flow._pairing_result = PairingResult(message_version=11, appliance_id=APPLIANCE_ID)
+    flow._get_repair_entry = Mock(return_value=entry)
+    flow.async_update_reload_and_abort = Mock(return_value={"type": "updated"})
+    with patch.object(PairingKeyStore, "async_remove", new_callable=AsyncMock) as remove:
+        assert (await flow.async_step_complete())["type"] == "updated"
+    flow.async_update_reload_and_abort.assert_called_once_with(entry, data={**data, "custom": 1})
+    remove.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_retired_key_removal_failure_keeps_successful_replacement(hass: Any) -> None:
     old_entry = SimpleNamespace(

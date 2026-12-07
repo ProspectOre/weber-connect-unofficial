@@ -132,6 +132,21 @@ def test_synthetic_non_cook_controls_do_not_claim_cooking(
         assert state["cooking"] is control["expected_cooking"] is False
 
 
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ({"probes": [{"probe_number": 1, "state": "UNKNOWN"}]}, None),
+        ({"burners": [{"number": 1, "state": None}]}, None),
+        ({"burners": [{"number": 1, "state": "off"}]}, False),
+        ({"probes": [{"probe_number": 1, "state": "PROBED"}]}, False),
+        ({"cook_mode": "manual", "device_state": "unknown"}, None),
+        ({"cook_mode": "manual", "burners": [{"number": 1, "state": "on"}]}, True),
+    ],
+)
+def test_partial_activity_reports(status, expected):
+    assert normalize_state(status, source="cloud", connected=True)["cooking"] is expected
+
+
 def test_report_model_title_labels_device_as_smokefire(
     smokefire_report: dict[str, Any],
 ) -> None:

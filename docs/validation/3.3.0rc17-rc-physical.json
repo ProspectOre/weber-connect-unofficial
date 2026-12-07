@@ -1,0 +1,31 @@
+{
+  "candidate": "3.3.0rc17",
+  "release_channel": "prerelease",
+  "evidence_date": "2026-12-06",
+  "runtime_sha256": "90829e7a8dec5d9f6cc302f66010784b241cc2fca9c43d49f32ff8968359d964",
+  "identifiers": "redacted",
+  "status": "pending_hardware_validation",
+  "verified": {},
+  "pending": [
+    "Verify the installed runtime, same-entry reconfiguration, physical approval, cloud association, restart and endurance against the revised build.",
+    "Verify power-loss recovery, app coexistence and remaining product-specific hardware gates."
+  ],
+  "instructions": "docs/validation/3.3.0rc17-readiness.md",
+  "product_matrix": "docs/product-compatibility.md",
+  "earlier_unpublished_build_trial": {
+    "home_assistant": "2026.12.0",
+    "verified_rc16_rollback_tree": true,
+    "loaded_same_entry_after_restart": true,
+    "preserved_entity_ids": 24,
+    "connected_probe_readings_after_restart": 1,
+    "post_restart_sample_age_seconds": 0.958,
+    "proxy_firmware": "2026.11.1",
+    "pairing_route": "ESPHome Bluetooth proxy",
+    "pairing_connect_attempts": 2,
+    "same_entry_reconfiguration": "reconfigure_successful",
+    "cloud_association": true,
+    "fresh_probe_after_reconfiguration": true,
+    "stock_app_bluetooth_off": "The Samsung tablet showed the Hub offline and requested Bluetooth in three detail samples while Home Assistant continued receiving fresh readings. Cloud-only app coexistence is unresolved.",
+    "runtime_sha256": "8bbcf7b4d9371f68ddc8660d43b9ce57158373e2d0df7df4bc89797e6ebabf77"
+  }
+}

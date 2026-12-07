@@ -419,8 +419,13 @@ class WeberCloudSession:
                     )
                     continue
                 if message.type_value == 0x80:
+                    try:
+                        cook_status = parse_cook_session_status_payload(
+                            message.payload, strict=True
+                        )
+                    except ValueError as exc:
+                        raise WeberCloudSocketError(str(exc)) from exc
                     self._expire_inherited_fuel()
-                    cook_status = parse_cook_session_status_payload(message.payload)
                     received_at = time.monotonic()
                     for slot in self._probe_targets.sync(
                         cook_status["probes"], message.message_version, received_at

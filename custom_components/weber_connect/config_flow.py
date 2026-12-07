@@ -898,7 +898,12 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if not await self._async_save_pairing_keys():
                 return await self.async_step_setup_failed()
             previous_ref = entry.data.get(CONF_PAIRING_KEY_REF)
-            result = self.async_update_reload_and_abort(entry, data_updates=self._entry_data)
+            replacement = dict(entry.data)
+            if previous_ref and CONF_PAIRING_KEY_REF not in self._entry_data:
+                replacement.pop(CONF_PAIRING_KEY_REF)
+                replacement.pop(CONF_CAPABILITIES, None)
+            replacement.update(self._entry_data)
+            result = self.async_update_reload_and_abort(entry, data=replacement)
             if previous_ref and previous_ref != self._entry_data.get(CONF_PAIRING_KEY_REF):
                 try:
                     await PairingKeyStore(self.hass, previous_ref).async_remove()

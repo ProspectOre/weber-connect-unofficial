@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.3.0rc17 — Bluetooth discovery, pairing and cooking status
+
+- Keep listening within the greeting deadline when a Saber controller sends
+  an unreadable frame before the pairing request. If no usable greeting
+  follows, setup reports the unreadable reply.
+
+- Retry a missing Bluetooth command handle during initial setup before asking
+  for approval. Clear obsolete SiLabs capabilities and key references when
+  reconfiguration confirms a Saber controller. Update websockets to 17.4.
+- Show the Searwood 600 or XL 600 model on entries whose title identifies that
+  product and whose controller model code is missing or shared with the Hub.
+- Discover name-only Weber and Connect Hub advertisements in the supported
+  capitalizations. Refresh an empty Bluetooth service table before attempting
+  to identify a controller.
+- Reject truncated cloud cook reports before updating readings or probe targets.
+  Cooking stays unknown while the grill reports a cook mode without device
+  state, or supplies only unknown session or burner states.
+
 ## 3.3.0rc16 — Saber Bluetooth setup
 
 - Keep waiting for approval when the controller sends an unreadable Bluetooth

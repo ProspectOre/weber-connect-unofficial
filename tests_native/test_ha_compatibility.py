@@ -21,7 +21,7 @@ class MatrixConfigTests(unittest.TestCase):
         )
         self.assertEqual(
             (current["homeassistant"], current["pytest_homeassistant_custom_component"]),
-            ("2026.10.1", "0.13.372"),
+            ("2026.10.4", "0.13.375"),
         )
         self.assertEqual(minimum["transport_requirements"]["habluetooth"], "6.26.5")
         self.assertEqual(current["transport_requirements"]["habluetooth"], "7.1.2")

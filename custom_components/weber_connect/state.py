@@ -195,7 +195,6 @@ def normalize_state(
         ]
     ]
     burner_states = [row.get("state") for row in burners_by_number.values()]
-    activity_reported = bool(all_session_states or burner_states or state["cook_mode"] is not None)
     # A pellet grill has no burners and needs no probe session to cook: a SmokeFire
     # holding 350 F in grill mode with a probe plugged in (reported PROBED, which is
     # "inserted", not a session) read "not cooking". The appliance saying it is
@@ -204,11 +203,21 @@ def normalize_state(
     holding_a_cook_mode = (
         raw.get("device_state") == "active" and state["cook_mode"] in ACTIVE_COOK_MODES
     )
-    state["cooking"] = (
+    if (
         any(value in ACTIVE_SESSION_STATES for value in all_session_states)
         or any(value in {"on", "ignition_requested"} for value in burner_states)
         or holding_a_cook_mode
-        if activity_reported
-        else None
-    )
+    ):
+        state["cooking"] = True
+    elif state["cook_mode"] in ACTIVE_COOK_MODES and state["device_state"] in {None, "unknown"}:
+        # Some controllers deliver appliance state after their first cook frame.
+        state["cooking"] = None
+    elif (
+        any(value not in (None, "UNKNOWN") for value in all_session_states)
+        or any(value not in (None, "unknown") for value in burner_states)
+        or state["cook_mode"] is not None
+    ):
+        state["cooking"] = False
+    else:
+        state["cooking"] = None
     return state

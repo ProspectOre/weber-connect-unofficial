@@ -361,7 +361,7 @@ BURNER_STATES = {
 MAX_TLV_RECORDS = 128
 
 
-def parse_tlv(payload: bytes) -> dict[int, list[bytes]]:
+def parse_tlv(payload: bytes, *, strict: bool = False) -> dict[int, list[bytes]]:
     """Parse Weber's one-byte tag / one-byte length TLV records."""
 
     fields: dict[int, list[bytes]] = {}
@@ -384,6 +384,8 @@ def parse_tlv(payload: bytes) -> dict[int, list[bytes]]:
         records += 1
     if index != len(payload) and not truncated:
         fields.setdefault(-1, []).append(payload[index:])
+    if strict and -1 in fields:
+        raise ValueError("Cook-status TLV container is malformed.")
     return fields
 
 
@@ -495,10 +497,10 @@ def _temperature_fields(value: int | None, prefix: str) -> dict[str, float | int
     }
 
 
-def parse_probe_session_status_tlv(payload: bytes) -> dict[str, Any]:
+def parse_probe_session_status_tlv(payload: bytes, *, strict: bool = False) -> dict[str, Any]:
     """Parse a ProbeSessionStatusTLV nested inside INCOMING_STATUS."""
 
-    fields = parse_tlv(payload)
+    fields = parse_tlv(payload, strict=strict)
     slot_index = _u8(_last(fields, 1))
     state_value = _u8(_last(fields, 12))
     # Tag 4 is the legacy plan ID, never a fallback for the probe type.
@@ -543,10 +545,10 @@ def parse_probe_session_status_tlv(payload: bytes) -> dict[str, Any]:
     return row
 
 
-def parse_timed_session_status_tlv(payload: bytes) -> dict[str, Any]:
+def parse_timed_session_status_tlv(payload: bytes, *, strict: bool = False) -> dict[str, Any]:
     """Parse a non-probe timed cook session nested inside INCOMING_STATUS."""
 
-    fields = parse_tlv(payload)
+    fields = parse_tlv(payload, strict=strict)
     slot_index = _u8(_last(fields, 1))
     state_value = _u8(_last(fields, 12))
     return {
@@ -562,10 +564,10 @@ def parse_timed_session_status_tlv(payload: bytes) -> dict[str, Any]:
     }
 
 
-def parse_timer_session_status_tlv(payload: bytes) -> dict[str, Any]:
+def parse_timer_session_status_tlv(payload: bytes, *, strict: bool = False) -> dict[str, Any]:
     """Parse a countdown timer nested inside INCOMING_STATUS."""
 
-    fields = parse_tlv(payload)
+    fields = parse_tlv(payload, strict=strict)
     slot_index = _u8(_last(fields, 1))
     state_value = _u8(_last(fields, 12))
     return {
@@ -579,10 +581,10 @@ def parse_timer_session_status_tlv(payload: bytes) -> dict[str, Any]:
     }
 
 
-def parse_burner_status_tlv(payload: bytes) -> dict[str, Any]:
+def parse_burner_status_tlv(payload: bytes, *, strict: bool = False) -> dict[str, Any]:
     """Parse one burner status nested inside INCOMING_STATUS."""
 
-    fields = parse_tlv(payload)
+    fields = parse_tlv(payload, strict=strict)
     index = _u8(_last(fields, 1))
     type_value = _u8(_last(fields, 2))
     state_value = _u8(_last(fields, 3))
@@ -607,14 +609,16 @@ def parse_burner_status_tlv(payload: bytes) -> dict[str, Any]:
     }
 
 
-def parse_cook_session_status_payload(payload: bytes) -> dict[str, Any]:
+def parse_cook_session_status_payload(payload: bytes, *, strict: bool = False) -> dict[str, Any]:
     """Parse the plaintext body of an INCOMING_STATUS message."""
 
-    fields = parse_tlv(payload)
-    probes = [parse_probe_session_status_tlv(item) for item in fields.get(4, [])]
-    timed_sessions = [parse_timed_session_status_tlv(item) for item in fields.get(5, [])]
-    timers = [parse_timer_session_status_tlv(item) for item in fields.get(6, [])]
-    burners = [parse_burner_status_tlv(item) for item in fields.get(7, [])]
+    fields = parse_tlv(payload, strict=strict)
+    probes = [parse_probe_session_status_tlv(item, strict=strict) for item in fields.get(4, [])]
+    timed_sessions = [
+        parse_timed_session_status_tlv(item, strict=strict) for item in fields.get(5, [])
+    ]
+    timers = [parse_timer_session_status_tlv(item, strict=strict) for item in fields.get(6, [])]
+    burners = [parse_burner_status_tlv(item, strict=strict) for item in fields.get(7, [])]
     target_cavity_temp_dc = _i16(_last(fields, 1))
     display_cavity_temp_dc = _i16(_last(fields, 2))
     actual_cavity_temp_dc = _i16(_last(fields, 13))

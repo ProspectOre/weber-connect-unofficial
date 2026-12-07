@@ -400,6 +400,22 @@ async def test_offline_appliance_state_clears_old_and_same_frame_fuel(
     await session.async_close()
 
 
+@pytest.mark.parametrize("nested_tag", [None, 4, 5, 6, 7])
+async def test_incomplete_cook_status_cannot_replace_live_snapshot(nested_tag):
+    broken = tlv(1, b"\x00") + bytes((10, 2, 1))
+    payload = broken if nested_tag is None else tlv(nested_tag, broken)
+    connection = FakeConnection([routed(0x80, payload), routed(0x80, tlv(3, b"\x01"))])
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
+    with (
+        patch.object(session, "_async_connect", AsyncMock(return_value=connection)),
+        patch.object(session._probe_targets, "sync", return_value=[]) as sync,
+    ):
+        with pytest.raises(socket.WeberCloudSocketError, match="TLV container is malformed"):
+            await session._async_receive_status()
+        sync.assert_not_called()
+        assert (await session._async_receive_status())["cook_mode_value"] == 1
+
+
 @pytest.mark.asyncio
 async def test_malformed_appliance_tlv_container_fails_before_cache_mutation() -> None:
     valid_frame = tlv(1, b"\x40") + tlv(20, b"\x05")

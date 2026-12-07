@@ -244,9 +244,6 @@ async def _connect(
             # GATT link is allocated. Ten seconds was enough for local radios
             # but cancelled healthy proxy attempts before they could finish.
             timeout=CONNECTION_TIMEOUT,
-            ble_device_callback=lambda: (
-                bluetooth.async_ble_device_from_address(hass, address, connectable=True) or device
-            ),
         )
         if connection_callback is not None:
             scanner = getattr(client, "_connected_scanner", None)
@@ -304,7 +301,7 @@ def _gatt_shapes(client: BleakClientWithServiceCache) -> dict[str, set[str]]:
 
 
 def _incomplete_appliance_services(shapes: dict[str, set[str]]) -> bool:
-    return APPLIANCE_SERVICE_UUID in shapes and not has_appliance_channels(shapes)
+    return not shapes or (APPLIANCE_SERVICE_UUID in shapes and not has_appliance_channels(shapes))
 
 
 def _verify_gatt_family(client: BleakClientWithServiceCache, family: TransportFamily) -> None:
@@ -721,6 +718,18 @@ async def async_pair(
     last_polled_response = b""
     response_can_read = False
 
+    async def send_greeting(link: BleakClientWithServiceCache, sequence: int, version: int) -> None:
+        greeting = build_command_frame(
+            sequence,
+            version,
+            0x70,
+            build_handshake_body(identity.companion_id, secrets.token_bytes(32)),
+        )
+        async with asyncio.timeout(CONNECTION_TIMEOUT):
+            await link.write_gatt_char(COMMAND_UUID, greeting, response=True)
+        if progress_callback is not None:
+            progress_callback(SupportEvent.HANDSHAKE)
+
     # A hub that has just restarted can advertise before its complete GATT
     # table is available through a proxy. Reconnect before asking the user for
     # approval; no pairing request has reached the hub at this point.
@@ -783,6 +792,11 @@ async def async_pair(
                 if session is not None and "write" in session.properties:
                     async with asyncio.timeout(CONNECTION_TIMEOUT):
                         await client.write_gatt_char(SESSION_UUID, b"\x01", response=True)
+                if progress_callback is not None:
+                    progress_callback(SupportEvent.SERVICES)
+                # The first command write can expose a stale handle even when
+                # discovery returned the complete table. Retry before approval.
+                await send_greeting(client, 1, initial_version)
             except (BleakCharacteristicNotFoundError, _IncompleteGattServices) as exc:
                 last_service_error = exc
                 await _clear_gatt_cache(client)
@@ -802,9 +816,6 @@ async def async_pair(
                 "The hub connected, but its Bluetooth services were not ready. "
                 "Wake the hub and try pairing again."
             ) from last_service_error
-
-        if progress_callback is not None:
-            progress_callback(SupportEvent.SERVICES)
 
         async def poll_response(timeout: float) -> bytes | None:
             nonlocal last_polled_response
@@ -836,25 +847,25 @@ async def async_pair(
 
         version = initial_version
         sequence = 1
-        for _attempt in range(3):
-            greeting = build_command_frame(
-                sequence,
-                version,
-                0x70,
-                build_handshake_body(identity.companion_id, secrets.token_bytes(32)),
-            )
+        unsupported_greeting: _UnsupportedSaberResponse | None = None
+        for attempt in range(3):
+            if attempt:
+                await send_greeting(client, sequence, version)
             sequence += 1
-            async with asyncio.timeout(CONNECTION_TIMEOUT):
-                await client.write_gatt_char(COMMAND_UUID, greeting, response=True)
-            if progress_callback is not None:
-                progress_callback(SupportEvent.HANDSHAKE)
-            reply = await poll_response(HANDSHAKE_RESPONSE_TIMEOUT)
-            if reply is None:
-                continue
-            try:
-                type_value, parsed = _pairing_payload(reply)
-            except WeberBluetoothTelemetryError:
-                _LOGGER.warning("Ignored unauthenticated telemetry during Weber pairing")
+            greeting_deadline = asyncio.get_running_loop().time() + HANDSHAKE_RESPONSE_TIMEOUT
+            while reply := await poll_response(
+                greeting_deadline - asyncio.get_running_loop().time()
+            ):
+                try:
+                    type_value, parsed = _pairing_payload(reply)
+                except _UnsupportedSaberResponse as exc:
+                    # A decodable greeting can still arrive in this response window.
+                    unsupported_greeting = exc
+                except WeberBluetoothTelemetryError:
+                    _LOGGER.warning("Ignored unauthenticated telemetry during Weber pairing")
+                else:
+                    break
+            else:
                 continue
             if type_value in {0xF1, 0xF2}:
                 break
@@ -868,6 +879,9 @@ async def async_pair(
                 candidate_version = candidate.get("message_version")
                 if isinstance(candidate_version, int):
                     version = candidate_version
+        else:
+            if unsupported_greeting is not None:
+                raise unsupported_greeting
 
         pairing_body = build_pairing_body(
             identity.companion_id,
