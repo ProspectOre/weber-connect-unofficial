@@ -587,6 +587,17 @@
         "ha_probe_max_c": 20.6
       },
       "inference": "The physical probe worked during a shared loss of remote readings. The observations do not distinguish the Hub Wi-Fi path from the upstream relay."
+    },
+    "usual_spot_after_owner_returned_hub": {
+      "paired_samples": 5,
+      "first_sample_utc": "2026-12-07T18:41:03.017045+00:00",
+      "last_sample_utc": "2026-12-07T18:41:38.587061+00:00",
+      "stock_app_f_start": 72,
+      "stock_app_f_end": 73,
+      "ha_probe_c_start": 22.2,
+      "ha_probe_c_end": 22.7,
+      "tablet_wifi_associated": true,
+      "last_observed_successful_bluetooth_connection_pacific": "2026-12-07T10:40:03.595-08:00"
     }
   }
 }
