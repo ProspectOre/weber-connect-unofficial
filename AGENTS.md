@@ -5,6 +5,7 @@ Keep physical acceptance separate from source review and CI.
 ## Workspace and attribution
 
 - Inherit `/Users/alec/Dev/AGENTS.md` when present; this file adds repository facts only.
+- Track work in Linear under the [Linear work-tracking workflow](https://github.com/ProspectOre/wiki/blob/main/workflows/linear-work-tracking.md); local copy: `/Users/alec/Dev/wiki/workflows/linear-work-tracking.md`.
 - No AI attribution in commits, PR titles and bodies, reviews or comments (`ci` checks commits and PR titles); commit as the account owner; name branches by purpose.
 
 ## Test and release
