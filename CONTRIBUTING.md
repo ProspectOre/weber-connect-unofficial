@@ -26,19 +26,13 @@ the latest core release; it does not establish full-suite compatibility.
 Install `jq` for the CI-helper regression tests, then run the local gate:
 
 ```bash
-ruff check custom_components tests_native scripts
-ruff format --check custom_components tests_native scripts
-mypy --python-version 3.14 --strict --ignore-missing-imports custom_components/weber_connect
-bandit -q -r custom_components/weber_connect scripts
-pytest -q --asyncio-mode=auto tests_native --cov=custom_components/weber_connect --cov-branch --cov-report=term-missing --cov-fail-under=100
-python scripts/validate_release.py
-python scripts/support.py validate
-python scripts/support.py render --check
-pip-audit --requirement requirements-runtime.txt --no-deps --disable-pip
-python3 .github/scripts/agent-text-check.py .
-python3 .github/scripts/delivery-contract.py .
-python3 -B -m unittest discover -s .github/scripts -p test_delivery_contract.py
+bash scripts/check.sh
 ```
+
+It runs lint, types, bandit, the native suite at 100% branch coverage, the
+release and support checks, the dependency audit, and the agent-text and
+delivery-contract checks, and prints only the failing steps' output.
+`--fast` skips the slow half; the cloud Stop hook runs that.
 
 Hassfest and HACS validation run in GitHub Actions.
 
