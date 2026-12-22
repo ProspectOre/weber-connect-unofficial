@@ -273,6 +273,53 @@ async def test_capability_negotiation_ignores_unrelated_plain_and_authenticated_
     assert result.capabilities["probe_count"] == 4
 
 
+@pytest.mark.parametrize("requests", [1, 2, 3])
+async def test_controller_can_ask_for_the_greeting_again(requests: int) -> None:
+    peer = Peer()
+    original = peer.async_write
+    asked = 0
+
+    async def write(raw: bytes) -> None:
+        nonlocal asked
+        frame = parse_incoming_frame(raw)
+        if not frame.encrypted and frame.body[1] == 0x70 and asked < requests:
+            asked += 1
+            peer.writes.append(raw)
+            await peer.replies.put(build_outgoing_frame(30 + asked, b"\x0b\xf0"))
+            return
+        await original(raw)
+
+    exchange = SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+    with (
+        patch.object(peer, "async_write", side_effect=write),
+        patch.object(pairing, "HANDSHAKE_TIMEOUT", 0.05),
+    ):
+        if requests == 3:
+            with pytest.raises(TimeoutError):
+                await pairing.async_pair_exchange(peer, exchange)
+        else:
+            result = await pairing.async_pair_exchange(peer, exchange)
+            assert result.capabilities["probe_count"] == 4
+    sequences = [parse_incoming_frame(raw).sequence for raw in peer.writes]
+    assert sequences == list(range(1, len(sequences) + 1))
+    # At most three greetings follow the pairing request.
+    assert len(sequences) == (4 if requests == 3 else requests + 3)
+
+
+async def test_forgotten_pairing_is_explained_when_the_greeting_fails() -> None:
+    peer = Peer()
+    result = await pairing.async_pair_exchange(
+        peer, SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+    )
+    peer.silent = True
+    await peer.replies.put(build_outgoing_frame(5, b"\x0b\xf1"))
+    with (
+        patch.object(pairing, "HANDSHAKE_TIMEOUT", 0.05),
+        pytest.raises(SiLabsSecurityError, match="Pair it again"),
+    ):
+        await pairing.async_resume_exchange(peer, result.credentials)
+
+
 class GattClient:
     def __init__(self, peer: Peer, properties: set[str] | None = None) -> None:
         self.peer = peer

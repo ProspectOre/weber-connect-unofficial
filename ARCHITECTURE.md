@@ -71,6 +71,13 @@ Home Assistant retains no credential after the flow is discarded.
   cook and appliance status, not capabilities. Once 12 requests have gone out in
   the last 60 seconds, a renewal only listens and a new socket asks only for cook
   status.
+- Drop and count an unreadable, misrouted or malformed cloud message without
+  closing the socket. If the WebSocket upgrade returns 401, get a new bearer
+  token and try once more before reporting the credential as rejected. When no
+  socket can be opened, retry at least every 10 seconds.
+- During a SiLabs greeting, answer a request to greet again up to twice within
+  the same 10-second limit. If the controller said pairing is required and the
+  greeting then times out, ask the user to pair again.
 - Setup waits up to 15 seconds for a connectable Bluetooth advertisement before
   it reports the hub unreachable. A hub that was just switched on, or just
   released by the Weber app, may not be visible yet.

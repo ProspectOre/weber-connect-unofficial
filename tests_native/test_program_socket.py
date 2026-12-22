@@ -347,12 +347,17 @@ async def test_repeated_failed_poll_windows_escalate_until_a_healthy_window():
         if len(errors) == 8:
             session._closed = True
 
+    async def open_then_fail():
+        # The socket opens each time, so the longest delay still applies.
+        session._connection = FakeConnection()
+        return {}
+
     async def wait_for_retry(awaitable, *, timeout):
         awaitable.close()
         delays.append(timeout)
 
     with (
-        patch.object(session, "async_request_status", AsyncMock(return_value={})),
+        patch.object(session, "async_request_status", open_then_fail),
         patch.object(
             session,
             "_async_listen_until_poll",

@@ -54,6 +54,9 @@ FUEL_STATUS_MAX_AGE = 60.0
 FUEL_STATUS_TAGS = {"fuel_level": 20, "fuel_percent": 27}
 RECONNECT_DELAYS = (1.0, 2.0, 5.0, 10.0, 30.0)
 MINIMUM_RECOVERY_RECEIVE_WINDOW = 1.0
+# When no socket can be opened at all, the hub cannot be overloaded by a retry.
+CONNECT_RETRY_LIMIT = 10.0
+CREDENTIAL_REJECTED = "Weber rejected Home Assistant's private companion credential."
 SUBSCRIPTION_REQUESTS = (
     (0x0E, b""),
     (0x05, b""),
@@ -189,6 +192,7 @@ class WeberCloudSession:
         self._wake = asyncio.Event()
         self.received_types: list[int] = []
         self.received_messages = 0
+        self.ignored_messages = 0
         self.received_cook_statuses = 0
         self.malformed_cook_statuses = 0
         self.duplicate_cook_statuses = 0
@@ -242,9 +246,7 @@ class WeberCloudSession:
         try:
             token = await self.hass.async_add_executor_job(self.cloud_client.token)
         except WeberCloudAuthError as exc:
-            raise WeberCloudCredentialError(
-                "Weber rejected Home Assistant's private companion credential."
-            ) from exc
+            raise WeberCloudCredentialError(CREDENTIAL_REJECTED) from exc
         try:
             relay_state = await self._async_wake_messaging()
             if relay_state is not None:
@@ -253,36 +255,50 @@ class WeberCloudSession:
                     "checked_at": datetime.now(timezone.utc).isoformat(),
                 }
         except WeberCloudAuthError as exc:
-            raise WeberCloudCredentialError(
-                "Weber rejected Home Assistant's private companion credential."
-            ) from exc
+            raise WeberCloudCredentialError(CREDENTIAL_REJECTED) from exc
         except Exception:
             LOGGER.debug("Cloud messaging wake-up failed", exc_info=True)
         ssl_context = await self.hass.async_add_executor_job(ssl.create_default_context)
         try:
-            self._connection = await connect(
-                f"wss://{self.cloud_client.messaging_host}{SOCKET_PATH}",
-                additional_headers={"Authorization": f"Bearer {token}"},
-                user_agent_header=self.cloud_client.user_agent,
-                open_timeout=self.timeout,
-                ping_interval=40,
-                ping_timeout=20,
-                close_timeout=3,
-                compression=None,
-                max_size=1024 * 1024,
-                proxy=None,
-                ssl=ssl_context,
-            )
+            self._connection = await self._async_open_socket(token, ssl_context)
         except InvalidStatus as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status in {401, 403}:
-                raise WeberCloudCredentialError(
-                    "Weber rejected Home Assistant's private companion credential."
-                ) from exc
-            raise
+            if status not in {401, 403}:
+                raise
+            if status == 403:
+                raise WeberCloudCredentialError(CREDENTIAL_REJECTED) from exc
+            # Weber can revoke a bearer token before it expires. Only a refusal
+            # of a fresh one says anything about the stored credential.
+            self._connection = await self._async_open_with_fresh_token(ssl_context)
         self._subscribed = False
         self.socket_connections += 1
         return self._connection
+
+    async def _async_open_with_fresh_token(self, ssl_context: ssl.SSLContext) -> ClientConnection:
+        try:
+            token = await self.hass.async_add_executor_job(self.cloud_client.authenticate)
+            return await self._async_open_socket(token, ssl_context)
+        except WeberCloudAuthError as exc:
+            raise WeberCloudCredentialError(CREDENTIAL_REJECTED) from exc
+        except InvalidStatus as exc:
+            if getattr(getattr(exc, "response", None), "status_code", None) in {401, 403}:
+                raise WeberCloudCredentialError(CREDENTIAL_REJECTED) from exc
+            raise
+
+    async def _async_open_socket(self, token: str, ssl_context: ssl.SSLContext) -> ClientConnection:
+        return await connect(
+            f"wss://{self.cloud_client.messaging_host}{SOCKET_PATH}",
+            additional_headers={"Authorization": f"Bearer {token}"},
+            user_agent_header=self.cloud_client.user_agent,
+            open_timeout=self.timeout,
+            ping_interval=40,
+            ping_timeout=20,
+            close_timeout=3,
+            compression=None,
+            max_size=1024 * 1024,
+            proxy=None,
+            ssl=ssl_context,
+        )
 
     async def _async_wake_messaging(self) -> str | None:
         """Share a still-running executor wake request after async cancellation."""
@@ -455,14 +471,20 @@ class WeberCloudSession:
                 raw = await connection.recv()
                 if not isinstance(raw, bytes):
                     continue
-                message = decode_routed_message(raw)
+                try:
+                    message = decode_routed_message(raw)
+                except WeberCloudSocketError as exc:
+                    # One unusable frame does not make the socket unusable.
+                    self.ignored_messages += 1
+                    LOGGER.debug("Ignored a cloud message: %s", exc)
+                    continue
                 if (
                     message.source_id != self.appliance_id.lower()
                     or message.target_id != self.cloud_client.config.device_id.lower()
                 ):
-                    raise WeberCloudSocketError(
-                        "Cloud socket message was routed to or from an unexpected device."
-                    )
+                    self.ignored_messages += 1
+                    LOGGER.debug("Ignored a cloud message for or from another device")
+                    continue
                 self.received_types = [*self.received_types[-19:], message.type_value]
                 self.received_messages += 1
                 self.received_cook_statuses += message.type_value == 0x80
@@ -486,9 +508,9 @@ class WeberCloudSession:
                 if message.type_value == 0x83:
                     fields = parse_tlv(message.payload)
                     if -1 in fields:
-                        raise WeberCloudSocketError(
-                            "Cloud appliance-status TLV container is malformed."
-                        )
+                        self.ignored_messages += 1
+                        LOGGER.debug("Ignored a malformed appliance status")
+                        continue
                     appliance_status = parse_appliance_status_payload(message.payload)
                     # Preserve each reply's own fields before merging partial statuses.
                     connections = {}
@@ -830,6 +852,8 @@ class WeberCloudSession:
                         self._hub_quiet = True
                         held_status = await self._async_hold_quiet_socket(delay)
                         continue
+                    if self._connection is None and self.error_kind != "credentials":
+                        delay = min(delay, CONNECT_RETRY_LIMIT)
                     await self._async_close_connection()
                 else:
                     continue

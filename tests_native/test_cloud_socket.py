@@ -60,6 +60,9 @@ class FakeCloudClient:
         self.refresh_required = False
         return "token"
 
+    def authenticate(self) -> str:
+        return "fresh-token"
+
     def token_needs_refresh(self) -> bool:
         return self.refresh_required
 
@@ -670,11 +673,11 @@ async def test_repeated_clocked_cook_report_cannot_restore_freshness_after_recon
 
 
 @pytest.mark.asyncio
-async def test_malformed_appliance_tlv_container_fails_before_cache_mutation() -> None:
+async def test_malformed_appliance_tlv_container_is_dropped_before_cache_mutation() -> None:
     valid_frame = tlv(1, b"\x40") + tlv(20, b"\x05")
     malformed_frame = tlv(1, b"\x50") + tlv(20, b"\x01") + bytes((10, 3, 0xAA))
     connection = FakeConnection(
-        [routed(0x83, valid_frame), routed(0x80), routed(0x83, malformed_frame)]
+        [routed(0x83, valid_frame), routed(0x80), routed(0x83, malformed_frame), routed(0x80)]
     )
     session = socket.WeberCloudSession(
         FakeHass(),  # type: ignore[arg-type]
@@ -685,9 +688,9 @@ async def test_malformed_appliance_tlv_container_fails_before_cache_mutation() -
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)):
         valid = await session.async_request_status()
-        with pytest.raises(socket.WeberCloudSocketError, match="TLV container is malformed"):
-            await session.async_request_status()
+        await session.async_request_status()
 
+    assert session.ignored_messages == 1
     assert valid["battery_level"] == 64
     assert valid["fuel_level"] == "low"
     assert session._appliance_status["battery_level"] == 64
@@ -1304,9 +1307,10 @@ async def test_text_frames_are_ignored_and_rejection_is_actionable() -> None:
 
 
 @pytest.mark.asyncio
-async def test_status_rejects_wrong_source_or_target_route() -> None:
+async def test_unusable_messages_are_dropped_without_replacing_the_socket() -> None:
     wrong_source = socket.encode_routed_message("33" * 16, DEVICE_ID, 7, 0x80)
-    connection = FakeConnection([wrong_source])
+    wrong_target = socket.encode_routed_message(APPLIANCE_ID, "33" * 16, 7, 0x80)
+    connection = FakeConnection([wrong_source, wrong_target, b"short", routed(0x80)])
     session = socket.WeberCloudSession(
         FakeHass(),  # type: ignore[arg-type]
         FakeCloudClient(),
@@ -1314,9 +1318,12 @@ async def test_status_rejects_wrong_source_or_target_route() -> None:
         timeout=0.1,
         subscribe_delay=0,
     )
-    with patch.object(socket, "connect", AsyncMock(return_value=connection)):
-        with pytest.raises(socket.WeberCloudSocketError, match="unexpected device"):
-            await session.async_request_status()
+    with patch.object(socket, "connect", AsyncMock(return_value=connection)) as connect:
+        assert (await session.async_request_status())["kind"] == "cook_session_status"
+    connect.assert_awaited_once()
+    assert not connection.closed
+    assert session.ignored_messages == 3
+    assert session.received_cook_statuses == 1
 
 
 @pytest.mark.asyncio
@@ -1363,10 +1370,49 @@ async def test_rejected_wake_or_websocket_upgrade_is_classified() -> None:
         timeout=0.1,
         subscribe_delay=0,
     )
-    rejected_upgrade = socket.InvalidStatus(SimpleNamespace(status_code=401))
-    with patch.object(socket, "connect", AsyncMock(side_effect=rejected_upgrade)) as connect:
+    forbidden_upgrade = socket.InvalidStatus(SimpleNamespace(status_code=403))
+    with patch.object(socket, "connect", AsyncMock(side_effect=forbidden_upgrade)) as connect:
         with pytest.raises(socket.WeberCloudCredentialError, match="rejected"):
             await session.async_request_status()
+    connect.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_revoked_bearer_token_is_replaced_once_before_reporting_rejection() -> None:
+    def session_for(cloud: FakeCloudClient) -> socket.WeberCloudSession:
+        return socket.WeberCloudSession(
+            FakeHass(), cloud, APPLIANCE_ID, timeout=0.1, subscribe_delay=0
+        )
+
+    unauthorized = socket.InvalidStatus(SimpleNamespace(status_code=401))
+    cloud = FakeCloudClient()
+    connection = FakeConnection([routed(0x80)])
+    with patch.object(
+        socket, "connect", AsyncMock(side_effect=[unauthorized, connection])
+    ) as connect:
+        await session_for(cloud).async_request_status()
+    assert [args.kwargs["additional_headers"] for args in connect.await_args_list] == [
+        {"Authorization": "Bearer token"},
+        {"Authorization": "Bearer fresh-token"},
+    ]
+
+    unavailable = socket.InvalidStatus(SimpleNamespace(status_code=503))
+    for second, expected in (
+        (unauthorized, socket.WeberCloudCredentialError),
+        (unavailable, socket.InvalidStatus),
+    ):
+        with patch.object(
+            socket, "connect", AsyncMock(side_effect=[unauthorized, second])
+        ) as connect:
+            with pytest.raises(expected):
+                await session_for(FakeCloudClient()).async_request_status()
+        assert connect.await_count == 2
+
+    cloud = FakeCloudClient()
+    cloud.authenticate = MagicMock(side_effect=WeberCloudAuthError("HTTP 403"))
+    with patch.object(socket, "connect", AsyncMock(side_effect=unauthorized)) as connect:
+        with pytest.raises(socket.WeberCloudCredentialError, match="rejected"):
+            await session_for(cloud).async_request_status()
     connect.assert_awaited_once()
 
 

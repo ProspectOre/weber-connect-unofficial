@@ -22,6 +22,8 @@ MESSAGE_VERSION = 11
 PAIRING_REQUEST = 0x0A
 PAIRING_RESPONSE = 0x85
 HANDSHAKE_GREETING = 0x70
+HANDSHAKE_REQUIRED = 0xF0
+PAIRING_REQUIRED = 0xF1
 HANDSHAKE_SUCCESS = 0xF2
 FETCH_CAPABILITIES = 0x0E
 MAX_DISPLAY_NAME_BYTES = 32
@@ -183,7 +185,8 @@ class SiLabsExchange:
         self.state = ExchangeState.PAIRED
 
     def handshake_greeting(self, sequence: int) -> bytes:
-        if self.state is not ExchangeState.PAIRED:
+        # A controller can ask for the greeting again before it answers.
+        if self.state not in (ExchangeState.PAIRED, ExchangeState.HANDSHAKING):
             raise SiLabsSecurityError("A confirmed pairing is required for the handshake.")
         self.state = ExchangeState.HANDSHAKING
         return build_outgoing_frame(

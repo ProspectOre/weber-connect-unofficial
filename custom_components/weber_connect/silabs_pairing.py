@@ -13,13 +13,21 @@ from .models import PairingResult
 from .pairing_storage import SiLabsCredentials
 from .saber_frames import parse_tlv
 from .silabs_frames import parse_incoming_frame
-from .silabs_secure import HANDSHAKE_SUCCESS, ExchangeState, SiLabsExchange, SiLabsSecurityError
+from .silabs_secure import (
+    HANDSHAKE_REQUIRED,
+    HANDSHAKE_SUCCESS,
+    PAIRING_REQUIRED,
+    ExchangeState,
+    SiLabsExchange,
+    SiLabsSecurityError,
+)
 from .support import SupportEvent
 
 _LOGGER = logging.getLogger(__name__)
 
 MAX_RESPONSES = 128
 HANDSHAKE_TIMEOUT = 10.0
+MAX_GREETINGS = 3
 CAPABILITIES_TIMEOUT = 10.0
 INCOMING_CAPABILITIES = 0x88
 
@@ -58,27 +66,45 @@ async def async_negotiate(
     """Prove possession of paired keys before decoding capability responses."""
 
     _LOGGER.debug("Waiting for SiLabs authenticated handshake")
-    async with asyncio.timeout(HANDSHAKE_TIMEOUT):
-        await channel.async_write(exchange.handshake_greeting(sequence))
-        if progress_callback is not None:
-            progress_callback(SupportEvent.HANDSHAKE)
+    greetings = 0
+    greet_again = False
+    pairing_required = False
 
-        # A short EP acknowledgement can prompt the encrypted capabilities read.
-        # It cannot authenticate the peer or supply a negotiated version.
-        def handshake(raw: bytes) -> bool:
-            if raw == bytes((HANDSHAKE_SUCCESS,)):
-                return fresh_pairing
-            frame = parse_incoming_frame(raw)
-            if not frame.encrypted:
-                return fresh_pairing and frame.body == bytes(
-                    (exchange.message_version, HANDSHAKE_SUCCESS)
-                )
+    # A short EP acknowledgement can prompt the encrypted capabilities read.
+    # It cannot authenticate the peer or supply a negotiated version.
+    def handshake(raw: bytes) -> bool:
+        nonlocal greet_again, pairing_required
+        if raw == bytes((HANDSHAKE_SUCCESS,)):
+            return fresh_pairing
+        frame = parse_incoming_frame(raw)
+        if frame.encrypted:
             return exchange.accept_handshake(raw, ignore_unrelated=True) is not None
+        kind = frame.body[1] if len(frame.body) == 2 else None
+        if kind == HANDSHAKE_REQUIRED and greetings < MAX_GREETINGS:
+            greet_again = True
+            return True
+        # This reply is not authenticated, so it only explains a later timeout.
+        pairing_required = pairing_required or kind == PAIRING_REQUIRED
+        return fresh_pairing and frame.body == bytes((exchange.message_version, HANDSHAKE_SUCCESS))
 
-        await _receive(channel, handshake, HANDSHAKE_TIMEOUT)
+    try:
+        async with asyncio.timeout(HANDSHAKE_TIMEOUT):
+            while not greetings or greet_again:
+                greet_again = False
+                await channel.async_write(exchange.handshake_greeting(sequence + greetings))
+                greetings += 1
+                if progress_callback is not None and greetings == 1:
+                    progress_callback(SupportEvent.HANDSHAKE)
+                await _receive(channel, handshake, HANDSHAKE_TIMEOUT)
+    except TimeoutError:
+        if pairing_required:
+            raise SiLabsSecurityError(
+                "The controller no longer recognizes this pairing. Pair it again."
+            ) from None
+        raise
     _LOGGER.debug("SiLabs greeting answered, requesting authenticated capabilities")
     async with asyncio.timeout(CAPABILITIES_TIMEOUT):
-        await channel.async_write(exchange.capabilities_request(sequence + 1))
+        await channel.async_write(exchange.capabilities_request(sequence + greetings))
         if progress_callback is not None:
             progress_callback(SupportEvent.CAPABILITIES)
         capabilities: dict[str, int] = {}

@@ -184,6 +184,14 @@ def test_failed_quiet_socket_still_waits_for_the_whole_delay() -> None:
     )
 
 
+def test_unreachable_relay_is_retried_every_ten_seconds_at_most() -> None:
+    run = _simulate(120, [1], losses=(5,), fail_after=1)
+    assert run.relay.connected_at == [0]
+    waits = [later - earlier for earlier, later in zip(run.errors, run.errors[1:], strict=False)]
+    assert waits[:4] == pytest.approx([1, 2, 5, 10])
+    assert waits[4:] == pytest.approx([10] * len(waits[4:]))
+
+
 def test_wake_ends_the_quiet_hold_at_once() -> None:
     silent = _simulate(300, [1])
     wake_at = silent.errors[4] + 5
