@@ -1,7 +1,12 @@
 # Changelog
 
-## 3.3.0rc18 — Quieter device Activity
+## 3.3.0rc18 — Quieter Activity and calmer cloud recovery
 
+- Keep listening to a hub that goes quiet instead of closing the connection at
+  once, and send it fewer requests until it reports again.
+- Wait up to 15 seconds for the hub to appear before pairing reports that it is
+  unreachable. This helps just after you close the Weber app or turn off a
+  phone's Bluetooth.
 - Turn the **Last successful update** sensor off by default on new entries.
   Home Assistant ignores a logbook exclusion for the live Activity list on a
   device page, so the sensor added an entry with every report. Existing entries
