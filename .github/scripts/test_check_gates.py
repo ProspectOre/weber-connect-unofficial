@@ -39,40 +39,72 @@ call="${0##*/} $*"
 echo "$call" >> "$CALLS"
 [ "$call" != "$FAIL" ]
 """
-# Exact text each job must hold. A step's block ends where the next one starts,
-# so an added `if:` or a changed command no longer matches.
+# Whole steps each job must hold, with action pins replaced by `PIN`. An added
+# `if:` or `continue-on-error:`, or a changed command, no longer matches.
 STEPS = {
     "matrix": (
-        "      - name: Check that no CI gate was dropped\n"
-        "        run: python3 -B -m unittest discover -s .github/scripts -p test_check_gates.py\n",
+        "- name: Check that no CI gate was dropped\n"
+        "        run: python3 -B -m unittest discover -s .github/scripts -p test_check_gates.py",
     ),
     "validate": (
-        "      - name: Run every check\n        run: bash scripts/check.sh\n",
-        "      - if: matrix.lane == 'minimum'\n        name: Lint workflows\n",
-        '          "$GOBIN/actionlint"\n',
+        "- name: Run every check\n        run: bash scripts/check.sh",
+        "- if: matrix.lane == 'minimum'\n"
+        "        name: Lint workflows\n"
+        "        env:\n"
+        "          GOBIN: ${{ runner.temp }}/bin\n"
+        "        run: |\n"
+        "          go install github.com/rhysd/actionlint/cmd/actionlint@PIN\n"
+        '          "$GOBIN/actionlint"',
     ),
-    "latest-smoke": ("        run: python scripts/ha_compatibility.py smoke\n",),
-    "attribution": ("        run: python3 .github/scripts/attribution.py\n",),
-    "hassfest": ("      - uses: home-assistant/actions/hassfest@",),
-    "hacs": ("      - uses: hacs/action@",),
-    "ci": tuple(
-        f'          test "${result}" = success\n'
-        for result in ("MATRIX", "VALIDATE", "LATEST_SMOKE", "HASSFEST", "HACS")
+    "latest-smoke": (
+        "- name: Run import and pure-protocol smoke\n"
+        "        run: python scripts/ha_compatibility.py smoke",
     ),
+    "attribution": (
+        "- name: Check for AI attribution\n        run: python3 .github/scripts/attribution.py",
+    ),
+    "hassfest": ("- uses: home-assistant/actions/hassfest@PIN",),
+    "hacs": ("- uses: hacs/action@PIN\n        with:\n          category: integration",),
 }
+# The job whose result is the required check, up to its shell script, and the
+# results that script must assert.
+REQUIRED = """- name: Require every release gate
+        if: ${{ !fromJSON(env.RECHECK) }}
+        env:
+          ATTRIBUTION: ${{ needs.attribution.result }}
+          MATRIX: ${{ needs.matrix.result }}
+          VALIDATE: ${{ needs.validate.result }}
+          LATEST_SMOKE: ${{ needs.latest-smoke.result }}
+          HASSFEST: ${{ needs.hassfest.result }}
+          HACS: ${{ needs.hacs.result }}
+          EVENT: ${{ github.event_name }}
+        run: |
+"""
+ASSERTS = (
+    '          if [ "$EVENT" = pull_request ]; then test "$ATTRIBUTION" = success; fi\n',
+    '          test "$MATRIX" = success\n',
+    '          test "$VALIDATE" = success\n',
+    '          test "$LATEST_SMOKE" = success\n',
+    '          test "$HASSFEST" = success\n',
+    '          test "$HACS" = success\n',
+)
 
 
 def ci_errors(workflow):
     """Return what the workflow no longer runs unconditionally."""
+    workflow = re.sub(r"@[0-9a-f]{40}\b", "@PIN", workflow)
     parts = re.split(r"^  ([\w-]+):\n", workflow[workflow.index("\njobs:\n") :], flags=re.M)
     jobs = dict(zip(parts[1::2], parts[2::2], strict=True))
     errors = []
-    for name, blocks in STEPS.items():
-        for block in blocks:
-            _, found, rest = jobs.get(name, "").partition(block)
-            whole_step = block.startswith("      - name:")
-            if not found or (whole_step and rest.strip() and not rest.startswith("      - ")):
-                errors.append(f"{name}: missing or changed: {block.strip()}")
+    for name, steps in STEPS.items():
+        found = [
+            re.sub(r"^ *#.*\n?", "", step, flags=re.M).strip()
+            for step in re.split(r"^      (?=- )", jobs.get(name, ""), flags=re.M)
+        ]
+        errors += [f"{name}: missing or changed: {step}" for step in steps if step not in found]
+    _, _, script = jobs.get("ci", "").partition(REQUIRED)
+    script = script.partition("\n      - ")[0] + "\n"
+    errors += [f"ci: no longer asserts: {line.strip()}" for line in ASSERTS if line not in script]
     for name in ("validate", "latest-smoke"):
         if re.search(r"^    if:", jobs.get(name, ""), re.M):
             errors.append(f"{name}: must not be conditional")
@@ -115,19 +147,27 @@ class CheckGatesTest(unittest.TestCase):
         self.assertEqual(ci_errors(self.workflow), [])
 
     def test_a_dropped_or_softened_ci_gate_is_caught(self):
+        workflow = re.sub(r"@[0-9a-f]{40}\b", "@PIN", self.workflow)
         run = "        run: bash scripts/check.sh\n"
-        changes = {
-            "fast": (run, "        run: bash scripts/check.sh --fast\n"),
-            "ignored": (run, "        run: bash scripts/check.sh || true\n"),
-            "step if": (run, run + "        if: github.event_name == 'push'\n"),
-            "step continue": (run, run + "        continue-on-error: true\n"),
-            "job if": ("  validate:\n", "  validate:\n    if: github.event_name == 'push'\n"),
-        }
-        changes |= {block: (block, "") for blocks in STEPS.values() for block in blocks}
-        for name, (old, new) in changes.items():
-            with self.subTest(change=name):
-                self.assertIn(old, self.workflow)
-                self.assertNotEqual(ci_errors(self.workflow.replace(old, new, 1)), [])
+        changes = [
+            (run, "        run: bash scripts/check.sh --fast\n"),
+            (run, "        run: bash scripts/check.sh || true\n"),
+            (run, run + "        continue-on-error: true\n"),
+            ("  validate:\n", "  validate:\n    if: false\n"),
+            (REQUIRED, REQUIRED.replace("!fromJSON(env.RECHECK)", "false")),
+            *((line, "") for line in ASSERTS),
+        ]
+        for step in (step for steps in STEPS.values() for step in steps):
+            first, _, rest = step.partition("\n")
+            changes += [
+                (step, "- run: true"),
+                (step, step + "\n        if: false"),
+                (step, f"{first}\n        if: false\n{rest}"),
+            ]
+        for old, new in changes:
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, workflow)
+                self.assertNotEqual(ci_errors(workflow.replace(old, new, 1)), [])
 
     def test_check_sh_runs_every_gate(self):
         result, calls = run_check(self.script)
