@@ -254,6 +254,9 @@ SENSORS: tuple[WeberSensorDescription, ...] = (
         translation_key="last_successful_update",
         device_class=SensorDeviceClass.TIMESTAMP,
         icon="mdi:clock-check-outline",
+        # Every report changes this timestamp. A device's live Activity list
+        # ignores the logbook exclude setting, so an enabled sensor floods it.
+        entity_registry_enabled_default=False,
         value_fn=_timestamp_value,
     ),
 )

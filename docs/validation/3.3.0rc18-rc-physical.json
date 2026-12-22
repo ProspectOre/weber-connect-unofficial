@@ -1,0 +1,16 @@
+{
+  "candidate": "3.3.0rc18",
+  "release_channel": "prerelease",
+  "evidence_date": "2026-12-22",
+  "runtime_sha256": "7ce130677b3c3953ea274f6187e48ae5d0243c698fa1d53eb5336b02b68f97e9",
+  "identifiers": "redacted",
+  "status": "pending_hardware_validation",
+  "verified": {},
+  "pending": [
+    "Repeat every physical acceptance check and the one-hour endurance run on this runtime.",
+    "Confirm the live Activity list on a device page after turning off Last successful update on an existing entry.",
+    "Distinguish Hub LAN reachability from relay delivery during a cook-report gap. Complete remaining product-specific hardware trials."
+  ],
+  "instructions": "docs/validation/3.3.0rc18-readiness.md",
+  "product_matrix": "docs/product-compatibility.md"
+}

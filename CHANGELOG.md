@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.3.0rc18 — Quieter device Activity
+
+- Turn the **Last successful update** sensor off by default on new entries.
+  Home Assistant ignores a logbook exclusion for the live Activity list on a
+  device page, so the sensor added an entry with every report. Existing entries
+  keep their current setting. To stop the entries there, open the sensor's
+  settings and turn off **Enabled**. **Reading status** still shows whether
+  readings are arriving, and other sensors still give the last update time
+  during an interruption.
+
 ## 3.3.0rc17 — Bluetooth discovery, pairing and cooking status
 
 - Correct the Wi-Fi setup and recovery instructions for the Samsung app, which

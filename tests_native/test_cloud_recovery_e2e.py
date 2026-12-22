@@ -168,3 +168,52 @@ async def test_quiet_relay_expires_probe_recovers_and_reloads_same_entry(hass) -
         assert silent_relay.closed is True
         assert recovered_relay.closed is True
         assert not reloaded_relay.closed
+
+
+@pytest.mark.parametrize("registered_before_upgrade", [False, True])
+async def test_last_update_sensor_is_opt_in_and_keeps_an_existing_choice(
+    hass, registered_before_upgrade: bool
+) -> None:
+    address = "AA:BB:CC:DD:EE:FF"
+    unique_id = f"{address}_last_successful_update"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Connect Smart Grilling Hub",
+        unique_id=address,
+        data={
+            "address": address,
+            CONF_COMPANION_ID: DEVICE_ID,
+            CONF_CLOUD_PASSWORD: "test-password",
+            CONF_APPLIANCE_ID: APPLIANCE_ID,
+            CONF_MESSAGE_VERSION: 10,
+        },
+    )
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    if registered_before_upgrade:
+        registry.async_get_or_create("sensor", DOMAIN, unique_id, config_entry=entry)
+
+    relay = _ScriptedConnection([_connected_status(), _probe_report(25)])
+    with (
+        patch(
+            "custom_components.weber_connect.coordinator.WeberCloudClient",
+            _ScriptedCloudClient,
+        ),
+        patch(
+            "custom_components.weber_connect.weber_cloud_socket.connect",
+            AsyncMock(return_value=relay),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        probe_id = registry.async_get_entity_id("sensor", DOMAIN, f"{address}_probe_1_temperature")
+        await _wait_for_state(hass, probe_id, "25.0")
+
+        entity_id = registry.async_get_entity_id("sensor", DOMAIN, unique_id)
+        disabled_by = registry.async_get(entity_id).disabled_by
+        if registered_before_upgrade:
+            assert disabled_by is None
+            assert hass.states.get(entity_id) is not None
+        else:
+            assert disabled_by is er.RegistryEntryDisabler.INTEGRATION
+            assert hass.states.get(entity_id) is None
+        assert await hass.config_entries.async_unload(entry.entry_id)
