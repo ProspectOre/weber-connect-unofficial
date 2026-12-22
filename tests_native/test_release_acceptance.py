@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -367,3 +368,20 @@ def test_integration_cannot_bypass_home_assistant_bluetooth_or_storage(
     with pytest.raises(SystemExit):
         release.check_privacy_and_scope()
     assert "custom_components/weber_connect/bypass.py" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", ["mypy", "bandit", "pip-audit"])
+def test_release_requires_each_check_sh_gate_to_run(monkeypatch, tmp_path, tool):
+    for name in (".github/workflows/ci.yml", "scripts/check.sh"):
+        (tmp_path / name).parent.mkdir(parents=True)
+        shutil.copy(release.ROOT / name, tmp_path / name)
+    monkeypatch.setattr(release, "ROOT", tmp_path)
+    release.check_workflows()
+
+    script = tmp_path / "scripts" / "check.sh"
+    text = script.read_text(encoding="utf-8")
+    disabled = re.sub(rf'^  (step "[^"]+" {tool} )', r"  # \1", text, flags=re.MULTILINE)
+    assert disabled != text
+    script.write_text(disabled, encoding="utf-8")
+    with pytest.raises(SystemExit):
+        release.check_workflows()

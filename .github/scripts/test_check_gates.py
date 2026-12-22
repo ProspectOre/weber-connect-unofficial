@@ -66,9 +66,10 @@ STEPS = {
     "hassfest": ("- uses: home-assistant/actions/hassfest@PIN",),
     "hacs": ("- uses: hacs/action@PIN\n        with:\n          category: integration",),
 }
-# The job whose result is the required check, up to its shell script, and the
-# results that script must assert.
-REQUIRED = """- name: Require every release gate
+# The steps that decide the required check, whole, so an early exit is a change.
+STEPS["ci"] = (
+    """\
+- name: Require every release gate
         if: ${{ !fromJSON(env.RECHECK) }}
         env:
           ATTRIBUTION: ${{ needs.attribution.result }}
@@ -79,14 +80,28 @@ REQUIRED = """- name: Require every release gate
           HACS: ${{ needs.hacs.result }}
           EVENT: ${{ github.event_name }}
         run: |
-"""
-ASSERTS = (
-    '          if [ "$EVENT" = pull_request ]; then test "$ATTRIBUTION" = success; fi\n',
-    '          test "$MATRIX" = success\n',
-    '          test "$VALIDATE" = success\n',
-    '          test "$LATEST_SMOKE" = success\n',
-    '          test "$HASSFEST" = success\n',
-    '          test "$HACS" = success\n',
+          echo "attribution: $ATTRIBUTION"
+          echo "matrix resolution: $MATRIX"
+          echo "native integration matrix: $VALIDATE"
+          echo "latest Home Assistant smoke: $LATEST_SMOKE"
+          echo "hassfest: $HASSFEST"
+          echo "hacs: $HACS"
+          if [ "$EVENT" = pull_request ]; then test "$ATTRIBUTION" = success; fi
+          test "$MATRIX" = success
+          test "$VALIDATE" = success
+          test "$LATEST_SMOKE" = success
+          test "$HASSFEST" = success
+          test "$HACS" = success""",
+    """\
+- name: Require attribution and the last code run for this head
+        if: ${{ fromJSON(env.RECHECK) }}
+        env:
+          ATTRIBUTION: ${{ needs.attribution.result }}
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$ATTRIBUTION" = success
+          .github/scripts/last-code-run.sh ci""",
 )
 
 
@@ -102,9 +117,8 @@ def ci_errors(workflow):
             for step in re.split(r"^      (?=- )", jobs.get(name, ""), flags=re.M)
         ]
         errors += [f"{name}: missing or changed: {step}" for step in steps if step not in found]
-    _, _, script = jobs.get("ci", "").partition(REQUIRED)
-    script = script.partition("\n      - ")[0] + "\n"
-    errors += [f"ci: no longer asserts: {line.strip()}" for line in ASSERTS if line not in script]
+    if "\n    if: always()\n" not in jobs.get("ci", ""):
+        errors.append("ci: must run after a failed or skipped job")
     for name in ("validate", "latest-smoke"):
         if re.search(r"^    if:", jobs.get(name, ""), re.M):
             errors.append(f"{name}: must not be conditional")
@@ -153,9 +167,10 @@ class CheckGatesTest(unittest.TestCase):
             (run, "        run: bash scripts/check.sh --fast\n"),
             (run, "        run: bash scripts/check.sh || true\n"),
             (run, run + "        continue-on-error: true\n"),
+            ("    if: always()\n", ""),
             ("  validate:\n", "  validate:\n    if: false\n"),
-            (REQUIRED, REQUIRED.replace("!fromJSON(env.RECHECK)", "false")),
-            *((line, "") for line in ASSERTS),
+            ('          test "$MATRIX"', '          exit 0\n          test "$MATRIX"'),
+            ('          test "$HACS" = success', ""),
         ]
         for step in (step for steps in STEPS.values() for step in steps):
             first, _, rest = step.partition("\n")
