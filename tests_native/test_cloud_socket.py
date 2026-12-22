@@ -153,7 +153,11 @@ async def test_legacy_cloud_version_recovers_v11_entry_on_normal_reconnect(
     assert updates == ["cook_session_status"]
     assert session.message_version == 10
     for connection, version in [(first, 11), (replacement, 10)]:
-        assert assert_telemetry_requests(connection) == [0x0E, 0x05, 0x07] * 2
+        # A silent hub gets the short read set on the next connection.
+        quiet = reply is None and connection is replacement
+        assert assert_telemetry_requests(connection) == (
+            [0x05, 0x07] if quiet else [0x0E, 0x05, 0x07] * 2
+        )
         assert {
             socket.decode_routed_message(frame).message_version for frame in connection.sent
         } == {version}
@@ -787,9 +791,8 @@ async def test_established_poll_renews_read_only_subscription_once_on_same_socke
     assert len(session.receive_timeouts) == 1
     assert all(row["cook_statuses_before_timeout"] == 0 for row in session.receive_timeouts)
     requests = assert_telemetry_requests(first)
-    assert requests.count(0x0E) == 4
-    assert requests.count(0x07) == 5
-    assert requests.count(0x05) == 5
+    # The bootstrap, one poll, then a renewal without the capability reads.
+    assert requests == [0x0E, 0x05, 0x07] * 2 + [0x07, 0x05] + [0x05, 0x07]
 
 
 @pytest.mark.asyncio

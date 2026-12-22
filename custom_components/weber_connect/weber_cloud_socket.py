@@ -7,6 +7,7 @@ import logging
 import ssl
 import struct
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -61,6 +62,13 @@ SUBSCRIPTION_REQUESTS = (
     (0x05, b""),
     (0x07, b""),
 )
+# While the hub is silent, repeating the whole bootstrap on every renewal and
+# replacement multiplies the load on a hub that is not answering. Ask only for
+# current status, and stay near the healthy rate of one status pair every ten
+# seconds. A new socket always asks for at least the cook status.
+QUIET_SUBSCRIPTION_REQUESTS = ((0x05, b""), (0x07, b""))
+QUIET_REQUEST_WINDOW = 60.0
+QUIET_REQUESTS_PER_WINDOW = 12
 
 StatusCallback = Callable[[dict[str, Any]], None]
 ErrorCallback = Callable[[str], None]
@@ -186,6 +194,9 @@ class WeberCloudSession:
         self.duplicate_cook_statuses = 0
         self._last_clocked_cook_report: RoutedMessage | None = None
         self.sent_requests = 0
+        self._request_times: deque[float] = deque(maxlen=QUIET_REQUESTS_PER_WINDOW)
+        # True from an unanswered read until the next cook report.
+        self._hub_quiet = False
         self.last_failure_phase: str | None = None
         self.receive_timeouts: list[dict[str, Any]] = []
         self._receive_window_types: list[int] = []
@@ -372,12 +383,23 @@ class WeberCloudSession:
             self.last_failure_phase = "send"
             raise
         self.sent_requests += 1
+        self._request_times.append(asyncio.get_running_loop().time())
         return sequence
+
+    def _quiet_requests_left(self) -> int:
+        """Return how many more reads a silent hub should be sent right now."""
+
+        oldest = asyncio.get_running_loop().time() - QUIET_REQUEST_WINDOW
+        recent = sum(moment > oldest for moment in self._request_times)
+        return QUIET_REQUESTS_PER_WINDOW - recent
 
     async def _async_subscribe(self) -> None:
         """Initialize telemetry using only capability and current-status reads."""
 
-        for type_value, payload in SUBSCRIPTION_REQUESTS:
+        requests: tuple[tuple[int, bytes], ...] = SUBSCRIPTION_REQUESTS
+        if self._hub_quiet:
+            requests = QUIET_SUBSCRIPTION_REQUESTS[: max(1, self._quiet_requests_left())]
+        for type_value, payload in requests:
             await self._async_send(type_value, payload, message_version=self.message_version)
             if self.subscribe_delay:
                 await asyncio.sleep(self.subscribe_delay)
@@ -401,6 +423,7 @@ class WeberCloudSession:
             return await self._async_receive_status_once(connection, timeout)
         except TimeoutError:
             self.last_failure_phase = "status_window_timeout"
+            self._hub_quiet = True
             self.receive_timeouts = [
                 *self.receive_timeouts[-4:],
                 {
@@ -578,6 +601,7 @@ class WeberCloudSession:
                         self._recovery_started_at = None
                     self._last_clocked_cook_report = message if clocked else None
                     self._last_cook_status_at = asyncio.get_running_loop().time()
+                    self._hub_quiet = False
                     return {
                         **cook_status,
                         **{
@@ -606,20 +630,34 @@ class WeberCloudSession:
                 while True:
                     try:
                         if renew_subscription:
+                            # Sending fewer reads must not shorten the time a
+                            # late report has to arrive on this socket.
+                            renewal_deadline = (
+                                asyncio.get_running_loop().time()
+                                + self.subscribe_delay * len(SUBSCRIPTION_REQUESTS)
+                                + POST_RENEWAL_POLL_TIMEOUT
+                            )
                             connections = self._receive_window_connections
-                            if connections and connections[-1] == {
-                                "cloud": "connected",
-                                "wifi": "connected",
-                            }:
-                                # This socket still delivers appliance status.
-                                # Ask only for the missing cook report before reconnecting.
-                                await self._async_send(0x05, message_version=self.message_version)
-                                self.cook_only_retries += 1
-                                return await self._async_receive_status(POST_RENEWAL_POLL_TIMEOUT)
-                            self._subscribed = False
-                            await self._async_subscribe()
-                            self.subscription_renewals += 1
-                            return await self._async_receive_status(POST_RENEWAL_POLL_TIMEOUT)
+                            if self._quiet_requests_left():
+                                if connections and connections[-1] == {
+                                    "cloud": "connected",
+                                    "wifi": "connected",
+                                }:
+                                    # This socket still delivers appliance status. Ask
+                                    # only for the missing cook report before reconnecting.
+                                    await self._async_send(
+                                        0x05, message_version=self.message_version
+                                    )
+                                    self.cook_only_retries += 1
+                                    return await self._async_receive_status(
+                                        POST_RENEWAL_POLL_TIMEOUT
+                                    )
+                                self._subscribed = False
+                                await self._async_subscribe()
+                                self.subscription_renewals += 1
+                            return await self._async_receive_status(
+                                renewal_deadline - asyncio.get_running_loop().time()
+                            )
                         return await self._async_request_status_once()
                     except TimeoutError:
                         if request_window.expired():
@@ -744,6 +782,7 @@ class WeberCloudSession:
         """Keep the socket alive and publish status at the live cadence."""
 
         delay_index = 0
+        held_status: dict[str, Any] | None = None
         try:
             while not self._closed:
                 # Preserve a wake request that arrives while network I/O is in
@@ -752,7 +791,10 @@ class WeberCloudSession:
                 started = asyncio.get_running_loop().time()
                 previous_connection = self._connection
                 try:
-                    status = await self.async_request_status()
+                    # A report that arrived while a quiet socket was held open is
+                    # as good as a poll reply, so do not ask for another one.
+                    status = held_status or await self.async_request_status()
+                    held_status = None
                     self.error_kind = "connection"
                     status_callback(status)
                     # A replacement can deliver its first report after the old
@@ -781,9 +823,14 @@ class WeberCloudSession:
                     error_callback(
                         f"Weber Cloud connection failed ({self.last_error_type}): {detail}"
                     )
-                    await self._async_close_connection()
                     delay = RECONNECT_DELAYS[min(delay_index, len(RECONNECT_DELAYS) - 1)]
                     delay_index += 1
+                    if isinstance(exc, TimeoutError) and self._connection is not None:
+                        # The hub was silent, but the socket did not fail.
+                        self._hub_quiet = True
+                        held_status = await self._async_hold_quiet_socket(delay)
+                        continue
+                    await self._async_close_connection()
                 else:
                     continue
                 try:
@@ -792,6 +839,35 @@ class WeberCloudSession:
                     pass
         finally:
             await self.async_close()
+
+    async def _async_hold_quiet_socket(self, delay: float) -> dict[str, Any] | None:
+        """Keep listening on a quiet socket until its replacement is due.
+
+        The hub can keep pushing cook reports while it leaves reads unanswered.
+        Closing first would discard any report sent during the reconnect delay.
+        Return a report that arrives in time. Otherwise close the socket when
+        the delay ends, so a dead one is never kept longer than the backoff.
+        """
+
+        deadline = asyncio.get_running_loop().time() + delay
+        receiver = asyncio.create_task(self._async_receive_status(delay + 1))
+        wake = asyncio.create_task(self._wake.wait())
+        try:
+            await asyncio.wait((receiver, wake), timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+            if receiver.done():
+                try:
+                    return receiver.result()
+                except Exception:
+                    LOGGER.debug("The quiet cloud socket failed", exc_info=True)
+            await self._async_close_connection()
+            # A socket that fails early must not shorten the backoff.
+            remaining = deadline - asyncio.get_running_loop().time()
+            await asyncio.wait((wake,), timeout=max(0.0, remaining))
+            return None
+        finally:
+            receiver.cancel()
+            wake.cancel()
+            await asyncio.gather(receiver, wake, return_exceptions=True)
 
     async def _async_listen_until_poll(self, delay: float, status_callback: StatusCallback) -> None:
         """Consume unsolicited frames between polls without overlapping readers.
