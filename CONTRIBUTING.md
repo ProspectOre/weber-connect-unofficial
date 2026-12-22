@@ -34,7 +34,8 @@ release and support checks, the dependency audit, and the agent-text and
 delivery-contract checks, and prints only the failing steps' output.
 `--fast` skips the slow half; the cloud Stop hook runs that.
 
-Hassfest and HACS validation run in GitHub Actions.
+CI runs the same script on each supported Home Assistant version. Hassfest and
+HACS validation run only in GitHub Actions.
 
 ## CI routing
 

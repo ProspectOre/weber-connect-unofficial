@@ -7,8 +7,8 @@
 # only the failing steps' output on failure.
 #
 # Run the full check in a Python 3.14 environment with a CI lane's packages installed
-# (see CONTRIBUTING.md) and jq on PATH. CI runs the same commands per Home
-# Assistant lane from ci.yml, plus Hassfest and HACS.
+# (see CONTRIBUTING.md) and jq on PATH. CI runs this script on every supported Home
+# Assistant version; .github/scripts/test_check_gates.py fails if a gate is dropped.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 fast=0
@@ -50,7 +50,7 @@ if [ "$fast" = 0 ]; then
     pytest -q --asyncio-mode=auto tests_native --cov=custom_components/weber_connect --cov-branch \
     --cov-report=term-missing --cov-fail-under=100
   step "dependency audit" pip-audit --requirement requirements-runtime.txt --no-deps --disable-pip
-  step "delivery contract tests" python3 -B -m unittest discover -s .github/scripts -p test_delivery_contract.py
+  step "contract and gate tests" python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
 fi
 
 if [ ${#failed[@]} -gt 0 ]; then
