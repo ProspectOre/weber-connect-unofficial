@@ -838,6 +838,11 @@ async def test_connect_explains_why_no_proxy_can_reach_the_hub() -> None:
             "async_address_reachability_diagnostics",
             return_value="The active proxy last saw it five minutes ago.",
         ) as diagnostics,
+        patch.object(
+            transport.bluetooth,
+            "async_process_advertisements",
+            AsyncMock(side_effect=TimeoutError),
+        ) as wait,
     ):
         with pytest.raises(transport.WeberBluetoothError, match="five minutes ago"):
             await transport._connect(SimpleNamespace(), ADDRESS)
@@ -847,6 +852,33 @@ async def test_connect_explains_why_no_proxy_can_reach_the_hub() -> None:
         ADDRESS,
         transport.bluetooth.BluetoothReachabilityIntent.CONNECTION,
     )
+    assert wait.await_args.args[-1] == transport.ADVERTISEMENT_WAIT_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_connect_waits_for_a_hub_that_starts_advertising() -> None:
+    device = SimpleNamespace(address=ADDRESS, name="Hub")
+    client = FakeClient()
+    routes = [None, None, device, device]
+
+    async def advertise(_hass, callback, matcher, mode, _timeout) -> None:
+        assert matcher == {"address": ADDRESS, "connectable": True}
+        assert mode is transport.bluetooth.BluetoothScanningMode.ACTIVE
+        # An advertisement without a connectable route must not end the wait.
+        assert callback(SimpleNamespace()) is False
+        assert callback(SimpleNamespace()) is True
+
+    with (
+        patch.object(
+            transport.bluetooth,
+            "async_ble_device_from_address",
+            side_effect=lambda *_args, **_kwargs: routes.pop(0),
+        ),
+        patch.object(transport.bluetooth, "async_process_advertisements", advertise),
+        patch.object(transport, "establish_connection", AsyncMock(return_value=client)) as connect,
+    ):
+        assert await transport._connect(SimpleNamespace(), ADDRESS) is client
+    assert connect.await_args.args[1] is device
 
 
 @pytest.mark.asyncio

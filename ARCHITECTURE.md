@@ -63,6 +63,9 @@ Home Assistant retains no credential after the flow is discarded.
   errors use the same error callback and retry path so one bad update cannot
   silently end the background task. Their original exception type and message
   remain in the reported failure for diagnosis.
+- Setup waits up to 15 seconds for a connectable Bluetooth advertisement before
+  it reports the hub unreachable. A hub that was just switched on, or just
+  released by the Weber app, may not be visible yet.
 - Local Bluetooth is used only for physically confirmed setup. Null-session
   status frames are structurally checksummed but not peer-authenticated, so
   they are never published as Home Assistant telemetry.

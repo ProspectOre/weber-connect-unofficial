@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from bleak import BleakClient
+from bleak.backends.device import BLEDevice
 from bleak.exc import BleakCharacteristicNotFoundError, BleakError
 from bleak_retry_connector import (
     BleakClientWithServiceCache,
@@ -57,6 +58,9 @@ from .transport_family import (
 
 _LOGGER = logging.getLogger(__name__)
 CONNECTION_TIMEOUT = 30.0
+# A hub that was just switched on, or just released by the Weber app, can take
+# several seconds to advertise again. Setup waits this long before giving up.
+ADVERTISEMENT_WAIT_SECONDS = 15
 HANDSHAKE_RESPONSE_TIMEOUT = 10.0
 PAIRING_RESPONSE_TYPES = frozenset({0x85, 0x87, 0xF0, 0xF1, 0xF2})
 MAX_PAIRING_NOTIFICATIONS = 8
@@ -209,6 +213,27 @@ def _notification_callback(
     return notify
 
 
+async def _async_wait_for_device(hass: HomeAssistant, address: str) -> BLEDevice | None:
+    """Return the hub's connectable route, waiting briefly for an advertisement."""
+
+    def current_route() -> BLEDevice | None:
+        return bluetooth.async_ble_device_from_address(hass, address, connectable=True)
+
+    if (device := current_route()) is not None:
+        return device
+    try:
+        await bluetooth.async_process_advertisements(
+            hass,
+            lambda _service_info: current_route() is not None,
+            bluetooth.BluetoothCallbackMatcher(address=address, connectable=True),
+            bluetooth.BluetoothScanningMode.ACTIVE,
+            ADVERTISEMENT_WAIT_SECONDS,
+        )
+    except TimeoutError:
+        pass
+    return current_route()
+
+
 async def _connect(
     hass: HomeAssistant,
     address: str,
@@ -218,7 +243,7 @@ async def _connect(
     disconnected_callback: Callable[[BleakClient], None] | None = None,
     connection_callback: Callable[[str | None], None] | None = None,
 ) -> BleakClientWithServiceCache:
-    device = bluetooth.async_ble_device_from_address(hass, address, connectable=True)
+    device = await _async_wait_for_device(hass, address)
     if device is None:
         reason = bluetooth.async_address_reachability_diagnostics(
             hass,
