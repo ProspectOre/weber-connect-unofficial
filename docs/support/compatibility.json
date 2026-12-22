@@ -168,9 +168,9 @@
       "firmware": "2.10.0.8143",
       "integration_release": "3.3.0rc16",
       "verification_kind": "community_verified",
-      "passed_stages": ["discovery", "pairing", "live_readings"],
-      "evidence": [{"kind": "url", "value": "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7444060280"}],
-      "notes": "Home Assistant found the grill over an ESPHome Bluetooth proxy. The first pairing attempt reported changed Bluetooth services. The retry paired and live readings appeared. Restart recovery and the proxy firmware were not reported."
+      "passed_stages": ["discovery", "pairing", "live_readings", "restart_recovery"],
+      "evidence": [{"kind": "url", "value": "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7444060280"}, {"kind": "url", "value": "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7744746002"}],
+      "notes": "Home Assistant found the grill over an ESPHome Bluetooth proxy. The first pairing attempt reported changed Bluetooth services. The retry paired and live readings appeared. After a restart into Home Assistant 2026.12.2, the same entry reconnected without pairing, and grill and Probe 1 readings continued through a cook of about 3.5 hours. The proxy ran ESPHome 2026.10.0. Use with the Weber app open was not reported."
     },
     {
       "id": "searwood-xl-600-3-3-0rc15-community-discovery",
@@ -425,9 +425,10 @@
         "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7365846829",
         "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7397679733",
         "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7444060280",
+        "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7744746002",
         "docs/validation/2026-11-10-oem-comparison.md"
       ],
-      "disposition": "The Searwood 600 on 3.2.2 eventually paired after encrypted-response and connection errors. A separate Searwood XL 600 on RC15 stopped with an unsupported encrypted response after Home Assistant sent the pairing request. The XL 600 reporter confirmed RC16 worked with firmware 2.10.0.8143. A separate RC16 Searwood 600 paired and delivered readings after a first attempt reported changed Bluetooth services. The cause of that first-attempt error and both restart results remain open."
+      "disposition": "The Searwood 600 on 3.2.2 eventually paired after encrypted-response and connection errors. A separate Searwood XL 600 on RC15 stopped with an unsupported encrypted response after Home Assistant sent the pairing request. The XL 600 reporter confirmed RC16 worked with firmware 2.10.0.8143. A separate RC16 Searwood 600 paired and delivered readings after a first attempt reported changed Bluetooth services. The Searwood 600 later reconnected after a restart without pairing again. The cause of its first-attempt error and the XL 600 restart result remain open."
     },
     {
       "id": "searwood-name-only-discovery",
@@ -479,16 +480,17 @@
     },
     {
       "id": "searwood-lifecycle-validation",
-      "summary": "Searwood live recovery and app coexistence still need a beta cook.",
+      "summary": "Searwood use with the Weber app open still needs a beta cook.",
       "status": "unresolved",
       "product_families": [
         "searwood_smoque"
       ],
       "sources": [
         "https://github.com/ProspectOre/weber-connect-unofficial/issues/96",
+        "https://github.com/ProspectOre/weber-connect-unofficial/issues/104#issuecomment-7744746002",
         "docs/validation/2026-11-10-oem-comparison.md"
       ],
-      "disposition": "All 18 entity IDs survived an RC13 upgrade and restart with the grill off. The next beta cook can verify live readings after power-up, reconnect and simultaneous Weber app use."
+      "disposition": "All 18 entity IDs survived an RC13 upgrade and restart with the grill off. On RC16, a separate Searwood 600 entry reconnected after a restart, and readings continued after power-up through a cook of about 3.5 hours. Use with the Weber app open remains untested."
     }
   ],
   "product_sources": ["https://contact-emea.weber.com/hc/en-us/articles/18254325420573-Security-Updates-Support-Policy", "https://www.weber.com/US/en/pr-release-NPD26.html"]
