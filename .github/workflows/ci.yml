@@ -47,12 +47,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: 'false'
-      - name: Check the delivery contract
-        run: python3 .github/scripts/delivery-contract.py .
-      - name: Check agent-facing text
-        run: python3 .github/scripts/agent-text-check.py .
-      - name: Test the delivery contract checker
-        run: python3 -B -m unittest discover -s .github/scripts -p test_delivery_contract.py
+      # check.sh runs this too. Here it still runs if a change stops CI from
+      # calling check.sh.
+      - name: Check that no CI gate was dropped
+        run: python3 -B -m unittest discover -s .github/scripts -p test_check_gates.py
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.14'
@@ -92,25 +90,8 @@ jobs:
           python scripts/ha_compatibility.py requirements --lane "$LANE" > "$RUNNER_TEMP/ha-requirements.txt"
           python -m pip install --requirement requirements-runtime.txt --requirement "$RUNNER_TEMP/ha-requirements.txt" \
             bandit==1.9.4 mypy==1.19.1 pip-audit==2.10.0 ruff==0.15.22
-      - name: Lint and type-check
-        run: |
-          ruff check custom_components tests_native scripts
-          ruff format --check custom_components tests_native scripts
-          mypy --python-version 3.14 --strict --ignore-missing-imports custom_components/weber_connect
-          bandit -q -r custom_components/weber_connect scripts
-      - name: Run complete native integration suite with coverage
-        env:
-          PYTHONASYNCIODEBUG: '1'
-          PYTHONWARNINGS: error::RuntimeWarning
-        run: pytest -q --asyncio-mode=auto tests_native --cov=custom_components/weber_connect --cov-branch --cov-report=term-missing --cov-fail-under=100
-      - name: Validate release contract
-        run: python scripts/validate_release.py
-      - name: Validate support registry and product matrix
-        run: |
-          python scripts/support.py validate
-          python scripts/support.py render --check
-      - name: Audit runtime dependency
-        run: pip-audit --requirement requirements-runtime.txt --no-deps --disable-pip
+      - name: Run every check
+        run: bash scripts/check.sh
       - if: matrix.lane == 'minimum'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:

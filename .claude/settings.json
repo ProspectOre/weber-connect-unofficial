@@ -1,4 +1,86 @@
 {
-  "attribution": {"commit": "", "pr": ""},
-  "includeCoAuthoredBy": false
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  },
+  "includeCoAuthoredBy": false,
+  "permissions": {
+    "deny": [
+      "Bash(gh pr merge *)",
+      "Bash(gh api *merge*)",
+      "Bash(gh workflow run *)",
+      "Bash(gh api *dispatches*)",
+      "Bash(git push *--force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * -f)",
+      "Bash(git push * -f *)",
+      "Bash(git push * +*)",
+      "Bash(git reset*)",
+      "Bash(git clean*)",
+      "Bash(git restore*)",
+      "Bash(git checkout -- *)",
+      "Bash(git checkout * -- *)",
+      "Bash(git checkout .)",
+      "Bash(git checkout -f*)",
+      "Bash(git checkout --force*)",
+      "Bash(git switch -f*)",
+      "Bash(git switch --force*)",
+      "Bash(git switch --discard-changes*)",
+      "Bash(git stash drop*)",
+      "Bash(git stash clear*)",
+      "Bash(git filter-branch*)",
+      "Bash(git filter-repo*)",
+      "Bash(git -C * push *--force*)",
+      "Bash(git -C * push -f*)",
+      "Bash(git -C * push * -f)",
+      "Bash(git -C * push * -f *)",
+      "Bash(git -C * push * +*)",
+      "Bash(git -C * reset*)",
+      "Bash(git -C * clean*)",
+      "Bash(git -C * restore*)",
+      "Bash(git -C * checkout -- *)",
+      "Bash(git -C * checkout * -- *)",
+      "Bash(git -C * checkout .)",
+      "Bash(git -C * checkout -f*)",
+      "Bash(git -C * checkout --force*)",
+      "Bash(git -C * switch -f*)",
+      "Bash(git -C * switch --force*)",
+      "Bash(git -C * switch --discard-changes*)",
+      "Bash(git -C * stash drop*)",
+      "Bash(git -C * stash clear*)",
+      "Bash(git -C * filter-branch*)",
+      "Bash(git -C * filter-repo*)",
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(*.p8)",
+      "Read(*.pem)",
+      "Read(*.p12)",
+      "Read(*.key)",
+      "Read(secure/**)",
+      "Read(captures/**)",
+      "Read(mqtt_credentials.json)",
+      "Read(*pairing_keys*.json)",
+      "Read(*pairing_summary*.json)",
+      "Read(pair_latest.json)",
+      "Read(weber_probe/**)",
+      "Edit(.claude/settings.json)",
+      "Edit(.claude/settings.local.json)",
+      "Edit(.claude/hooks/**)",
+      "Edit(scripts/check.sh)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/on-stop.sh\"",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
 }

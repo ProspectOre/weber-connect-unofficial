@@ -359,13 +359,17 @@ def check_privacy_and_scope() -> None:
 
 def check_workflows() -> None:
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    for required in ("hassfest", "hacs/action@", "mypy", "bandit", "pip-audit"):
+    check = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
+    for required in ("hassfest", "hacs/action@", "run: bash scripts/check.sh\n"):
         if required not in ci:
-            fail(f"CI is missing release gate: {required}")
-    if "--cov-fail-under=100" not in ci:
-        fail("CI must enforce at least 100% native integration coverage")
-    if "--cov-branch" not in ci:
-        fail("CI must include branch coverage in the 100% release floor")
+            fail(f"CI is missing release gate: {required.strip()}")
+    for required in ("mypy", "bandit", "pip-audit"):
+        if required not in check:
+            fail(f"scripts/check.sh is missing release gate: {required}")
+    if "--cov-fail-under=100" not in check:
+        fail("scripts/check.sh must enforce at least 100% native integration coverage")
+    if "--cov-branch" not in check:
+        fail("scripts/check.sh must include branch coverage in the 100% release floor")
     if (ROOT / ".github" / "workflows" / "publish.yml").exists():
         fail("the native integration must not retain the add-on container publishing workflow")
 
