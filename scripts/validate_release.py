@@ -364,7 +364,7 @@ def check_workflows() -> None:
         if required not in ci:
             fail(f"CI is missing release gate: {required.strip()}")
     for required in ("mypy", "bandit", "pip-audit"):
-        if required not in check:
+        if not re.search(rf'^  step "[^"]+" {required} ', check, re.MULTILINE):
             fail(f"scripts/check.sh is missing release gate: {required}")
     if "--cov-fail-under=100" not in check:
         fail("scripts/check.sh must enforce at least 100% native integration coverage")
