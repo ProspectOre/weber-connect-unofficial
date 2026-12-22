@@ -66,7 +66,7 @@ STEPS = {
     "hassfest": ("- uses: home-assistant/actions/hassfest@PIN",),
     "hacs": ("- uses: hacs/action@PIN\n        with:\n          category: integration",),
 }
-# The step that decides the required check, whole, so an early exit is a change.
+# The steps that decide the required check, whole, so an early exit is a change.
 STEPS["ci"] = (
     """\
 - name: Require every release gate
@@ -92,6 +92,16 @@ STEPS["ci"] = (
           test "$LATEST_SMOKE" = success
           test "$HASSFEST" = success
           test "$HACS" = success""",
+    """\
+- name: Require attribution and the last code run for this head
+        if: ${{ fromJSON(env.RECHECK) }}
+        env:
+          ATTRIBUTION: ${{ needs.attribution.result }}
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$ATTRIBUTION" = success
+          .github/scripts/last-code-run.sh ci""",
 )
 
 
@@ -107,6 +117,8 @@ def ci_errors(workflow):
             for step in re.split(r"^      (?=- )", jobs.get(name, ""), flags=re.M)
         ]
         errors += [f"{name}: missing or changed: {step}" for step in steps if step not in found]
+    if "\n    if: always()\n" not in jobs.get("ci", ""):
+        errors.append("ci: must run after a failed or skipped job")
     for name in ("validate", "latest-smoke"):
         if re.search(r"^    if:", jobs.get(name, ""), re.M):
             errors.append(f"{name}: must not be conditional")
@@ -155,6 +167,7 @@ class CheckGatesTest(unittest.TestCase):
             (run, "        run: bash scripts/check.sh --fast\n"),
             (run, "        run: bash scripts/check.sh || true\n"),
             (run, run + "        continue-on-error: true\n"),
+            ("    if: always()\n", ""),
             ("  validate:\n", "  validate:\n    if: false\n"),
             ('          test "$MATRIX"', '          exit 0\n          test "$MATRIX"'),
             ('          test "$HACS" = success', ""),
