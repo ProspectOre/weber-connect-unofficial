@@ -63,6 +63,14 @@ Home Assistant retains no credential after the flow is discarded.
   errors use the same error callback and retry path so one bad update cannot
   silently end the background task. Their original exception type and message
   remain in the reported failure for diagnosis.
+- When the hub is silent but the socket has not failed, keep that socket open and
+  listening through the reconnect delay. A pushed cook report is published and
+  ends the interruption. Otherwise the socket is closed and replaced when the
+  delay ends. The 30-second limit on displayed readings is independent of this.
+- While the hub leaves reads unanswered, renewals and replacements ask only for
+  cook and appliance status, not capabilities. Once 12 requests have gone out in
+  the last 60 seconds, a renewal only listens and a new socket asks only for cook
+  status.
 - Setup waits up to 15 seconds for a connectable Bluetooth advertisement before
   it reports the hub unreachable. A hub that was just switched on, or just
   released by the Weber app, may not be visible yet.
