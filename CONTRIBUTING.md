@@ -60,8 +60,10 @@ the maintainer strips any left at merge.
 - Cloud authentication alone is insufficient; associate and scope access to
   the paired appliance.
 - Stable unique IDs must not depend on which adapter or proxy is selected.
-- Remote commands, Wi-Fi configuration, ignition, recipe installation/start,
-  target changes, and grill-mode control are out of scope for 3.0.
+- Remote commands are limited to timers and simple probe targets, within the
+  [cook control boundary](docs/adr/0004-cook-control-boundary.md). Ignition,
+  burners, valves, grill mode, recipe installation/start and Wi-Fi configuration
+  are out of scope.
 
 ## Maintaining compatibility evidence
 

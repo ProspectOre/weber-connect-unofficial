@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from .saber_frames import parse_tlv
+
+_PROBE_LIMITS = 13
 
 # ApplianceCapabilitiesTLV_TLVKt in Android 2.12.0.2665. Deliberately omit
 # serial/SKU strings and actuator specifications from the persisted summary.
@@ -35,3 +39,30 @@ def parse_capabilities(payload: bytes) -> dict[str, int]:
             raise ValueError("Appliance capabilities contain an invalid scalar field.")
         result[name] = int.from_bytes(values[0], "little")
     return result
+
+
+@dataclass(frozen=True, slots=True)
+class TemperatureLimits:
+    """The tenths of a degree Celsius a controller accepts for one probe."""
+
+    minimum_dc: int
+    maximum_dc: int
+    identifier: int | None = None
+
+
+def parse_probe_limits(payload: bytes) -> tuple[TemperatureLimits, ...]:
+    """Return the usable probe target limits a controller reports."""
+
+    limits = []
+    for record in parse_tlv(payload).get(_PROBE_LIMITS, []):
+        fields = {tag: values[-1] for tag, values in parse_tlv(record).items()}
+        low, high, identifier = (fields.get(tag, b"") for tag in (1, 2, 5))
+        if len(low) != 2 or len(high) != 2:
+            continue
+        minimum = int.from_bytes(low, "little", signed=True)
+        maximum = int.from_bytes(high, "little", signed=True)
+        if minimum < maximum:
+            limits.append(
+                TemperatureLimits(minimum, maximum, identifier[0] if len(identifier) == 1 else None)
+            )
+    return tuple(limits)

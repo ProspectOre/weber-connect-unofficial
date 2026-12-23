@@ -304,6 +304,51 @@
       "probe_target_upper_temperature": {
         "name": "Probe {number} target upper temperature"
       }
+    },
+    "button": {
+      "clear_probe_target": {
+        "name": "Clear probe {number} target"
+      },
+      "start_timer": {
+        "name": "Start timer {number}"
+      },
+      "cancel_timer": {
+        "name": "Cancel timer {number}"
+      }
+    },
+    "number": {
+      "probe_target": {
+        "name": "Set probe {number} target"
+      },
+      "timer_duration": {
+        "name": "Timer {number} length"
+      }
+    }
+  },
+  "exceptions": {
+    "not_connected": {
+      "message": "The Hub is not connected, so nothing was sent. Try again when readings are updating."
+    },
+    "not_confirmed": {
+      "message": "The Hub did not confirm the change. Check the Hub or the Weber app before you try again."
+    },
+    "target_not_replaced": {
+      "message": "The old target was removed, but the Hub did not confirm the new one. Check the Hub or the Weber app. This probe may have no target."
+    },
+    "target_out_of_range": {
+      "message": "Choose a target from {minimum} to {maximum} °C."
+    },
+    "target_unreadable": {
+      "message": "Home Assistant can't read targets from this Hub, so it can't confirm a new one. Nothing was sent. Reload the integration to try again, or use the Weber app."
+    },
+    "probe_missing": {
+      "message": "Probe {number} is not reporting a temperature. Plug it in, then set the target."
+    },
+    "guided_cook": {
+      "message": "Probe {number} is in a guided cook. Change or end it in the Weber app."
+    },
+    "timer_running": {
+      "message": "Timer {number} is already running. Cancel it first."
     }
   }
 }

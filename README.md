@@ -74,8 +74,12 @@ health and last-update context. Cloud telemetry needs internet access and the
 hub's Wi-Fi/cloud connection. An offline hub or an unplugged probe can legitimately
 show unknown readings. Local telemetry without authenticated peer setup is disabled.
 
-The integration reads reported state. It sends no ignition, cook, target, Wi-Fi,
-or mode commands. Operate the grill on the device or in the Weber app. Direct Bluetooth telemetry from portable
+Through 3.3.0 the integration only reads. Later versions can also set or clear a
+probe target and start or cancel a timer. Home Assistant reports success only when
+the Hub shows the change. If it says a change was not confirmed, check the Hub
+before you try again. The integration sends no ignition, burner, grill
+temperature, mode, guided cook or Wi-Fi commands. Light and adjust the grill on
+the device or in the Weber app. Direct Bluetooth telemetry from portable
 probes remains disabled. See [architecture](ARCHITECTURE.md) and
 [security](SECURITY.md) for the integration's data and control boundaries.
 

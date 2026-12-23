@@ -126,17 +126,21 @@ contacts an ESPHome proxy directly.
 Weber Cloud credentials are generated per hub. Diagnostics redact the hub
 address, appliance and companion IDs, cloud password, and legacy secret-key
 fields. Raw protocol frames and recipe metadata are excluded. Cloud and pairing
-operations have bounded timeouts. The integration is read-only.
+operations have bounded timeouts. The only commands it can
+send set probe targets and timers, within the
+[cook control boundary](docs/adr/0004-cook-control-boundary.md).
 
 ## Private protocols
 
 `saber_frames.py` implements Weber's observed null-session pairing and protocol
 decoding. `weber_cloud.py` and
-`weber_cloud_socket.py` implement the minimal read-only companion
+`weber_cloud_socket.py` implement the minimal companion
 REST/WebSocket surface for association and live appliance telemetry.
+`cook_commands.py` encodes the few permitted commands, and `cook_controls.py`
+sends each one once and confirms it from a later cook report.
 `programs.py` decodes bounded program details solely to derive probe targets;
-titles and prompt text are discarded. Cook-history, recipe-library, instruction,
-and control APIs remain outside the runtime. These interfaces are private and
+titles and prompt text are discarded. Cook-history, recipe-library, instruction
+and heat-control APIs remain outside the runtime. These interfaces are private and
 can change without notice.
 
 The pairing decoder accepts only a complete transport frame whose declared

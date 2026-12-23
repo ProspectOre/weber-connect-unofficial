@@ -1,0 +1,45 @@
+# ADR 0004: Cook control boundary
+
+## Status
+
+Accepted for the beta after 3.3.0. Tested only against a simulated Hub. No
+command has been sent to a physical controller.
+
+## Context
+
+The integration only read data through 3.3.0. People want to set a probe target
+or start a timer from Home Assistant. The same connection can also carry commands
+that light a grill or change its heat, so controls need a boundary that a coding
+mistake or an automation cannot cross. Weber accepting a command does not show
+that the controller acted on it, and controller errors do not name the request
+they answer.
+
+## Decision
+
+- The integration can start or cancel a timer, and set or clear a one-temperature
+  probe target. `cook_commands.py` defines these as typed commands and builds
+  their bytes. Nothing accepts a message type or payload from a caller. The
+  separate telemetry allowlist is unchanged.
+- Ignition, burners, valves, grill mode and grill temperature have no command.
+- A target set outside a guided cook can be replaced or cleared. A guided cook
+  is never changed.
+- Commands run one at a time. Each is sent once, over a socket that is already
+  delivering reports from a Hub that is on. Commands are never queued, resent or
+  sent after a reconnect, and never open a socket.
+- Only a later cook report that shows the change counts as success. After 15
+  seconds, a controller error or a closed socket, Home Assistant reports that the
+  change was not confirmed. If an old target was already removed, it says so.
+- Replacing a target removes the old one, waits for the Hub to show that it is
+  gone, then sends and starts the new one.
+- Targets stay within the probe limits the controller reports, or 60 to 220 °F
+  when it reports none. A fixed ceiling of 300 °C applies either way.
+- An entity shows only the target the Hub reports, not the one requested.
+
+## Consequences
+
+- An unconfirmed change needs a person to check the Hub. Home Assistant does not
+  retry it, because the first attempt may have worked.
+- Home Assistant cannot set a target if the controller refuses to return target
+  details, because the change could not be confirmed.
+- Any further control needs its own typed command, limits and confirmation, and a
+  change to this record.

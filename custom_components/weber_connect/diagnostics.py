@@ -176,6 +176,19 @@ async def async_get_config_entry_diagnostics(
             if coordinator.cloud_session is not None
             else 0
         ),
+        "cook_controls": (
+            {
+                "commands_sent": coordinator.cloud_session.sent_cook_commands,
+                "confirmed_changes": coordinator.cloud_session.controls.confirmed_changes,
+                "unconfirmed_changes": coordinator.cloud_session.controls.unconfirmed_changes,
+                "reported_probe_limits_dc": [
+                    [limits.minimum_dc, limits.maximum_dc, limits.identifier]
+                    for limits in coordinator.cloud_session.controls.reported_limits
+                ],
+            }
+            if coordinator.cloud_session is not None
+            else None
+        ),
         "cloud_socket_sent_requests": (
             coordinator.cloud_session.sent_requests if coordinator.cloud_session is not None else 0
         ),
