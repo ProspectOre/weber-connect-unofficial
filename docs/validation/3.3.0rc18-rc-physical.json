@@ -7,8 +7,9 @@
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Repeat pairing confirmed at the Hub, power loss and recovery, and the desktop and phone page checks on this runtime.",
+    "Repeat the desktop and phone page checks on this runtime.",
     "Find why the Hub stops accepting data from Weber's server for about 17 minutes at a time.",
+    "Find why two pairing attempts through Home Assistant's own adapter saw an incomplete service list.",
     "Complete remaining product-specific hardware trials."
   ],
   "instructions": "docs/validation/3.3.0rc18-readiness.md",
@@ -61,9 +62,25 @@
       "hub_ping_misses": "0 of 146",
       "note": "No silent spell occurred in this window, so it does not cover the app during one."
     },
+    "power_loss_recovery": {
+      "passed": true,
+      "probe_cleared_before_last_report": true,
+      "disconnect_seconds_after_last_report": 32.5,
+      "sampling_seconds": 3,
+      "recovered_without_reload": true,
+      "note": "The Hub cleared the probe itself, then kept reporting for about five minutes before it left Wi-Fi."
+    },
+    "physical_reauth": {
+      "passed": true,
+      "date": "2026-12-23",
+      "attempts": 3,
+      "route": "Home Assistant's own Bluetooth adapter",
+      "same_entry": true,
+      "entity_ids_unchanged": true,
+      "fresh_probe_after_pairing": true,
+      "note": "Attempts 1 and 2 stopped before approval because the Hub's Bluetooth service list was incomplete on all three connections. A strong signal did not help. Attempt 3 found the full list and was approved at the Hub. The cause of the first two is not known. The Bluetooth proxy used for earlier pairings was offline."
+    },
     "not_run": [
-      "Pairing confirmed at the Hub",
-      "Power loss and recovery",
       "Desktop and phone pages"
     ]
   },
