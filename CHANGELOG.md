@@ -2,8 +2,9 @@
 
 ## 3.3.0rc18 — Quieter Activity and calmer cloud recovery
 
-- Keep listening to a hub that goes quiet instead of closing the connection at
-  once, and send it fewer requests until it reports again.
+- Keep one cloud connection open when a hub goes quiet, and replace it only when
+  the connection itself fails or its sign-in is about to expire. Requests stay
+  at the normal rate, and cook status is requested only when a report is late.
 - Wait up to 15 seconds for the hub to appear before pairing reports that it is
   unreachable. This helps just after you close the Weber app or turn off a
   phone's Bluetooth.
