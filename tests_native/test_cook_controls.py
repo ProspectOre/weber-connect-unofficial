@@ -26,8 +26,9 @@ from custom_components.weber_connect.const import (
     CONF_MODEL_ID,
     DOMAIN,
 )
-from custom_components.weber_connect.cook_commands import StartTimer
+from custom_components.weber_connect.cook_commands import ShutDown, StartTimer
 from custom_components.weber_connect.cook_controls import CookControlError
+from custom_components.weber_connect.products import SHUTDOWN_MODELS
 from tests_native.test_cloud_recovery_e2e import _ScriptedCloudClient
 from tests_native.test_cloud_socket import (
     APPLIANCE_ID,
@@ -43,6 +44,8 @@ ZERO = bytes(16)
 GUIDED = bytes(range(16))
 IDLE, PROBED, ACTIVE, COMPLETE = 1, 2, 5, 7
 READS = {0x05, 0x07, 0x0B, 0x0E}
+BURNER = tlv(7, tlv(1, b"\x00") + tlv(2, b"\x08"))
+CAN_SHUT_DOWN = tlv(21, (4).to_bytes(8, "little"))
 
 
 class SimulatedHub:
@@ -64,6 +67,7 @@ class SimulatedHub:
         self.cloud = b"\x03"
         self.settings = {6: b"\x00", 7: b"Hub"}
         self.burners = b""
+        self.after_shutdown = b"\x02"
         self.silent = False
         self.uptime = 0
 
@@ -127,6 +131,9 @@ class SimulatedHub:
         if kind == 0x09:
             assert len(payload) == 2 + payload[1]
             self.settings[payload[0]] = payload[2:]
+        elif kind == 0x0C:
+            assert payload == (b"\x01\x01\x00" if self.wide else b"\x00\x00\x80")
+            self.power = self.after_shutdown
         elif kind == 0x02:
             slot, action, duration = payload[0], payload[1], int.from_bytes(payload[2:], "little")
             if action == 1:
@@ -629,7 +636,7 @@ def test_a_closed_socket_refuses_a_settings_read():
 
 def test_a_grill_that_shares_the_hub_model_id_is_never_changed():
     hub = SimulatedHub()
-    hub.burners = tlv(7, tlv(1, b"\x00") + tlv(2, b"\x08"))
+    hub.burners = BURNER
 
     async def scenario(session):
         await refused(session.controls.async_start_timer(0, 5), "model_not_supported")
@@ -637,6 +644,168 @@ def test_a_grill_that_shares_the_hub_model_id_is_never_changed():
 
     simulate(hub, scenario)
     assert hub.commands == []
+
+
+def simulated_grill(version=10):
+    """A made-up grill. No real one is cleared for shutdown."""
+
+    hub = SimulatedHub(version)
+    hub.burners = BURNER
+    hub.capabilities = CAN_SHUT_DOWN
+    hub.power = b"\x01"
+    return hub
+
+
+def clear(session):
+    session.shutdown_cleared = True
+    session.controls.burners_expected = True
+    return session.controls
+
+
+@pytest.mark.parametrize("version", [9, 10, 11])
+@pytest.mark.parametrize("stopped", [b"\x00", b"\x02", b"\x03"])
+def test_a_prepared_shutdown_is_sent_once_and_confirmed(version, stopped):
+    hub = simulated_grill(version)
+    hub.after_shutdown = stopped
+
+    async def scenario(session):
+        controls = clear(session)
+        controls.prepare_shutdown()
+        await controls.async_shut_down()
+        assert controls.confirmed_changes == 1
+        await refused(controls.async_shut_down(), "shutdown_not_prepared")
+
+    simulate(hub, scenario)
+    assert kinds(hub) == [0x0C]
+
+
+def test_shutdown_needs_a_recent_preparation_each_time():
+    hub = simulated_grill()
+
+    async def scenario(session):
+        controls = clear(session)
+        await refused(controls.async_shut_down(), "shutdown_not_prepared")
+        controls.prepare_shutdown()
+        await asyncio.sleep(60)
+        await refused(controls.async_shut_down(), "shutdown_not_prepared")
+
+    simulate(hub, scenario)
+    assert hub.commands == []
+
+
+@pytest.mark.parametrize("state", [b"\x00", b"\x02", b"\x09"])
+def test_shutdown_is_sent_only_to_a_grill_that_is_cooking(state):
+    hub = simulated_grill()
+    hub.power = state
+
+    async def scenario(session):
+        controls = clear(session)
+        controls.prepare_shutdown()
+        await refused(controls.async_shut_down(), "shutdown_not_cooking")
+
+    simulate(hub, scenario)
+    assert hub.commands == []
+
+
+def test_shutdown_is_not_sent_when_the_grill_does_not_answer():
+    hub = simulated_grill()
+
+    async def scenario(session):
+        controls = clear(session)
+        hub.ignored = {0x07}
+        controls.prepare_shutdown()
+        await refused(controls.async_shut_down(), "shutdown_not_sent")
+
+    simulate(hub, scenario)
+    assert hub.commands == []
+
+
+@pytest.mark.parametrize("answer", ["ignored", "refused"])
+def test_an_unconfirmed_shutdown_says_so_and_is_never_resent(answer):
+    hub = simulated_grill()
+    setattr(hub, answer, {0x0C})
+
+    async def scenario(session):
+        controls = clear(session)
+        controls.prepare_shutdown()
+        await refused(controls.async_shut_down(), "shutdown_not_confirmed")
+        await asyncio.sleep(60)
+
+    simulate(hub, scenario)
+    assert kinds(hub) == [0x0C]
+
+
+@pytest.mark.parametrize("cleared", [False, True])
+def test_shutdown_is_refused_for_an_uncleared_or_unable_grill(cleared):
+    hub = simulated_grill()
+    if cleared:
+        hub.capabilities = b""
+
+    async def scenario(session):
+        controls = clear(session)
+        session.shutdown_cleared = cleared
+        controls.prepare_shutdown()
+        await refused(controls.async_shut_down(), "shutdown_not_supported")
+        if not cleared:
+            with pytest.raises(socket.WeberCloudSocketError, match="not cleared"):
+                await session.async_send_cook_command(ShutDown())
+
+    simulate(hub, scenario)
+    assert hub.commands == []
+
+
+@pytest.mark.parametrize("cleared", [False, True])
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_no_product_shows_shutdown_until_its_code_clears_it(hass, cleared):
+    assert frozenset() == SHUTDOWN_MODELS
+    address = "AA:BB:CC:DD:EE:FF"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Genesis",
+        unique_id=address,
+        data={
+            "address": address,
+            CONF_COMPANION_ID: DEVICE_ID,
+            CONF_CLOUD_PASSWORD: "test-password",
+            CONF_APPLIANCE_ID: APPLIANCE_ID,
+            CONF_MESSAGE_VERSION: 10,
+            CONF_MODEL_ID: 8,
+        },
+    )
+    entry.add_to_hass(hass)
+    hub = simulated_grill()
+    models = frozenset({"Genesis Smart Grill"} if cleared else ())
+    with (
+        patch("custom_components.weber_connect.products.SHUTDOWN_MODELS", models),
+        patch("custom_components.weber_connect.coordinator.WeberCloudClient", _ScriptedCloudClient),
+        patch.object(socket, "connect", AsyncMock(return_value=hub)),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        registry = er.async_get(hass)
+        prepare, confirm = (
+            registry.async_get_entity_id("button", DOMAIN, f"{address}_{key}")
+            for key in ("prepare_shutdown", "confirm_shutdown")
+        )
+        assert (prepare is not None, confirm is not None) == (cleared, cleared)
+        assert entry.runtime_data.coordinator.cloud_session.shutdown_cleared is cleared
+        if cleared:
+            async with asyncio.timeout(5):
+                while not entry.runtime_data.coordinator.data["connected"]:
+                    await asyncio.sleep(0.02)
+            await hass.async_block_till_done()
+
+            async def press(entity_id):
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": entity_id}, blocking=True
+                )
+
+            with pytest.raises(HomeAssistantError, match="Press Prepare to shut down first"):
+                await press(confirm)
+            await press(prepare)
+            assert hub.commands == []
+            await press(confirm)
+            assert kinds(hub) == [0x0C]
+        assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 @pytest.mark.parametrize(

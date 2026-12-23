@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from .saber_frames import parse_tlv
 
 _PROBE_LIMITS = 13
+_CAPABILITY_BITS = 21
+_SHUTDOWN_BIT = 1 << 2
 
 # ApplianceCapabilitiesTLV_TLVKt in Android 2.12.0.2665. Deliberately omit
 # serial/SKU strings and actuator specifications from the persisted summary.
@@ -66,3 +68,14 @@ def parse_probe_limits(payload: bytes) -> tuple[TemperatureLimits, ...]:
                 TemperatureLimits(minimum, maximum, identifier[0] if len(identifier) == 1 else None)
             )
     return tuple(limits)
+
+
+def reports_shutdown(payload: bytes) -> bool:
+    """Whether a controller says it can shut itself down."""
+
+    values = parse_tlv(payload).get(_CAPABILITY_BITS, [])
+    return (
+        len(values) == 1
+        and len(values[0]) == 8
+        and bool(int.from_bytes(values[0], "little") & _SHUTDOWN_BIT)
+    )

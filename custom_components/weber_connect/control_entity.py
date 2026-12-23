@@ -12,16 +12,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .const import DOMAIN
 from .cook_controls import CookControlError, CookControls
 from .coordinator import WeberCoordinator
-from .entity import CONNECT_HUB, WeberEntity, controller_model, known_probe_numbers
-
-# Add a model here once its owner has confirmed the controls on the real product.
-CONTROL_MODELS = frozenset({CONNECT_HUB})
-
-
-def controls_supported(entry: ConfigEntry) -> bool:
-    """Whether this product's controls have been cleared for use."""
-
-    return controller_model(entry) in CONTROL_MODELS
+from .entity import WeberEntity, known_probe_numbers
 
 
 class WeberControlEntity(WeberEntity):

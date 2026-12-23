@@ -16,9 +16,9 @@ from homeassistant.core import HomeAssistant
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus
 
-from .capabilities import parse_probe_limits
+from .capabilities import parse_probe_limits, reports_shutdown
 from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE_SLOTS
-from .cook_commands import CookCommand, encode_cook_command
+from .cook_commands import CookCommand, ShutDown, encode_cook_command
 from .cook_controls import CookControls
 from .probe_targets import ProbeTargets
 from .programs import (
@@ -208,6 +208,8 @@ class WeberCloudSession:
         self._probe_targets = ProbeTargets()
         self.controls = CookControls(self)
         self.sent_cook_commands = 0
+        # The coordinator allows this only for a product cleared for shutdown.
+        self.shutdown_cleared = False
         self._fuel_sample_times: dict[str, float] = {}
         self._fuel_inherited_fields: set[str] = set()
         self.fuel_level_reports = 0
@@ -401,6 +403,8 @@ class WeberCloudSession:
     async def async_send_cook_command(self, command: CookCommand) -> None:
         """Send one command over the socket that is already open, or refuse."""
 
+        if isinstance(command, ShutDown) and not self.shutdown_cleared:
+            raise WeberCloudSocketError("Shutdown is not cleared for this product.")
         type_value, payload = encode_cook_command(command, self.message_version)
         connection = self._connection
         if connection is None or not self.cook_commands_ready:
@@ -582,6 +586,7 @@ class WeberCloudSession:
                 self.controls.reported_limits = (
                     parse_probe_limits(message.payload) or self.controls.reported_limits
                 )
+                self.controls.shutdown_reported = reports_shutdown(message.payload)
                 continue
             if message.type_value == 0x83:
                 fields = parse_tlv(message.payload)

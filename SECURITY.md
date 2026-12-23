@@ -53,8 +53,9 @@ reported probe targets.
 
 Versions after 3.3.0 can also set or clear a probe target, start or cancel a
 timer, and change the Hub's name and display unit, on the Connect Hub only. Anyone who can control entities in Home Assistant can use these controls.
-The code has no command for ignition, burners, valves, grill mode or grill
-temperature. See the [cook control boundary](docs/adr/0004-cook-control-boundary.md).
+The code has no command for ignition, burners, valves or grill temperature. It
+includes a shutdown command that no install can show or send, because no grill has
+been cleared for it. See the [cook control boundary](docs/adr/0004-cook-control-boundary.md).
 
 The integration does not configure Wi-Fi, install or start recipes, ignite
 appliances, or change grill mode or temperature. Weber exposes no supported

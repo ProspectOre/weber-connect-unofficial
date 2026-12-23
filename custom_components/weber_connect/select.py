@@ -8,9 +8,10 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .control_entity import WeberControlEntity, controls_supported
+from .control_entity import WeberControlEntity
 from .coordinator import WeberCoordinator
 from .models import WeberRuntimeData
+from .products import controls_supported
 from .saber_frames import TEMPERATURE_UNITS
 
 PARALLEL_UPDATES = 0

@@ -23,12 +23,21 @@ they answer.
   separate telemetry allowlist is unchanged.
 - Controls exist only for the Connect Smart Grilling Hub, identified by its model
   ID and by not being named as another product. `CONTROL_MODELS` in
-  `control_entity.py` lists the cleared products. Add one only after its owner has
+  `products.py` lists the cleared products. Add one only after its owner has
   confirmed the controls on it. Some grills share the Hub's model ID, so nothing is
-  sent to a device that reports burners.
+  sent to a supposed Hub that reports burners.
 - The light has no command. The Hub has no light, and the known message only
   switches a light over without reporting its state, so it could not be confirmed.
-- Ignition, burners, valves, grill mode and grill temperature have no command.
+- Shutdown is built but cleared for no product. `SHUTDOWN_MODELS` in `products.py`
+  is empty, so no install shows it, and the connection refuses to send it. Turning
+  it on is a code change, made after a tester has confirmed it on that grill.
+- Shutdown takes two steps: prepare, then confirm within one minute. Each
+  preparation allows one attempt. It is sent only if the grill says it can shut
+  itself down and reports that it is cooking. A later report that the grill is
+  shutting down, off or idle counts as success.
+- The shutdown bytes are fixed. They hold no temperature, burner or ignition request.
+- Ignition, burners, valves, any other grill mode and grill temperature have no
+  command.
 - A target set outside a guided cook can be replaced or cleared. A guided cook
   is never changed.
 - Commands run one at a time. Each is sent once, over a socket that is already

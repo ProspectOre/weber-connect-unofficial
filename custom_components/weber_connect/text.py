@@ -8,10 +8,11 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .control_entity import WeberControlEntity, controls_supported
+from .control_entity import WeberControlEntity
 from .cook_commands import MAX_NAME_BYTES
 from .coordinator import WeberCoordinator
 from .models import WeberRuntimeData
+from .products import controls_supported
 
 PARALLEL_UPDATES = 0
 

@@ -314,6 +314,12 @@
       },
       "cancel_timer": {
         "name": "Cancel timer {number}"
+      },
+      "prepare_shutdown": {
+        "name": "Prepare to shut down"
+      },
+      "confirm_shutdown": {
+        "name": "Confirm shutdown"
       }
     },
     "number": {
@@ -377,7 +383,22 @@
       "message": "The Hub did not report this setting, so nothing was sent. Try again when readings are updating."
     },
     "model_not_supported": {
-      "message": "This device reports grill burners. Controls work only with the Connect Hub for now, so nothing was sent."
+      "message": "This device reports grill burners, so it is not a Connect Hub. Nothing was sent."
+    },
+    "shutdown_not_supported": {
+      "message": "This grill can't be shut down from Home Assistant. If the grill is lit or hot, shut it down at the grill."
+    },
+    "shutdown_not_prepared": {
+      "message": "Press Prepare to shut down first, then confirm within one minute. Nothing was sent."
+    },
+    "shutdown_not_sent": {
+      "message": "The grill did not report what it is doing, so nothing was sent. If the grill is lit or hot, shut it down at the grill."
+    },
+    "shutdown_not_cooking": {
+      "message": "The grill did not report that it is cooking, so nothing was sent. If the grill is lit or hot, shut it down at the grill."
+    },
+    "shutdown_not_confirmed": {
+      "message": "The grill did not confirm that it is shutting down. Check it now. If it is still lit, shut it down at the grill."
     }
   }
 }

@@ -15,11 +15,11 @@ from .control_entity import (
     WeberControlEntity,
     WeberSlotControl,
     async_add_probe_controls,
-    controls_supported,
 )
 from .cook_commands import MAX_TIMER_MINUTES, MIN_TIMER_MINUTES, TIMER_COUNT
 from .coordinator import WeberCoordinator
 from .models import WeberRuntimeData
+from .products import controls_supported
 
 if TYPE_CHECKING:
     from homeassistant.components.number.const import NumberDeviceClass

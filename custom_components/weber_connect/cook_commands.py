@@ -2,7 +2,8 @@
 
 Each command is a typed value whose bytes are built here, so no caller can send
 a message type or payload of its own. Nothing in this module can light a grill,
-set its temperature, or control a burner, a valve or a guided cook.
+set its temperature, or control a burner, a valve or a guided cook. The one
+command that affects heat ends a cook, and no product is cleared to use it yet.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ SESSION_COMMAND = 0x01
 TIMER_COMMAND = 0x02
 PLAN_COMMAND = 0x04
 SETTINGS_COMMAND = 0x09
+COOK_MODE_COMMAND = 0x0C
 
 TIMER_COUNT = 4
 MIN_TIMER_MINUTES = 1
@@ -98,6 +100,11 @@ class SetTemperatureUnit:
     fahrenheit: bool
 
 
+@dataclass(frozen=True, slots=True)
+class ShutDown:
+    """End the cook and let the grill shut itself down."""
+
+
 CookCommand = (
     StartTimer
     | ResetTimer
@@ -106,6 +113,7 @@ CookCommand = (
     | RemoveProbeTarget
     | SetDisplayName
     | SetTemperatureUnit
+    | ShutDown
 )
 
 
@@ -185,4 +193,10 @@ def encode_cook_command(command: CookCommand, version: int) -> tuple[int, bytes]
             return SETTINGS_COMMAND, bytes([_NAME_SETTING, len(encoded)]) + encoded
         case SetTemperatureUnit(fahrenheit) if type(fahrenheit) is bool:
             return SETTINGS_COMMAND, bytes([_UNIT_SETTING, 1, fahrenheit])
+        # Older messages carry only a temperature, so they can't ask for this.
+        case ShutDown() if version >= 7:
+            # Mode zero, with no temperature, burner or ignition request.
+            if version >= 11:
+                return COOK_MODE_COMMAND, bytes([1, 1, 0])
+            return COOK_MODE_COMMAND, struct.pack("<Bh", 0, _NO_CAVITY_TARGET)
     raise ValueError("Only supported cook commands are permitted.")

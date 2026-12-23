@@ -26,6 +26,7 @@ from .cook_commands import (
     SendProbeTarget,
     SetDisplayName,
     SetTemperatureUnit,
+    ShutDown,
     StartProbeTarget,
     StartTimer,
     valid_display_name,
@@ -46,6 +47,9 @@ FRESH_REPORT_TIMEOUT = 10.0
 # this soon after a command as answers to it.
 COMMAND_ERROR_WINDOW = 20.0
 TIMER_TOLERANCE_S = 5
+# How long a prepared shutdown can be confirmed.
+SHUTDOWN_WINDOW = 60.0
+STOPPED_DEVICE_STATES = frozenset({"idle", "shutting_down", "off"})
 
 CookReport = dict[str, Any]
 Match = Callable[[CookReport], bool]
@@ -75,6 +79,9 @@ class CookCommandLink(Protocol):
 
     @property
     def program_reads_suspended(self) -> bool: ...
+
+    @property
+    def shutdown_cleared(self) -> bool: ...
 
     async def async_send_cook_command(self, command: CookCommand) -> None: ...
 
@@ -122,6 +129,10 @@ class CookControls:
         self._next_report: tuple[Source, Match, asyncio.Future[CookReport | None]] | None = None
         self._errors_expected_until = 0.0
         self.reported_limits: tuple[TemperatureLimits, ...] = ()
+        # Set by the coordinator for a product that has burners.
+        self.burners_expected = False
+        self.shutdown_reported = False
+        self._shutdown_ready_until = 0.0
         self.confirmed_changes = 0
         self.unconfirmed_changes = 0
 
@@ -283,6 +294,35 @@ class CookControls:
 
         await self._async_set("temperature_unit", unit, SetTemperatureUnit(unit == "fahrenheit"))
 
+    def prepare_shutdown(self) -> None:
+        """Allow one shutdown for a short time."""
+
+        self._shutdown_ready_until = asyncio.get_running_loop().time() + SHUTDOWN_WINDOW
+
+    async def async_shut_down(self) -> None:
+        """End the cook, if this was prepared and the grill says it is cooking."""
+
+        ready = asyncio.get_running_loop().time() < self._shutdown_ready_until
+        self._shutdown_ready_until = 0.0
+        if not self._link.shutdown_cleared or not self.shutdown_reported:
+            raise CookControlError("shutdown_not_supported")
+        if not ready:
+            raise CookControlError("shutdown_not_prepared")
+        async with self._lock:
+            status = await self._async_current_report(
+                Source.SETTINGS,
+                lambda report: report["device_state"] is not None,
+                failure="shutdown_not_sent",
+            )
+            if status["device_state"] != "active":
+                raise CookControlError("shutdown_not_cooking")
+            await self._async_change(
+                lambda report: report["device_state"] in STOPPED_DEVICE_STATES,
+                ShutDown(),
+                failure="shutdown_not_confirmed",
+                source=Source.SETTINGS,
+            )
+
     async def _async_set(self, key: str, value: str, command: CookCommand) -> None:
         async with self._lock:
             settings = await self._async_current_report(
@@ -317,8 +357,8 @@ class CookControls:
             or not self._link.cook_commands_ready
         ):
             raise CookControlError("not_connected")
-        if self._report["burners"]:
-            # A grill can share the Hub's model ID. Only the Hub is supported so far.
+        if self._report["burners"] and not self.burners_expected:
+            # Some grills share the Hub's model ID, so this is not the Hub.
             raise CookControlError("model_not_supported")
         received: asyncio.Future[CookReport | None] = asyncio.get_running_loop().create_future()
         self._next_report = (source, accepts, received)

@@ -2,13 +2,18 @@
 
 import pytest
 
-from custom_components.weber_connect.capabilities import TemperatureLimits, parse_probe_limits
+from custom_components.weber_connect.capabilities import (
+    TemperatureLimits,
+    parse_probe_limits,
+    reports_shutdown,
+)
 from custom_components.weber_connect.cook_commands import (
     RemoveProbeTarget,
     ResetTimer,
     SendProbeTarget,
     SetDisplayName,
     SetTemperatureUnit,
+    ShutDown,
     StartProbeTarget,
     StartTimer,
     encode_cook_command,
@@ -67,6 +72,9 @@ def test_target_plan_reads_back_as_the_same_target(version):
         (SetTemperatureUnit(True), 11, 0x09, "060101"),
         (SetDisplayName("Café"), 10, 0x09, "0705436166c3a9"),
         (SetDisplayName("x" * 248), 11, 0x09, "07f8" + "78" * 248),
+        (ShutDown(), 7, 0x0C, "000080"),
+        (ShutDown(), 10, 0x0C, "000080"),
+        (ShutDown(), 11, 0x0C, "010100"),
         (StartProbeTarget(2, 9), 11, 0x01, "0101020201010301020410" + ZERO + "050409000000"),
         (
             RemoveProbeTarget(2, 0x12345678),
@@ -111,6 +119,7 @@ def test_timer_session_and_setting_commands_have_exact_bytes(command, version, k
         (SetDisplayName("\ud800"), 10),
         (SetDisplayName("é" * 125), 10),
         (SetDisplayName(b"Hub"), 10),
+        (ShutDown(), 6),
         ((0x0C, b"\x01"), 10),
         (b"\x14", 10),
     ],
@@ -139,3 +148,17 @@ def test_probe_limits_keep_only_usable_records():
         TemperatureLimits(100, 900),
     )
     assert parse_probe_limits(b"\x0d") == ()
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (tlv(21, (4).to_bytes(8, "little")), True),
+        (tlv(21, (0xFB).to_bytes(8, "little")), False),
+        (tlv(21, b"\x04"), False),
+        (tlv(21, (4).to_bytes(8, "little")) * 2, False),
+        (b"", False),
+    ],
+)
+def test_shutdown_needs_a_clear_capability(payload, expected):
+    assert reports_shutdown(payload) is expected
