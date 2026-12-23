@@ -3,10 +3,11 @@
 
 Usage: attribution.py   (in a GitHub Actions pull_request run)
 Checks the PR's commits (git log BASE..HEAD), title, body and branch name from
-$GITHUB_EVENT_PATH. Commit messages and the title land on main (squash merges
-copy every commit message and add a co-author trailer for every other commit
-author), so a hit there or an AI commit identity fails a same-repository PR; a fork
-PR only gets warnings, which the owner clears from the squash message at merge.
+$GITHUB_EVENT_PATH. A title hit fails a same-repository PR, since a title can be
+edited; a fork PR only gets a warning. A hit in a commit message or an AI commit
+identity only warns: removing it from a pushed branch needs a force push. The
+default squash message copies every commit message and adds a co-author trailer
+for every other commit author, so always merge with your own subject and body.
 Body and branch hits are warnings: the branch is deleted at merge, and some
 agent platforms re-append a body footer that no edit can remove.
 The review runner imports `findings`; public repositories vendor this file as
@@ -261,18 +262,18 @@ def main():
     if not pr:
         print("attribution: not a pull request; nothing to check")
         return 0
-    blocking = []
+    notes = []
     for sha, identities, message in commits(
         pr["base"]["sha"], pr["head"]["sha"], pr["number"]
     ):
-        blocking += [(f"commit {sha[:12]}", hit) for hit in findings(message)]
-        blocking += [
+        notes += [(f"commit {sha[:12]}", hit) for hit in findings(message)]
+        notes += [
             (f"commit {sha[:12]} identity", f"{name} <{email}>")
             for name, email in dict.fromkeys(identities)
             if ai_identity(name, email)
         ]
-    blocking += [("PR title", hit) for hit in findings(pr["title"])]
-    notes = [("PR description", hit) for hit in findings(pr.get("body"))]
+    blocking = [("PR title", hit) for hit in findings(pr["title"])]
+    notes += [("PR description", hit) for hit in findings(pr.get("body"))]
     if ai_branch(pr["head"]["ref"]):
         notes.append(("branch name", pr["head"]["ref"]))
     fork = (pr["head"].get("repo") or {}).get("full_name") != pr["base"]["repo"][
@@ -283,7 +284,7 @@ def main():
     for where, hit in notes:
         print(f"::warning::AI attribution in {where}: {hit}")
     if blocking and not fork:
-        print("attribution: reword the commits or title (policy: no AI attribution).")
+        print("attribution: reword the title (policy: no AI attribution).")
         return 1
     print("attribution: ok")
     return 0
