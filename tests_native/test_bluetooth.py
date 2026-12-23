@@ -11,6 +11,7 @@ import pytest
 from bleak.backends import BleakBackend
 from bleak.backends.bluezdbus.client import BleakClientBlueZDBus
 from bleak.backends.bluezdbus.manager import BlueZManager
+from bleak.backends.client import get_platform_client_backend_type
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakCharacteristicNotFoundError, BleakError
 from bleak_retry_connector import BleakOutOfConnectionSlotsError
@@ -1558,7 +1559,10 @@ async def test_pairing_reconnects_when_the_link_drops_before_the_list_fills(
     assert [event["service_list"]["link_lost"] for event in events] == [True, False]
 
 
-@pytest.mark.parametrize("failure", [BleakError("gone"), KeyError("org.bluez.GattService1")])
+@pytest.mark.parametrize(
+    "failure",
+    [BleakError("gone"), KeyError("org.bluez.GattService1"), AttributeError("renamed in Bleak")],
+)
 async def test_failed_second_reading_keeps_the_first_list(pairing_clock, failure):
     hub = LocalHub(
         pairing_clock,
@@ -1598,6 +1602,24 @@ async def test_proxy_service_list_is_recorded_without_waiting(pairing_clock):
         True,
         False,
     )
+
+
+async def test_dropped_proxy_link_is_recorded_but_not_retried_here(pairing_clock):
+    client = FakeClient()
+    client.is_connected = False
+    recorded = []
+    assert not await transport._async_settle_service_list(client, recorded.append)
+    assert recorded[0].link_lost is True
+
+
+def test_home_assistant_reports_the_local_adapter_as_bluez() -> None:
+    """The wait depends on this name; Home Assistant's wrapper passes it through."""
+    with patch("platform.system", return_value="Linux"):
+        backend, name = get_platform_client_backend_type()
+    assert backend is BleakClientBlueZDBus
+    wrapper = HaBleakClientWrapper.__new__(HaBleakClientWrapper)
+    wrapper._backend_id = name
+    assert wrapper.backend_id == BleakBackend.BLUEZ_DBUS
 
 
 def test_portable_table_is_complete_without_appliance_channels() -> None:

@@ -15,6 +15,7 @@ from custom_components.weber_connect import bluetooth as transport
 from custom_components.weber_connect.config_flow import WeberConnectConfigFlow
 from custom_components.weber_connect.const import CONF_MESSAGE_VERSION, DOMAIN
 from custom_components.weber_connect.diagnostics import async_get_config_entry_diagnostics
+from custom_components.weber_connect.models import ServiceListSummary
 from custom_components.weber_connect.saber_frames import build_command_frame
 from custom_components.weber_connect.support import (
     SupportEvent,
@@ -22,7 +23,10 @@ from custom_components.weber_connect.support import (
     bluetooth_summary,
     cloud_telemetry_metrics,
     error_category,
+    pairing_service_lists,
+    remember_pairing_service_list,
     report_placeholders,
+    start_pairing_service_lists,
     support_report,
 )
 
@@ -470,3 +474,35 @@ def test_cloud_fuel_metrics_export_fixed_code_buckets_only() -> None:
     assert metrics["fuel_level_invalid_field_count"] == 4
     assert SECRET not in str(metrics)
     assert cloud_telemetry_metrics(None)["fuel_level_code_counts"]["0"] == 0
+
+
+def test_report_link_stays_short_with_the_most_service_lists() -> None:
+    """Three connections of three tries each, all empty, must still fit a link."""
+    worst = ServiceListSummary(
+        local_adapter=False,
+        first_services=10,
+        first_complete=False,
+        services=10,
+        complete=False,
+        settled=False,
+        link_lost=False,
+        seconds=3.25,
+        missing=("service", "command", "response"),
+    )
+    journal = SupportJournal()
+    for event in (SupportEvent.DISCOVERY, SupportEvent.PREPARING, SupportEvent.CONNECTING):
+        journal.record(event)
+    hass = SimpleNamespace(data={})
+    for _ in range(12):
+        remember_pairing_service_list(hass, "one", worst)
+    for _ in range(9):
+        journal.record_service_list(worst)
+    for _ in range(4):
+        journal.record(SupportEvent.FAILED, RuntimeError(SECRET))
+    report = support_report(stage="pairing_failed", journal=journal)
+    assert report["events"][3]["service_list"] == pairing_service_lists(hass, "one")[0]
+    assert len(report_placeholders(report)["report_url"]) < 8000
+    assert len(pairing_service_lists(hass, "one")) == 9
+    assert pairing_service_lists(hass, "other") == []
+    start_pairing_service_lists(hass, "one")
+    assert pairing_service_lists(hass, "one") == []

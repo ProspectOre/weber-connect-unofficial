@@ -23,7 +23,13 @@ from .const import (
 )
 from .entity import known_probe_numbers
 from .models import WeberRuntimeData
-from .support import cloud_telemetry_metrics, error_category, report_placeholders, support_report
+from .support import (
+    cloud_telemetry_metrics,
+    error_category,
+    pairing_service_lists,
+    report_placeholders,
+    support_report,
+)
 
 TO_REDACT = {
     CONF_ADDRESS,
@@ -43,7 +49,11 @@ async def async_get_config_entry_diagnostics(
     """Return support data with credentials and device identifiers removed."""
 
     report = support_report(stage="device_diagnostics", entry=entry)
-    support = {"support_report": report, **report_placeholders(report)}
+    support = {
+        "support_report": report,
+        **report_placeholders(report),
+        "last_pairing_service_lists": pairing_service_lists(hass, entry.data.get(CONF_ADDRESS)),
+    }
     runtime: WeberRuntimeData | None = getattr(entry, "runtime_data", None)
     if runtime is None:
         return support

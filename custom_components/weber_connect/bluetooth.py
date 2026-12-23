@@ -381,7 +381,8 @@ async def _async_reread_services(client: BleakClientWithServiceCache) -> bool:
     try:
         async with asyncio.timeout(SERVICE_LIST_TIMEOUT):
             await backend._get_services()
-    except BleakError, KeyError, TimeoutError:
+    except Exception:
+        # These are Bleak internals. If they change, pair with the first list.
         _LOGGER.debug("Could not read the Weber GATT services again", exc_info=True)
         return False
     finally:
@@ -394,7 +395,7 @@ async def _async_settle_service_list(
     client: BleakClientWithServiceCache,
     callback: Callable[[ServiceListSummary], None] | None,
 ) -> bool:
-    """Wait for a local adapter's service list to fill; return whether the link dropped.
+    """Wait for a local adapter's list to fill; return whether that link dropped.
 
     A list is ready once it has the pairing channels and a second reading adds
     nothing. Proxies send the whole list in one reply, so theirs is only recorded.
@@ -437,7 +438,7 @@ async def _async_settle_service_list(
                 missing=_missing_channels(shapes),
             )
         )
-    return link_lost
+    return local and link_lost
 
 
 def _incomplete_appliance_services(shapes: dict[str, set[str]]) -> bool:
