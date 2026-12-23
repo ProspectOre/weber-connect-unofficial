@@ -20,6 +20,11 @@
 - Wait up to 15 seconds for the hub to appear before pairing reports that it is
   unreachable. This helps just after you close the Weber app or turn off a
   phone's Bluetooth.
+- When Home Assistant's own Bluetooth adapter says the hub's services are ready
+  but the list is empty or incomplete, wait up to 3 seconds on the same
+  connection for the rest before reconnecting. The pairing report, and the
+  device's diagnostics until Home Assistant restarts, now show how many services
+  arrived, how long they took and what was missing.
 - Turn the **Last successful update** sensor off by default on new entries.
   Home Assistant ignores a logbook exclusion for the live Activity list on a
   device page, so the sensor added an entry with every report. Existing entries

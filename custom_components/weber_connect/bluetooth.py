@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from bleak import BleakClient
+from bleak.backends import BleakBackend
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakCharacteristicNotFoundError, BleakError
 from bleak_retry_connector import (
@@ -20,7 +21,12 @@ from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
 
 from .const import NAME
-from .models import BluetoothFrameSummary, CompanionIdentity, PairingResult
+from .models import (
+    BluetoothFrameSummary,
+    CompanionIdentity,
+    PairingResult,
+    ServiceListSummary,
+)
 from .pairing_storage import PairingKeyStore
 from .saber_frames import (
     APPLIANCE_SERVICE_UUID,
@@ -61,6 +67,10 @@ CONNECTION_TIMEOUT = 30.0
 # A hub that was just switched on, or just released by the Weber app, can take
 # several seconds to advertise again. Setup waits this long before giving up.
 ADVERTISEMENT_WAIT_SECONDS = 15
+# BlueZ can report "services resolved" before it has published the services.
+# They normally follow within milliseconds, on the same connection.
+SERVICE_LIST_TIMEOUT = 3.0
+SERVICE_LIST_INTERVAL = 0.25
 HANDSHAKE_RESPONSE_TIMEOUT = 10.0
 PAIRING_RESPONSE_TYPES = frozenset({0x85, 0x87, 0xF0, 0xF1, 0xF2})
 MAX_PAIRING_NOTIFICATIONS = 8
@@ -242,6 +252,7 @@ async def _connect(
     use_services_cache: bool = True,
     disconnected_callback: Callable[[BleakClient], None] | None = None,
     connection_callback: Callable[[str | None], None] | None = None,
+    service_list_callback: Callable[[ServiceListSummary], None] | None = None,
 ) -> BleakClientWithServiceCache:
     device = await _async_wait_for_device(hass, address)
     if device is None:
@@ -255,29 +266,40 @@ async def _connect(
             f"{reason}"
         )
     try:
-        client = await establish_connection(
-            BleakClientWithServiceCache,
-            device,
-            NAME,
-            disconnected_callback=disconnected_callback,
-            # Live reads already retry on the coordinator cadence. Keeping one
-            # connector attempt prevents a sleeping hub or a starting proxy
-            # from holding up Home Assistant startup for several minutes.
-            max_attempts=max_attempts,
-            use_services_cache=use_services_cache,
-            # ESPHome proxies may need multiple scan windows before the remote
-            # GATT link is allocated. Ten seconds was enough for local radios
-            # but cancelled healthy proxy attempts before they could finish.
-            timeout=CONNECTION_TIMEOUT,
-        )
-        if connection_callback is not None:
-            scanner = getattr(client, "_connected_scanner", None)
-            source = getattr(scanner, "source", None)
+        links_left = max_attempts
+        while True:
+            links_left -= 1
+            client = await establish_connection(
+                BleakClientWithServiceCache,
+                device,
+                NAME,
+                disconnected_callback=disconnected_callback,
+                # Live reads already retry on the coordinator cadence. Keeping one
+                # connector attempt prevents a sleeping hub or a starting proxy
+                # from holding up Home Assistant startup for several minutes.
+                max_attempts=max_attempts,
+                use_services_cache=use_services_cache,
+                # ESPHome proxies may need multiple scan windows before the remote
+                # GATT link is allocated. Ten seconds was enough for local radios
+                # but cancelled healthy proxy attempts before they could finish.
+                timeout=CONNECTION_TIMEOUT,
+            )
+            if connection_callback is not None:
+                scanner = getattr(client, "_connected_scanner", None)
+                source = getattr(scanner, "source", None)
+                try:
+                    connection_callback(source if isinstance(source, str) else None)
+                except Exception:
+                    _LOGGER.debug("Could not record the connected Bluetooth route", exc_info=True)
             try:
-                connection_callback(source if isinstance(source, str) else None)
-            except Exception:
-                _LOGGER.debug("Could not record the connected Bluetooth route", exc_info=True)
-        return client
+                link_lost = await _async_settle_service_list(client, service_list_callback)
+            except BaseException:
+                # The caller never receives this client, so it cannot release it.
+                await _safe_disconnect(client)
+                raise
+            if not (link_lost and links_left):
+                return client
+            await _safe_disconnect(client)
     except BleakOutOfConnectionSlotsError as exc:
         raise WeberBluetoothError(
             "Every Bluetooth proxy connection slot is currently busy. Home Assistant will retry automatically."
@@ -323,6 +345,100 @@ def _gatt_shapes(client: BleakClientWithServiceCache) -> dict[str, set[str]]:
             if uuid in expected:
                 shapes[uuid] = set(characteristic.properties)
     return shapes
+
+
+def _service_table(client: BleakClientWithServiceCache) -> frozenset[tuple[str, ...]]:
+    """Identify every listed service and characteristic, to notice late arrivals."""
+    table: set[tuple[str, ...]] = set()
+    for service in client.services.services.values():
+        table.add((service.uuid,))
+        for characteristic in service.characteristics:
+            table.add((service.uuid, characteristic.uuid, *sorted(characteristic.properties)))
+    return frozenset(table)
+
+
+def _missing_channels(shapes: dict[str, set[str]]) -> tuple[str, ...]:
+    """Name what a recognized Weber table still lacks; empty means complete."""
+    if PORTABLE_SERVICE_UUID in shapes and shapes.get(PORTABLE_TEMPERATURE_UUID):
+        return ()
+    checks = (
+        ("service", APPLIANCE_SERVICE_UUID in shapes),
+        ("command", "write" in shapes.get(COMMAND_UUID, set())),
+        ("response", bool(shapes.get(RESPONSE_UUID, set()) & {"read", "notify", "indicate"})),
+    )
+    return tuple(name for name, present in checks if not present)
+
+
+async def _async_reread_services(client: BleakClientWithServiceCache) -> bool:
+    """Rebuild the local adapter's service list on the open connection.
+
+    Bleak builds the list once, as soon as BlueZ reports it resolved, and has no
+    public way to build it again. Keep the first list if a rebuild fails.
+    """
+    backend: Any = client._backend
+    previous = backend.services
+    backend.services = None
+    try:
+        async with asyncio.timeout(SERVICE_LIST_TIMEOUT):
+            await backend._get_services()
+    except Exception:
+        # These are Bleak internals. If they change, pair with the first list.
+        _LOGGER.debug("Could not read the Weber GATT services again", exc_info=True)
+        return False
+    finally:
+        if backend.services is None:
+            backend.services = previous
+    return True
+
+
+async def _async_settle_service_list(
+    client: BleakClientWithServiceCache,
+    callback: Callable[[ServiceListSummary], None] | None,
+) -> bool:
+    """Wait for a local adapter's list to fill; return whether that link dropped.
+
+    A list is ready once it has the pairing channels and a second reading adds
+    nothing. Proxies send the whole list in one reply, so theirs is only recorded.
+    """
+    local = getattr(client, "backend_id", None) == BleakBackend.BLUEZ_DBUS
+    if not local and callback is None:
+        return False
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    settled, link_lost = False, not client.is_connected
+    first = shapes = {} if link_lost else _gatt_shapes(client)
+    first_count = count = 0 if link_lost else len(client.services.services)
+    if local and not link_lost:
+        table = _service_table(client)
+        while loop.time() - started < SERVICE_LIST_TIMEOUT:
+            await asyncio.sleep(SERVICE_LIST_INTERVAL)
+            if not client.is_connected:
+                link_lost = True
+                break
+            if not await _async_reread_services(client):
+                link_lost = not client.is_connected
+                break
+            shapes, previous = _gatt_shapes(client), table
+            table = _service_table(client)
+            count = len(client.services.services)
+            if table == previous and not _missing_channels(shapes):
+                settled = True
+                break
+    if callback is not None:
+        callback(
+            ServiceListSummary(
+                local_adapter=local,
+                first_services=first_count,
+                first_complete=not _missing_channels(first),
+                services=count,
+                complete=not _missing_channels(shapes),
+                settled=settled,
+                link_lost=link_lost,
+                seconds=loop.time() - started,
+                missing=_missing_channels(shapes),
+            )
+        )
+    return local and link_lost
 
 
 def _incomplete_appliance_services(shapes: dict[str, set[str]]) -> bool:
@@ -641,6 +757,7 @@ async def async_pair_silabs(
     confirmation_timeout: float = 60.0,
     progress_callback: Callable[[SupportEvent], None] | None = None,
     connection_callback: Callable[[str | None], None] | None = None,
+    service_list_callback: Callable[[ServiceListSummary], None] | None = None,
     verify_gatt_family: bool = False,
 ) -> SiLabsPairingResult:
     """Pair a SiLabs appliance through the same HA adapter/proxy routing."""
@@ -661,6 +778,7 @@ async def async_pair_silabs(
                     use_services_cache=False,
                     disconnected_callback=watch,
                     connection_callback=connection_callback,
+                    service_list_callback=service_list_callback,
                 )
             )
             try:
@@ -734,6 +852,7 @@ async def async_pair(
     confirmation_timeout: float = 60.0,
     progress_callback: Callable[[SupportEvent], None] | None = None,
     connection_callback: Callable[[str | None], None] | None = None,
+    service_list_callback: Callable[[ServiceListSummary], None] | None = None,
     verify_gatt_family: bool = False,
 ) -> PairingResult:
     """Pair Home Assistant after the user confirms on the physical hub."""
@@ -768,6 +887,7 @@ async def async_pair(
                 max_attempts=3,
                 use_services_cache=False,
                 connection_callback=connection_callback,
+                service_list_callback=service_list_callback,
             )
             try:
                 # COMMAND and RESPONSE carry the pairing exchange. A built-in

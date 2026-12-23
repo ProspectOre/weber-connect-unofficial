@@ -21,9 +21,10 @@ from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
+from homeassistant.util.hass_dict import HassKey
 
 from .const import CONF_MESSAGE_VERSION
-from .models import BluetoothFrameSummary
+from .models import BluetoothFrameSummary, ServiceListSummary
 
 INTEGRATION_VERSION: str = json.loads(Path(__file__).with_name("manifest.json").read_text())[
     "version"
@@ -31,10 +32,20 @@ INTEGRATION_VERSION: str = json.loads(Path(__file__).with_name("manifest.json").
 ISSUE_URL = "https://github.com/ProspectOre/weber-connect-unofficial/issues/new"
 
 
+# Lists seen by the last pairing per address, so diagnostics can still show them
+# after setup succeeds. Kept in memory only.
+_PAIRING_SERVICE_LISTS: HassKey[dict[str, list[dict[str, Any]]]] = HassKey(
+    "weber_connect_pairing_service_lists"
+)
+# Three pairing connections, each with up to three tries for a dropped link.
+_MAX_SERVICE_LISTS = 9
+
+
 class SupportEvent(StrEnum):
     DISCOVERY = "discovery"
     PREPARING = "preparing_cloud_identity"
     CONNECTING = "connecting_bluetooth"
+    SERVICE_LIST = "bluetooth_service_list"
     SERVICES = "bluetooth_services_ready"
     HANDSHAKE = "handshake_sent"
     REQUESTED = "pairing_request_sent"
@@ -77,12 +88,50 @@ def error_category(error: Exception | str | None) -> str:
     return "unclassified_error"
 
 
+def service_list_fields(summary: ServiceListSummary) -> dict[str, Any]:
+    """Only counts, flags and fixed channel names; no addresses or UUIDs."""
+
+    return {
+        "local_adapter": summary.local_adapter,
+        "first_services": summary.first_services,
+        "first_complete": summary.first_complete,
+        "services": summary.services,
+        "complete": summary.complete,
+        "settled": summary.settled,
+        "link_lost": summary.link_lost,
+        "seconds": round(summary.seconds, 2),
+        "missing": list(summary.missing),
+    }
+
+
+def start_pairing_service_lists(hass: HomeAssistant, address: str) -> None:
+    """Forget an earlier pairing's lists for this address."""
+
+    hass.data.setdefault(_PAIRING_SERVICE_LISTS, {})[address] = []
+
+
+def remember_pairing_service_list(
+    hass: HomeAssistant, address: str, summary: ServiceListSummary
+) -> None:
+    """Keep one connection's list for diagnostics."""
+
+    lists = hass.data.setdefault(_PAIRING_SERVICE_LISTS, {}).setdefault(address, [])
+    lists.append(service_list_fields(summary))
+    del lists[:-_MAX_SERVICE_LISTS]
+
+
+def pairing_service_lists(hass: HomeAssistant, address: str | None) -> list[dict[str, Any]]:
+    """Return the last pairing's lists since Home Assistant started."""
+
+    return [dict(item) for item in hass.data.get(_PAIRING_SERVICE_LISTS, {}).get(address or "", [])]
+
+
 class SupportJournal:
     """Keep a small in-memory history per flow or configured device."""
 
     def __init__(self) -> None:
         self._started = time.monotonic()
-        self._events: deque[dict[str, Any]] = deque(maxlen=12)
+        self._events: deque[dict[str, Any]] = deque(maxlen=16)
 
     def record(self, event: SupportEvent, error: Exception | str | None = None) -> None:
         item: dict[str, Any] = {
@@ -119,6 +168,12 @@ class SupportJournal:
                     traceback = traceback.tb_next
                 item["locations"] = locations[-3:]
         self._events.append(item)
+
+    def record_service_list(self, summary: ServiceListSummary) -> None:
+        """Record how a link's service list arrived, whether or not it worked."""
+
+        self.record(SupportEvent.SERVICE_LIST)
+        self._events[-1]["service_list"] = service_list_fields(summary)
 
     def snapshot(self) -> list[dict[str, Any]]:
         return [dict(item) for item in self._events]

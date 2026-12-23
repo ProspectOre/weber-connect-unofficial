@@ -42,7 +42,7 @@ from .const import (
     DOMAIN,
 )
 from .entity import known_probe_numbers
-from .models import CompanionIdentity, PairingResult
+from .models import CompanionIdentity, PairingResult, ServiceListSummary
 from .options import WeberOptions
 from .pairing_storage import PairingKeyStore
 from .protocol_adapters import ProtocolQualificationRequired, adapter_for
@@ -52,7 +52,9 @@ from .support import (
     SupportEvent,
     SupportJournal,
     bluetooth_summary,
+    remember_pairing_service_list,
     report_placeholders,
+    start_pairing_service_lists,
     support_report,
 )
 from .transport_family import (
@@ -447,6 +449,15 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 "captured_at": "pairing_attempt_connected",
             }
 
+        address = self._address
+        start_pairing_service_lists(self.hass, address)
+
+        def record_service_list(summary: ServiceListSummary) -> None:
+            """Keep the list for this report and for diagnostics after success."""
+
+            self._support_journal.record_service_list(summary)
+            remember_pairing_service_list(self.hass, address, summary)
+
         self._support_journal.record(SupportEvent.CONNECTING)
         pairing: Coroutine[Any, Any, PairingResult]
         if evidence.family is TransportFamily.SILABS_APPLIANCE:
@@ -459,6 +470,7 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._silabs_signing_keys,
                 progress_callback=self._support_journal.record,
                 connection_callback=record_connected_path,
+                service_list_callback=record_service_list,
                 verify_gatt_family=evidence.verify_gatt_family,
             )
         else:
@@ -468,6 +480,7 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._identity,
                 progress_callback=self._support_journal.record,
                 connection_callback=record_connected_path,
+                service_list_callback=record_service_list,
                 verify_gatt_family=evidence.verify_gatt_family,
             )
         self._pairing_task = self.hass.async_create_task(pairing)
