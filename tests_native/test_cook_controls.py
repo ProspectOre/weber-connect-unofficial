@@ -291,6 +291,38 @@ def test_a_guided_cook_is_never_changed():
     assert hub.commands == []
 
 
+@pytest.mark.parametrize("state", [0, 8, 99])
+def test_an_unclear_slot_is_treated_as_in_use(state):
+    hub = SimulatedHub()
+    hub.probes[0]["state"] = state
+    hub.timers[0] = (state, 0, 0)
+
+    async def scenario(session):
+        controls = session.controls
+        for change in (
+            controls.async_set_probe_target(0, 60),
+            controls.async_clear_probe_target(0),
+        ):
+            await refused(change, "probe_state_unknown", number="1")
+        await refused(controls.async_clear_probe_target(7), "probe_state_unknown", number="8")
+        await refused(controls.async_start_timer(0, 5), "timer_state_unknown", number="1")
+
+    simulate(hub, scenario)
+    assert hub.commands == []
+
+
+def test_a_probe_missing_from_the_report_does_not_confirm_a_removal():
+    hub = SimulatedHub()
+    hub.probes[0].update(state=ACTIVE, plan=1)
+
+    async def scenario(session):
+        with patch.object(hub, "session", lambda *_args: hub.probes.pop(0)):
+            await refused(session.controls.async_clear_probe_target(0), "not_confirmed")
+
+    simulate(hub, scenario)
+    assert kinds(hub) == [0x01]
+
+
 def test_timer_starts_once_and_cancels():
     hub = SimulatedHub()
 
@@ -393,6 +425,71 @@ def test_nothing_more_is_sent_after_an_early_error():
 
     simulate(hub, scenario)
     assert kinds(hub) == [0x04]
+
+
+def test_two_late_errors_for_one_change_never_count_as_failed_reads():
+    hub = SimulatedHub(9)
+    hub.refused = {0x04, 0x01}
+
+    async def scenario(session):
+        await refused(session.controls.async_set_probe_target(0, 60), "not_confirmed")
+        await asyncio.sleep(1)
+        assert kinds(hub) == [0x04, 0x01]
+        assert session.message_version == 9
+        assert not session.program_reads_suspended
+        await asyncio.sleep(18)
+        hub.push(0x87)
+        await asyncio.sleep(1)
+
+    # Reading failures would be reported here.
+    simulate(hub, scenario)
+
+
+def test_an_error_long_after_a_change_is_a_reading_failure_again():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        await session.controls.async_start_timer(0, 5)
+        await asyncio.sleep(21)
+        hub.push(0x87)
+        await asyncio.sleep(0.1)
+
+    rejected = "The hub rejected the cloud request."
+    simulate(
+        hub,
+        scenario,
+        errors=[f"Weber Cloud connection failed (WeberCloudRequestRejected): {rejected}"],
+    )
+
+
+def test_a_guided_cook_started_since_the_last_report_is_seen_first():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        await asyncio.sleep(5)
+        hub.probes[0].update(state=ACTIVE, program=GUIDED, plan=3)
+        await refused(session.controls.async_set_probe_target(0, 60), "guided_cook", number="1")
+
+    simulate(hub, scenario)
+    assert hub.commands == []
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_nothing_is_sent_when_the_hub_does_not_say_what_it_is_doing(closed):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        hub.ignored = {0x05}
+        change = asyncio.create_task(session.controls.async_start_timer(0, 5))
+        await asyncio.sleep(0.1)
+        if closed:
+            hub.frames.put_nowait(ConnectionResetError())
+        await refused(change, "not_connected")
+        await asyncio.sleep(0.5)
+
+    offline = "Weber Cloud connection failed (TimeoutError): offline"
+    simulate(hub, scenario, errors=[offline] if closed else [])
+    assert hub.commands == []
 
 
 @pytest.mark.parametrize("change", ["power", "cloud", "silent"])

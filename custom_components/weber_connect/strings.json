@@ -349,6 +349,12 @@
     },
     "timer_running": {
       "message": "Timer {number} is already running. Cancel it first."
+    },
+    "probe_state_unknown": {
+      "message": "The Hub did not report clearly what probe {number} is doing, so nothing was sent. Check the Hub or the Weber app."
+    },
+    "timer_state_unknown": {
+      "message": "The Hub did not report clearly what timer {number} is doing, so nothing was sent. Check the Hub or the Weber app."
     }
   }
 }

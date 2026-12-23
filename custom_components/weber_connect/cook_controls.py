@@ -33,8 +33,14 @@ from .state import ACTIVE_SESSION_STATES
 DEFAULT_LIMITS = TemperatureLimits(155, 1045)
 # A finished cook keeps its slot until it is removed.
 OCCUPIED_SESSION_STATES = ACTIVE_SESSION_STATES | {"COMPLETE"}
+# Any other state, including one this version does not know, is treated as in use.
+FREE_SESSION_STATES = frozenset({"IDLE", "PROBED"})
 CONFIRM_TIMEOUT = 15.0
 CONFIRM_READ_INTERVAL = 3.0
+FRESH_REPORT_TIMEOUT = 10.0
+# Errors name no request, and one change can draw several. Treat any that arrive
+# this soon after a command as answers to it.
+COMMAND_ERROR_WINDOW = 20.0
 TIMER_TOLERANCE_MS = 5000
 
 CookReport = dict[str, Any]
@@ -68,6 +74,12 @@ def _row(rows: list[dict[str, Any]], slot: int) -> dict[str, Any]:
     return next((row for row in rows if row.get("slot_index") == slot), {})
 
 
+def _timer_state(report: CookReport, slot: int) -> str | None:
+    # A report may list only the timers in use. One it leaves out is idle.
+    state: str | None = _row(report["timers"], slot).get("state", "IDLE")
+    return state
+
+
 def _is_simple_target(probe: dict[str, Any]) -> bool:
     program_id = probe.get("program_id_hex")
     return (
@@ -94,6 +106,8 @@ class CookControls:
         self._report: CookReport | None = None
         self._report_at = 0.0
         self._waiting: tuple[Match, asyncio.Future[bool]] | None = None
+        self._next_report: asyncio.Future[CookReport | None] | None = None
+        self._errors_expected_until = 0.0
         self.reported_limits: tuple[TemperatureLimits, ...] = ()
         self.confirmed_changes = 0
         self.unconfirmed_changes = 0
@@ -105,17 +119,18 @@ class CookControls:
 
         self._report = report
         self._report_at = asyncio.get_running_loop().time()
+        self._deliver(report)
         if self._waiting is not None and self._waiting[0](report):
             self._finish(True)
 
     def receive_error(self) -> bool:
-        """End a waiting change. Return False if the error belongs to a read.
+        """End a waiting change. Return False if the error answers a read.
 
         The controller's errors name no request, so this can only say that the
         change was not confirmed.
         """
 
-        if self._waiting is None:
+        if asyncio.get_running_loop().time() >= self._errors_expected_until:
             return False
         self._finish(False)
         return True
@@ -124,7 +139,13 @@ class CookControls:
         """Forget what the closed connection reported and end a waiting change."""
 
         self._report = None
+        self._errors_expected_until = 0.0
+        self._deliver(None)
         self._finish(False)
+
+    def _deliver(self, report: CookReport | None) -> None:
+        if self._next_report is not None and not self._next_report.done():
+            self._next_report.set_result(report)
 
     def _finish(self, confirmed: bool) -> None:
         if self._waiting is not None and not self._waiting[1].done():
@@ -147,7 +168,7 @@ class CookControls:
         """Replace a probe's simple target with one temperature."""
 
         async with self._lock:
-            probe = _row(self._current_report()["probes"], slot)
+            probe = _row((await self._async_current_report())["probes"], slot)
             number = str(slot + 1)
             limits = self.limits(slot)
             target_dc = round(celsius * 10) if math.isfinite(celsius) else MAX_TARGET_DC + 1
@@ -187,14 +208,19 @@ class CookControls:
         """Remove a probe's simple target, if it has one."""
 
         async with self._lock:
-            await self._async_remove_target(_row(self._current_report()["probes"], slot), slot)
+            await self._async_remove_target(
+                _row((await self._async_current_report())["probes"], slot), slot
+            )
 
     async def async_start_timer(self, slot: int, minutes: int) -> None:
-        """Start an idle timer."""
+        """Start a timer that is idle or finished."""
 
         async with self._lock:
-            if _row(self._current_report()["timers"], slot).get("state") in ACTIVE_SESSION_STATES:
+            state = _timer_state(await self._async_current_report(), slot)
+            if state in ACTIVE_SESSION_STATES:
                 raise CookControlError("timer_running", number=str(slot + 1))
+            if state != "COMPLETE" and state not in FREE_SESSION_STATES:
+                raise CookControlError("timer_state_unknown", number=str(slot + 1))
             duration_ms = minutes * 60_000
 
             def timer_is_running(report: CookReport) -> bool:
@@ -211,33 +237,49 @@ class CookControls:
             await self._async_change(timer_is_running, StartTimer(slot, minutes))
 
     async def async_cancel_timer(self, slot: int) -> None:
-        """Cancel a timer that is running, paused or finished."""
+        """Cancel a timer unless the Hub shows that it is idle."""
 
-        def occupied(report: CookReport) -> bool:
-            return _row(report["timers"], slot).get("state") in OCCUPIED_SESSION_STATES
+        def is_free(report: CookReport) -> bool:
+            return _timer_state(report, slot) in FREE_SESSION_STATES
 
         async with self._lock:
-            if occupied(self._current_report()):
-                await self._async_change(lambda report: not occupied(report), ResetTimer(slot))
+            if not is_free(await self._async_current_report()):
+                await self._async_change(is_free, ResetTimer(slot))
 
-    def _current_report(self) -> CookReport:
-        """Return a report recent enough to act on, or refuse."""
+    async def _async_current_report(self) -> CookReport:
+        """Ask the Hub for its state now, so a change is never based on an old one."""
 
-        report = self._report
         age = asyncio.get_running_loop().time() - self._report_at
-        if report is None or age >= CLOUD_READING_MAX_AGE or not self._link.cook_commands_ready:
+        if (
+            self._report is None
+            or age >= CLOUD_READING_MAX_AGE
+            or not self._link.cook_commands_ready
+        ):
+            raise CookControlError("not_connected")
+        self._next_report = asyncio.get_running_loop().create_future()
+        try:
+            async with asyncio.timeout(FRESH_REPORT_TIMEOUT):
+                await self._link.async_request_cook_report()
+                report = await self._next_report
+        except Exception as exc:
+            raise CookControlError("not_connected") from exc
+        finally:
+            self._next_report = None
+        if report is None:
             raise CookControlError("not_connected")
         return report
 
     async def _async_remove_target(self, probe: dict[str, Any], slot: int) -> bool:
         """Remove a simple target. Return False if the slot was already free."""
 
-        if probe.get("state") not in OCCUPIED_SESSION_STATES:
+        if probe.get("state") in FREE_SESSION_STATES:
             return False
+        if probe.get("state") not in OCCUPIED_SESSION_STATES:
+            raise CookControlError("probe_state_unknown", number=str(slot + 1))
         if not _is_simple_target(probe):
             raise CookControlError("guided_cook", number=str(slot + 1))
         await self._async_change(
-            lambda report: _row(report["probes"], slot).get("state") not in OCCUPIED_SESSION_STATES,
+            lambda report: _row(report["probes"], slot).get("state") in FREE_SESSION_STATES,
             RemoveProbeTarget(slot, probe["plan_id"]),
         )
         return True
@@ -247,7 +289,8 @@ class CookControls:
     ) -> None:
         """Send the commands once, then read reports until one shows the change."""
 
-        finished: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        loop = asyncio.get_running_loop()
+        finished: asyncio.Future[bool] = loop.create_future()
         self._waiting = (matches, finished)
         confirmed = False
         try:
@@ -255,6 +298,7 @@ class CookControls:
                 for command in commands:
                     if finished.done():
                         break
+                    self._errors_expected_until = loop.time() + COMMAND_ERROR_WINDOW
                     await self._link.async_send_cook_command(command)
                 while not finished.done():
                     await self._link.async_request_cook_report()

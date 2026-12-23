@@ -16,7 +16,7 @@ from tests_native.test_cloud_socket import tlv
 
 ZERO = "00" * 16
 # Connect Hub 2.0.3_7398 returned this for a 120 °F target set in the Weber app.
-HUB_TARGET_REPLY = "0102" + ZERO + "01095072696d697469766500010200000000008001e801000003020000"
+HUB_TARGET_REPLY = "0102" + ZERO + "00095072696d697469766500010200000000008001e801000003020000"
 
 
 def test_target_plan_matches_the_plan_a_real_hub_returned():

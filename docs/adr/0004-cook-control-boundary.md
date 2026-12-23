@@ -26,6 +26,9 @@ they answer.
 - Commands run one at a time. Each is sent once, over a socket that is already
   delivering reports from a Hub that is on. Commands are never queued, resent or
   sent after a reconnect, and never open a socket.
+- Every change starts by asking the Hub for its current state. Nothing is sent if
+  the slot is in use by a guided cook, if its state is missing or unfamiliar, or
+  if the Hub does not answer.
 - Only a later cook report that shows the change counts as success. After 15
   seconds, a controller error or a closed socket, Home Assistant reports that the
   change was not confirmed. If an old target was already removed, it says so.
