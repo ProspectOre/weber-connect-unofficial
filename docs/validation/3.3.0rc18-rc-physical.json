@@ -7,13 +7,79 @@
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Repeat every physical acceptance check and the one-hour endurance run on this runtime.",
-    "Find why the Hub stops answering cloud requests for about 17 minutes at a time.",
-    "Show the Weber app live over Wi-Fi with tablet Bluetooth off.",
+    "Repeat pairing confirmed at the Hub, power loss and recovery, and the desktop and phone page checks on this runtime.",
+    "Find why the Hub stops accepting data from Weber's server for about 17 minutes at a time.",
     "Complete remaining product-specific hardware trials."
   ],
   "instructions": "docs/validation/3.3.0rc18-readiness.md",
   "product_matrix": "docs/product-compatibility.md",
+  "installed_build_trial": {
+    "runtime_sha256": "cf6129e8a6322af550c43596c7fa68ee3b43a17228d9ecbd20c95cdd890fb9b4",
+    "date": "2026-12-22",
+    "appliance": "Connect Smart Grilling Hub with wired Probe 1, charging",
+    "home_assistant": "2026.12.3",
+    "installed_files_match_archive": true,
+    "upgrade_from_earlier_rc18": {
+      "passed": true,
+      "same_entry": true,
+      "entity_registry_unchanged": true,
+      "re_pairing": false,
+      "home_assistant_restarts": 1
+    },
+    "endurance": {
+      "passed": true,
+      "seconds": 3600,
+      "samples": 721,
+      "longest_gap_seconds": 26.6,
+      "longest_sampled_age_seconds": 21.7,
+      "failed_updates": 0,
+      "disconnected_samples": 0,
+      "reloads": 0,
+      "manual_recoveries": 0,
+      "sockets_opened_during_run": 0,
+      "note": "The Hub answered no appliance-status request for about the first 15 minutes, as in the earlier silent spells. Local pings were not recorded in this run."
+    },
+    "device_activity_live_stream": {
+      "passed": true,
+      "seconds": 200,
+      "last_update_entries": 0,
+      "note": "Read through Home Assistant's own stream. The page itself was not opened."
+    },
+    "pairing_cancellation": {
+      "passed": true,
+      "attempts": 2,
+      "route": "Home Assistant's own Bluetooth adapter",
+      "note": "In the first attempt the Bluetooth connection had already dropped before the cancel. The second was cancelled while connected."
+    },
+    "cloud_only_app_live": {
+      "passed": true,
+      "seconds": 598,
+      "samples": 120,
+      "samples_with_live_app_reading": 120,
+      "largest_difference_f": 0.5,
+      "home_assistant_connected": true,
+      "hub_ping_misses": "0 of 146",
+      "note": "No silent spell occurred in this window, so it does not cover the app during one."
+    },
+    "not_run": [
+      "Pairing confirmed at the Hub",
+      "Power loss and recovery",
+      "Desktop and phone pages"
+    ]
+  },
+  "router_recording": {
+    "release_evidence": false,
+    "date": "2026-12-22",
+    "runtime_sha256": "7ce130677b3c3953ea274f6187e48ae5d0243c698fa1d53eb5336b02b68f97e9",
+    "minutes": 180,
+    "packets_dropped": 0,
+    "silent_episodes": 3,
+    "gaps_over_15_seconds": 11,
+    "gaps_over_30_seconds": 2,
+    "longest_gap_seconds": 32.7,
+    "finding": "In each episode the Hub stopped acknowledging data from Weber's server while it kept sending. The server reset the connection after about 17 minutes and the Hub recovered within 10 seconds.",
+    "limit": "Recorded at the router, so the last Wi-Fi hop is not visible. Why the Hub stops is not known."
+  },
   "earlier_unpublished_build_trial": {
     "runtime_sha256": "7ce130677b3c3953ea274f6187e48ae5d0243c698fa1d53eb5336b02b68f97e9",
     "date": "2026-12-22",
