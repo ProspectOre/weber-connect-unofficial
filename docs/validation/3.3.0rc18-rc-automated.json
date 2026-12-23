@@ -1,27 +1,27 @@
 {
   "candidate": "3.3.0rc18",
   "release_channel": "prerelease",
-  "evidence_date": "2026-12-22",
-  "runtime_sha256": "cf6129e8a6322af550c43596c7fa68ee3b43a17228d9ecbd20c95cdd890fb9b4",
-  "change": "Turn the Last successful update sensor off by default on new entries. An existing registry entry keeps its setting. Keep one cloud socket open while the hub is silent, replace it only when it fails or its token is about to expire, and keep reads at the normal rate. Read session times as milliseconds. Setup waits up to 15 seconds for the hub to advertise before reporting it unreachable.",
+  "evidence_date": "2026-12-23",
+  "runtime_sha256": "d91786d859ff94305c0d6b37ef71c8456a055414158d4f1bebf94a24cdf7df8b",
+  "change": "Turn the Last successful update sensor off by default on new entries. An existing registry entry keeps its setting. Keep one cloud socket open while the hub is silent, replace it only when it fails or its token is about to expire, and keep reads at the normal rate. Read session times as milliseconds. Setup waits up to 15 seconds for the hub to advertise before reporting it unreachable. When the local adapter's Bluetooth service list is empty or incomplete, wait up to 3 seconds on the same connection, and record how the list arrived in the pairing report.",
   "tests": {
     "status": "passed",
     "scope": "Full native suite on both pinned Home Assistant lanes. Counts are per lane.",
     "required_coverage_percent": 100,
-    "passed": 909,
+    "passed": 925,
     "subtests_passed": 5,
     "combined_statement_branch_coverage_percent": 100,
     "failed": 0,
-    "statements": 3566,
-    "branches": 1006,
-    "end_to_end": "A scripted relay drives real Home Assistant entities. A new entry registers the timestamp sensor disabled; an entry that already had it keeps it enabled. The existing recovery and reload contract still passes."
+    "statements": 3665,
+    "branches": 1030,
+    "end_to_end": "A scripted relay drives real Home Assistant entities. A new entry registers the timestamp sensor disabled; an entry that already had it keeps it enabled. The existing recovery and reload contract still passes. Pairing runs against Bleak's own BlueZ service-list code, fed the signals in the late order."
   },
   "home_assistant_lanes": [
     {
       "homeassistant": "2026.7.2",
       "status": "passed",
       "scope": "full_native_suite",
-      "passed": 909,
+      "passed": 925,
       "subtests_passed": 5,
       "combined_statement_branch_coverage_percent": 100
     },
@@ -29,7 +29,7 @@
       "homeassistant": "2026.10.4",
       "status": "passed",
       "scope": "full_native_suite",
-      "passed": 909,
+      "passed": 925,
       "subtests_passed": 5,
       "combined_statement_branch_coverage_percent": 100
     }
