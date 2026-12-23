@@ -74,7 +74,7 @@ health and last-update context. Cloud telemetry needs internet access and the
 hub's Wi-Fi/cloud connection. An offline hub or an unplugged probe can legitimately
 show unknown readings. Local telemetry without authenticated peer setup is disabled.
 
-Through 3.3.0 the integration only reads. Later versions can also set or clear a probe
+Through 3.3.0 the integration only reads. From 3.4.0 it can also set or clear a probe
 target, start or cancel a timer, and change the Hub's name and display unit. Controls
 appear only for the Connect Smart Grilling Hub for now. If they are missing for your
 Hub, use **Reconfigure** to pair it again so its model is recorded. Home Assistant

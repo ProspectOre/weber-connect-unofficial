@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.4.0rc1 — Cook controls for the Connect Hub
+
+- Set or clear a probe target, and start or cancel a timer, on the Connect Smart
+  Grilling Hub. Only timer 1 is turned on by default.
+- Change the Hub's own name and the unit on its display.
+- Home Assistant reports success only when the Hub shows the change. If it says a
+  change was not confirmed, check the Hub before you try again.
+- If the controls are missing for your Hub, use **Reconfigure** to pair it again.
+
 ## 3.3.0rc18 — Quieter Activity and calmer cloud recovery
 
 - Keep one cloud connection open when a hub goes quiet, and replace it only when

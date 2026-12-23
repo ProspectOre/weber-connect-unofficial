@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted for the beta after 3.3.0. Tested only against a simulated Hub. No
+Accepted for the 3.4.0 beta. Tested only against a simulated Hub. No
 command has been sent to a physical controller.
 
 ## Context

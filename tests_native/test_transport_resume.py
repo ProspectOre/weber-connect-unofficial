@@ -38,6 +38,7 @@ class FakeTransport:
     def __init__(self) -> None:
         self.started = asyncio.Event()
         self.closed = False
+        self.controls = SimpleNamespace()
         self.status_callback: Any = None
         self.error_callback: Any = None
 
