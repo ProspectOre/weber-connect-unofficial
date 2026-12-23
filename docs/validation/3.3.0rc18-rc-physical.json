@@ -7,7 +7,7 @@
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Repeat the desktop and phone page checks on this runtime.",
+    "View the device page on a physical phone and in a computer browser.",
     "Find why the Hub stops accepting data from Weber's server for about 17 minutes at a time.",
     "Find why two pairing attempts through Home Assistant's own adapter saw an incomplete service list.",
     "Complete remaining product-specific hardware trials."
@@ -80,9 +80,18 @@
       "fresh_probe_after_pairing": true,
       "note": "Attempts 1 and 2 stopped before approval because the Hub's Bluetooth service list was incomplete on all three connections. A strong signal did not help. Attempt 3 found the full list and was approved at the Hub. The cause of the first two is not known. The Bluetooth proxy used for earlier pairings was offline."
     },
-    "not_run": [
-      "Desktop and phone pages"
-    ]
+    "device_pages": {
+      "passed": true,
+      "date": "2026-12-23",
+      "viewed_in": "Home Assistant Companion app on an Android tablet",
+      "layouts": [
+        "tablet",
+        "phone width",
+        "desktop width"
+      ],
+      "repeated_last_update_entries": 0,
+      "note": "Phone and desktop widths were set by changing the tablet's display scale. Activity was checked at tablet and desktop widths. A physical phone and a computer browser were not used."
+    }
   },
   "router_recording": {
     "release_evidence": false,
