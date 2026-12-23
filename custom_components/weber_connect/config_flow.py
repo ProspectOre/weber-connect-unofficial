@@ -459,6 +459,7 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._silabs_signing_keys,
                 progress_callback=self._support_journal.record,
                 connection_callback=record_connected_path,
+                service_list_callback=self._support_journal.record_service_list,
                 verify_gatt_family=evidence.verify_gatt_family,
             )
         else:
@@ -468,6 +469,7 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._identity,
                 progress_callback=self._support_journal.record,
                 connection_callback=record_connected_path,
+                service_list_callback=self._support_journal.record_service_list,
                 verify_gatt_family=evidence.verify_gatt_family,
             )
         self._pairing_task = self.hass.async_create_task(pairing)

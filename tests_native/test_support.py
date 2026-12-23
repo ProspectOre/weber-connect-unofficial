@@ -69,7 +69,7 @@ def test_report_is_bounded_copyable_and_excludes_exception_text() -> None:
     except RuntimeError as error:
         journal.record(SupportEvent.FAILED, error)
     report = support_report(stage="pairing_failed", journal=journal)
-    assert len(report["events"]) == 12
+    assert len(report["events"]) == 16
     placeholders = report_placeholders(report)
     assert SECRET not in str(placeholders)
     assert __file__ not in str(placeholders)

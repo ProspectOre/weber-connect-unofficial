@@ -38,6 +38,21 @@ class BluetoothFrameSummary:
     envelope_has_nonzero_check_byte: bool | None
 
 
+@dataclass(frozen=True, slots=True)
+class ServiceListSummary:
+    """How one link's Bluetooth service list arrived; counts and flags only."""
+
+    local_adapter: bool
+    first_services: int
+    first_complete: bool
+    services: int
+    complete: bool
+    settled: bool
+    link_lost: bool
+    seconds: float
+    missing: tuple[str, ...]
+
+
 @dataclass(slots=True)
 class WeberRuntimeData:
     """Objects owned by one Home Assistant config entry."""

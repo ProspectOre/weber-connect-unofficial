@@ -23,7 +23,7 @@ from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
 
 from .const import CONF_MESSAGE_VERSION
-from .models import BluetoothFrameSummary
+from .models import BluetoothFrameSummary, ServiceListSummary
 
 INTEGRATION_VERSION: str = json.loads(Path(__file__).with_name("manifest.json").read_text())[
     "version"
@@ -35,6 +35,7 @@ class SupportEvent(StrEnum):
     DISCOVERY = "discovery"
     PREPARING = "preparing_cloud_identity"
     CONNECTING = "connecting_bluetooth"
+    SERVICE_LIST = "bluetooth_service_list"
     SERVICES = "bluetooth_services_ready"
     HANDSHAKE = "handshake_sent"
     REQUESTED = "pairing_request_sent"
@@ -82,7 +83,7 @@ class SupportJournal:
 
     def __init__(self) -> None:
         self._started = time.monotonic()
-        self._events: deque[dict[str, Any]] = deque(maxlen=12)
+        self._events: deque[dict[str, Any]] = deque(maxlen=16)
 
     def record(self, event: SupportEvent, error: Exception | str | None = None) -> None:
         item: dict[str, Any] = {
@@ -119,6 +120,22 @@ class SupportJournal:
                     traceback = traceback.tb_next
                 item["locations"] = locations[-3:]
         self._events.append(item)
+
+    def record_service_list(self, summary: ServiceListSummary) -> None:
+        """Record how a link's service list arrived, whether or not it worked."""
+
+        self.record(SupportEvent.SERVICE_LIST)
+        self._events[-1]["service_list"] = {
+            "local_adapter": summary.local_adapter,
+            "first_services": summary.first_services,
+            "first_complete": summary.first_complete,
+            "services": summary.services,
+            "complete": summary.complete,
+            "settled": summary.settled,
+            "link_lost": summary.link_lost,
+            "seconds": round(summary.seconds, 2),
+            "missing": list(summary.missing),
+        }
 
     def snapshot(self) -> list[dict[str, Any]]:
         return [dict(item) for item in self._events]
