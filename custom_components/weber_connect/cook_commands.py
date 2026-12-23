@@ -1,4 +1,4 @@
-"""Encode the only cook commands Home Assistant may send to a Weber controller.
+"""Encode the only commands Home Assistant may send to a Weber controller.
 
 Each command is a typed value whose bytes are built here, so no caller can send
 a message type or payload of its own. Nothing in this module can light a grill,
@@ -16,6 +16,7 @@ from .programs import PROBE_SESSION, SUPPORTED_PROGRAM_VERSIONS
 SESSION_COMMAND = 0x01
 TIMER_COMMAND = 0x02
 PLAN_COMMAND = 0x04
+SETTINGS_COMMAND = 0x09
 
 TIMER_COUNT = 4
 MIN_TIMER_MINUTES = 1
@@ -24,6 +25,7 @@ MAX_SIMPLE_PLAN_ID = 0xFF
 # A ceiling for any food probe target, whatever limits a controller reports.
 MIN_TARGET_DC = 0
 MAX_TARGET_DC = 3000
+MAX_NAME_BYTES = 248
 
 # A target set by hand belongs to no cooking program, so its program ID is zero.
 SIMPLE_PROGRAM_ID = bytes(16)
@@ -38,6 +40,8 @@ _PLAN_STEP = 2
 _NO_CAVITY_TARGET = -32768
 _PROBE_TEMPERATURE_ABOVE = 3
 _ANY_TRIGGER = 2
+_UNIT_SETTING = 6
+_NAME_SETTING = 7
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,13 +84,46 @@ class RemoveProbeTarget:
     plan_id: int
 
 
-CookCommand = StartTimer | ResetTimer | SendProbeTarget | StartProbeTarget | RemoveProbeTarget
+@dataclass(frozen=True, slots=True)
+class SetDisplayName:
+    """Change the name the controller shows and reports."""
+
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class SetTemperatureUnit:
+    """Change the unit on the controller's own display."""
+
+    fahrenheit: bool
+
+
+CookCommand = (
+    StartTimer
+    | ResetTimer
+    | SendProbeTarget
+    | StartProbeTarget
+    | RemoveProbeTarget
+    | SetDisplayName
+    | SetTemperatureUnit
+)
 
 
 def _within(value: object, low: int, high: int) -> int:
     if type(value) is not int or not low <= value <= high:
         raise ValueError("The cook command is outside its supported range.")
     return value
+
+
+def valid_display_name(name: object) -> bool:
+    """Whether a controller can be given this name."""
+
+    return (
+        type(name) is str
+        and name == name.strip()
+        and name.isprintable()
+        and 1 <= len(name.encode("utf-8")) <= MAX_NAME_BYTES
+    )
 
 
 def _session_payload(action: int, slot: int, plan_id: int, version: int) -> bytes:
@@ -143,4 +180,9 @@ def encode_cook_command(command: CookCommand, version: int) -> tuple[int, bytes]
             # The Weber app may have chosen this ID, so allow the full field.
             _within(plan_id, 0, 0xFFFFFFFF if version >= 11 else 0xFF)
             return SESSION_COMMAND, _session_payload(_SESSION_REMOVE, slot, plan_id, version)
+        case SetDisplayName(name) if valid_display_name(name):
+            encoded = name.encode("utf-8")
+            return SETTINGS_COMMAND, bytes([_NAME_SETTING, len(encoded)]) + encoded
+        case SetTemperatureUnit(fahrenheit) if type(fahrenheit) is bool:
+            return SETTINGS_COMMAND, bytes([_UNIT_SETTING, 1, fahrenheit])
     raise ValueError("Only supported cook commands are permitted.")

@@ -1,8 +1,8 @@
-"""Change timers and probe targets, and confirm each change from the Hub's reports.
+"""Change timers, probe targets and display settings, and confirm each change from the Hub's reports.
 
 A command is sent once, over the socket that is already receiving reports. It is
 never queued, resent or sent after a reconnect. Weber can deliver a command that
-the controller then ignores, so only a later cook report counts as success.
+the controller then ignores, so only a later report counts as success.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import Callable
+from enum import Enum
 from typing import Any, Protocol
 
 from .capabilities import TemperatureLimits
@@ -23,8 +24,11 @@ from .cook_commands import (
     RemoveProbeTarget,
     ResetTimer,
     SendProbeTarget,
+    SetDisplayName,
+    SetTemperatureUnit,
     StartProbeTarget,
     StartTimer,
+    valid_display_name,
 )
 from .state import ACTIVE_SESSION_STATES
 
@@ -45,6 +49,13 @@ TIMER_TOLERANCE_MS = 5000
 
 CookReport = dict[str, Any]
 Match = Callable[[CookReport], bool]
+
+
+class Source(Enum):
+    """The report that shows whether a change worked."""
+
+    COOK = "cook"
+    SETTINGS = "settings"
 
 
 class CookControlError(RuntimeError):
@@ -68,6 +79,8 @@ class CookCommandLink(Protocol):
     async def async_send_cook_command(self, command: CookCommand) -> None: ...
 
     async def async_request_cook_report(self) -> None: ...
+
+    async def async_request_settings_report(self) -> None: ...
 
 
 def _row(rows: list[dict[str, Any]], slot: int) -> dict[str, Any]:
@@ -105,8 +118,8 @@ class CookControls:
         self._lock = asyncio.Lock()
         self._report: CookReport | None = None
         self._report_at = 0.0
-        self._waiting: tuple[Match, asyncio.Future[bool]] | None = None
-        self._next_report: asyncio.Future[CookReport | None] | None = None
+        self._waiting: tuple[Source, Match, asyncio.Future[bool]] | None = None
+        self._next_report: tuple[Source, Match, asyncio.Future[CookReport | None]] | None = None
         self._errors_expected_until = 0.0
         self.reported_limits: tuple[TemperatureLimits, ...] = ()
         self.confirmed_changes = 0
@@ -119,9 +132,22 @@ class CookControls:
 
         self._report = report
         self._report_at = asyncio.get_running_loop().time()
-        self._deliver(report)
-        if self._waiting is not None and self._waiting[0](report):
-            self._finish(True)
+        self._receive(Source.COOK, report)
+
+    def receive_settings(self, settings: CookReport) -> None:
+        """Check the settings in one status report, which may list only some."""
+
+        self._receive(Source.SETTINGS, settings)
+
+    def _receive(self, source: Source, report: CookReport) -> None:
+        if self._next_report is not None:
+            wanted, accepts, _future = self._next_report
+            if source is wanted and accepts(report):
+                self._deliver(report)
+        if self._waiting is not None:
+            wanted, matches, _finished = self._waiting
+            if source is wanted and matches(report):
+                self._finish(True)
 
     def receive_error(self) -> bool:
         """End a waiting change. Return False if the error answers a read.
@@ -144,12 +170,12 @@ class CookControls:
         self._finish(False)
 
     def _deliver(self, report: CookReport | None) -> None:
-        if self._next_report is not None and not self._next_report.done():
-            self._next_report.set_result(report)
+        if self._next_report is not None and not self._next_report[2].done():
+            self._next_report[2].set_result(report)
 
     def _finish(self, confirmed: bool) -> None:
-        if self._waiting is not None and not self._waiting[1].done():
-            self._waiting[1].set_result(confirmed)
+        if self._waiting is not None and not self._waiting[2].done():
+            self._waiting[2].set_result(confirmed)
 
     # Called by entities.
 
@@ -246,7 +272,44 @@ class CookControls:
             if not is_free(await self._async_current_report()):
                 await self._async_change(is_free, ResetTimer(slot))
 
-    async def _async_current_report(self) -> CookReport:
+    async def async_set_display_name(self, name: str) -> None:
+        """Rename the controller."""
+
+        name = name.strip()
+        if not valid_display_name(name):
+            raise CookControlError("name_invalid")
+        await self._async_set("display_name", name, SetDisplayName(name))
+
+    async def async_set_temperature_unit(self, unit: str) -> None:
+        """Change the unit on the controller's own display."""
+
+        await self._async_set("temperature_unit", unit, SetTemperatureUnit(unit == "fahrenheit"))
+
+    async def _async_set(self, key: str, value: str, command: CookCommand) -> None:
+        async with self._lock:
+            settings = await self._async_current_report(
+                Source.SETTINGS,
+                lambda report: report[key] is not None,
+                failure="setting_unreadable",
+            )
+            if settings[key] != value:
+                await self._async_change(
+                    lambda report: report[key] == value, command, source=Source.SETTINGS
+                )
+
+    async def _async_request(self, source: Source) -> None:
+        if source is Source.COOK:
+            await self._link.async_request_cook_report()
+        else:
+            await self._link.async_request_settings_report()
+
+    async def _async_current_report(
+        self,
+        source: Source = Source.COOK,
+        accepts: Match = lambda _report: True,
+        *,
+        failure: str = "not_connected",
+    ) -> CookReport:
         """Ask the Hub for its state now, so a change is never based on an old one."""
 
         age = asyncio.get_running_loop().time() - self._report_at
@@ -256,13 +319,17 @@ class CookControls:
             or not self._link.cook_commands_ready
         ):
             raise CookControlError("not_connected")
-        self._next_report = asyncio.get_running_loop().create_future()
+        if self._report["burners"]:
+            # A grill can share the Hub's model ID. Only the Hub is supported so far.
+            raise CookControlError("model_not_supported")
+        received: asyncio.Future[CookReport | None] = asyncio.get_running_loop().create_future()
+        self._next_report = (source, accepts, received)
         try:
             async with asyncio.timeout(FRESH_REPORT_TIMEOUT):
-                await self._link.async_request_cook_report()
-                report = await self._next_report
+                await self._async_request(source)
+                report = await received
         except Exception as exc:
-            raise CookControlError("not_connected") from exc
+            raise CookControlError(failure) from exc
         finally:
             self._next_report = None
         if report is None:
@@ -285,13 +352,17 @@ class CookControls:
         return True
 
     async def _async_change(
-        self, matches: Match, *commands: CookCommand, failure: str = "not_confirmed"
+        self,
+        matches: Match,
+        *commands: CookCommand,
+        failure: str = "not_confirmed",
+        source: Source = Source.COOK,
     ) -> None:
         """Send the commands once, then read reports until one shows the change."""
 
         loop = asyncio.get_running_loop()
         finished: asyncio.Future[bool] = loop.create_future()
-        self._waiting = (matches, finished)
+        self._waiting = (source, matches, finished)
         confirmed = False
         try:
             async with asyncio.timeout(self._confirm_timeout):
@@ -301,7 +372,7 @@ class CookControls:
                     self._errors_expected_until = loop.time() + COMMAND_ERROR_WINDOW
                     await self._link.async_send_cook_command(command)
                 while not finished.done():
-                    await self._link.async_request_cook_report()
+                    await self._async_request(source)
                     await asyncio.wait({finished}, timeout=self._read_interval)
             confirmed = finished.result()
         except Exception as exc:

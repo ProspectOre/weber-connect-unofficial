@@ -9,7 +9,12 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .control_entity import WeberControlEntity, async_add_probe_controls
+from .control_entity import (
+    WeberControlEntity,
+    WeberSlotControl,
+    async_add_probe_controls,
+    controls_supported,
+)
 from .cook_commands import TIMER_COUNT
 from .coordinator import WeberCoordinator
 from .models import WeberRuntimeData
@@ -24,6 +29,8 @@ async def async_setup_entry(
 ) -> None:
     """Set up timer buttons, and a clear button for every known probe."""
 
+    if not controls_supported(entry):
+        return
     runtime: WeberRuntimeData = entry.runtime_data
     coordinator = runtime.coordinator
     async_add_entities(
@@ -38,7 +45,7 @@ async def async_setup_entry(
     async_add_probe_controls(hass, entry, coordinator, async_add_entities, probe_controls)
 
 
-class WeberClearTargetButton(WeberControlEntity, ButtonEntity):
+class WeberClearTargetButton(WeberSlotControl, ButtonEntity):
     """Remove one probe's target."""
 
     _attr_translation_key = "clear_probe_target"
@@ -51,7 +58,7 @@ class WeberClearTargetButton(WeberControlEntity, ButtonEntity):
         await self._async_control(self._controls.async_clear_probe_target(self._slot))
 
 
-class WeberStartTimerButton(WeberControlEntity, ButtonEntity):
+class WeberStartTimerButton(WeberSlotControl, ButtonEntity):
     """Start one timer for the length set in Home Assistant."""
 
     _attr_translation_key = "start_timer"
@@ -66,7 +73,7 @@ class WeberStartTimerButton(WeberControlEntity, ButtonEntity):
         await self._async_control(self._controls.async_start_timer(self._slot, minutes))
 
 
-class WeberCancelTimerButton(WeberControlEntity, ButtonEntity):
+class WeberCancelTimerButton(WeberSlotControl, ButtonEntity):
     """Cancel one timer."""
 
     _attr_translation_key = "cancel_timer"

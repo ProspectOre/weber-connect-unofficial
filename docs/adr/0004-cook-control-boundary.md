@@ -18,8 +18,16 @@ they answer.
 
 - The integration can start or cancel a timer, and set or clear a one-temperature
   probe target. `cook_commands.py` defines these as typed commands and builds
-  their bytes. Nothing accepts a message type or payload from a caller. The
+  their bytes. It can also change the Hub's own name and the unit on its display.
+  Nothing accepts a message type or payload from a caller. The
   separate telemetry allowlist is unchanged.
+- Controls exist only for the Connect Smart Grilling Hub, identified by its model
+  ID and by not being named as another product. `CONTROL_MODELS` in
+  `control_entity.py` lists the cleared products. Add one only after its owner has
+  confirmed the controls on it. Some grills share the Hub's model ID, so nothing is
+  sent to a device that reports burners.
+- The light has no command. The Hub has no light, and the known message only
+  switches a light over without reporting its state, so it could not be confirmed.
 - Ignition, burners, valves, grill mode and grill temperature have no command.
 - A target set outside a guided cook can be replaced or cleared. A guided cook
   is never changed.
@@ -29,7 +37,8 @@ they answer.
 - Every change starts by asking the Hub for its current state. Nothing is sent if
   the slot is in use by a guided cook, if its state is missing or unfamiliar, or
   if the Hub does not answer.
-- Only a later cook report that shows the change counts as success. After 15
+- A name or unit is sent only if the Hub reports the current one and it differs.
+- Only a later report that shows the change counts as success. After 15
   seconds, a controller error or a closed socket, Home Assistant reports that the
   change was not confirmed. If an old target was already removed, it says so.
 - Replacing a target removes the old one, waits for the Hub to show that it is

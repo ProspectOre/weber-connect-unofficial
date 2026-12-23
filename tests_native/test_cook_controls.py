@@ -23,6 +23,7 @@ from custom_components.weber_connect.const import (
     CONF_CLOUD_PASSWORD,
     CONF_COMPANION_ID,
     CONF_MESSAGE_VERSION,
+    CONF_MODEL_ID,
     DOMAIN,
 )
 from custom_components.weber_connect.cook_commands import StartTimer
@@ -61,6 +62,8 @@ class SimulatedHub:
         self.refused: set[int] = set()
         self.power = b"\x01"
         self.cloud = b"\x03"
+        self.settings = {6: b"\x00", 7: b"Hub"}
+        self.burners = b""
         self.silent = False
         self.uptime = 0
 
@@ -93,7 +96,7 @@ class SimulatedHub:
             row = tlv(1, bytes([slot])) + tlv(12, bytes([state]))
             row += tlv(5, remaining.to_bytes(4, "little")) + tlv(6, elapsed.to_bytes(4, "little"))
             payload += tlv(6, row)
-        self.push(0x80, payload)
+        self.push(0x80, payload + self.burners)
 
     async def send(self, data: bytes) -> None:
         message = socket.decode_routed_message(data)
@@ -109,7 +112,8 @@ class SimulatedHub:
         elif kind == 0x05:
             self.report()
         elif kind == 0x07:
-            self.push(0x83, tlv(4, self.cloud) + tlv(17, self.power))
+            settings = b"".join(tlv(tag, value) for tag, value in self.settings.items())
+            self.push(0x83, tlv(4, self.cloud) + tlv(17, self.power) + settings)
         elif kind == 0x0E:
             self.push(0x88, self.capabilities)
         elif kind == 0x0B:
@@ -120,7 +124,10 @@ class SimulatedHub:
             self.apply(kind, payload)
 
     def apply(self, kind: int, payload: bytes) -> None:
-        if kind == 0x02:
+        if kind == 0x09:
+            assert len(payload) == 2 + payload[1]
+            self.settings[payload[0]] = payload[2:]
+        elif kind == 0x02:
             slot, action, duration = payload[0], payload[1], int.from_bytes(payload[2:], "little")
             if action == 1:
                 self.timers[slot] = (ACTIVE, duration - 400, 400)
@@ -561,6 +568,120 @@ def test_changes_run_one_at_a_time():
     assert kinds(hub) == [0x02, 0x04, 0x01]
 
 
+def test_settings_are_sent_once_and_confirmed_by_the_hub():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        controls = session.controls
+        await controls.async_set_temperature_unit("celsius")
+        await controls.async_set_display_name("Hub")
+        assert hub.commands == []
+        await controls.async_set_temperature_unit("fahrenheit")
+        await controls.async_set_display_name("Patio")
+        assert hub.settings == {6: b"\x01", 7: b"Patio"}
+        await controls.async_set_temperature_unit("celsius")
+        for name in (" ", "a\nb", "é" * 125):
+            await refused(controls.async_set_display_name(name), "name_invalid")
+
+    simulate(hub, scenario)
+    assert kinds(hub) == [0x09] * 3
+
+
+def test_a_setting_the_hub_ignores_or_shortens_is_unconfirmed():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        hub.ignored = {0x09}
+        await refused(session.controls.async_set_temperature_unit("fahrenheit"), "not_confirmed")
+        hub.ignored = set()
+        with patch.object(hub, "apply", lambda *_args: hub.settings.update({7: b"Pat"})):
+            await refused(session.controls.async_set_display_name("Patio"), "not_confirmed")
+
+    simulate(hub, scenario)
+    assert kinds(hub) == [0x09] * 2
+
+
+def test_a_setting_the_hub_does_not_report_is_never_changed():
+    hub = SimulatedHub()
+    hub.settings = {}
+
+    async def scenario(session):
+        await refused(
+            session.controls.async_set_temperature_unit("fahrenheit"), "setting_unreadable"
+        )
+
+    simulate(hub, scenario)
+    assert hub.commands == []
+
+
+def test_a_closed_socket_refuses_a_settings_read():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        hub.frames.put_nowait(ConnectionResetError())
+        await asyncio.sleep(0.1)
+        with pytest.raises(socket.WeberCloudSocketError):
+            await session.async_request_settings_report()
+        await asyncio.sleep(0.5)
+
+    simulate(hub, scenario, errors=["Weber Cloud connection failed (TimeoutError): offline"])
+
+
+def test_a_grill_that_shares_the_hub_model_id_is_never_changed():
+    hub = SimulatedHub()
+    hub.burners = tlv(7, tlv(1, b"\x00") + tlv(2, b"\x08"))
+
+    async def scenario(session):
+        await refused(session.controls.async_start_timer(0, 5), "model_not_supported")
+        await refused(session.controls.async_set_display_name("Patio"), "model_not_supported")
+
+    simulate(hub, scenario)
+    assert hub.commands == []
+
+
+@pytest.mark.parametrize(
+    ("model_id", "title", "expected"),
+    [
+        (1, "Connect Smart Grilling Hub", True),
+        (1, "Patio", True),
+        (None, "Connect Smart Grilling Hub", False),
+        (1, "Searwood 600", False),
+        (1, "SmokeFire EX4", False),
+        (2, "SmokeFire", False),
+        (8, "Genesis", False),
+        (99, "Something new", False),
+    ],
+)
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_only_a_connect_hub_gets_controls(hass, model_id, title, expected):
+    address = "AA:BB:CC:DD:EE:FF"
+    data = {
+        "address": address,
+        CONF_COMPANION_ID: DEVICE_ID,
+        CONF_CLOUD_PASSWORD: "test-password",
+        CONF_APPLIANCE_ID: APPLIANCE_ID,
+        CONF_MESSAGE_VERSION: 10,
+    }
+    if model_id is not None:
+        data[CONF_MODEL_ID] = model_id
+    entry = MockConfigEntry(domain=DOMAIN, title=title, unique_id=address, data=data)
+    entry.add_to_hass(hass)
+    with (
+        patch("custom_components.weber_connect.coordinator.WeberCloudClient", _ScriptedCloudClient),
+        patch.object(socket, "connect", AsyncMock(return_value=SimulatedHub())),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        registry = er.async_get(hass)
+        domains = {
+            item.domain for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+        }
+        controls = {"button", "number", "select", "text"}
+        assert domains & controls == (controls if expected else set())
+        assert "sensor" in domains
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 @pytest.mark.usefixtures("enable_custom_integrations")
 async def test_home_assistant_entities_control_the_simulated_hub(hass):
     address = "AA:BB:CC:DD:EE:FF"
@@ -574,6 +695,7 @@ async def test_home_assistant_entities_control_the_simulated_hub(hass):
             CONF_CLOUD_PASSWORD: "test-password",
             CONF_APPLIANCE_ID: APPLIANCE_ID,
             CONF_MESSAGE_VERSION: 10,
+            CONF_MODEL_ID: 1,
         },
     )
     entry.add_to_hass(hass)
@@ -625,6 +747,13 @@ async def test_home_assistant_entities_control_the_simulated_hub(hass):
         assert hass.states.get(minutes).state == "7"
 
         assert registry.async_get(entity_id("button", "timer_2_start")).disabled
+        unit, name = entity_id("select", "temperature_unit"), entity_id("text", "hub_name")
+        assert (hass.states.get(unit).state, hass.states.get(name).state) == ("celsius", "Hub")
+        await call("select", "select_option", "temperature_unit", option="fahrenheit")
+        await call("text", "set_value", "hub_name", value=" Patio ")
+        assert hub.commands[-2:] == [(0x09, b"\x06\x01\x01"), (0x09, b"\x07\x05Patio")]
+        assert (hass.states.get(unit).state, hass.states.get(name).state) == ("fahrenheit", "Patio")
+        assert entry.title == "Connect Smart Grilling Hub"
         entry.runtime_data.coordinator._async_expire_readings()
         await hass.async_block_till_done()
         assert hass.states.get(target).state == "unavailable"

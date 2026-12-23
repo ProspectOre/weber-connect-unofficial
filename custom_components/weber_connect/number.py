@@ -11,7 +11,12 @@ from homeassistant.const import UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .control_entity import WeberControlEntity, async_add_probe_controls
+from .control_entity import (
+    WeberControlEntity,
+    WeberSlotControl,
+    async_add_probe_controls,
+    controls_supported,
+)
 from .cook_commands import MAX_TIMER_MINUTES, MIN_TIMER_MINUTES, TIMER_COUNT
 from .coordinator import WeberCoordinator
 from .models import WeberRuntimeData
@@ -31,6 +36,8 @@ async def async_setup_entry(
 ) -> None:
     """Set up timer lengths, and a target for every known probe."""
 
+    if not controls_supported(entry):
+        return
     runtime: WeberRuntimeData = entry.runtime_data
     coordinator = runtime.coordinator
     async_add_entities(
@@ -43,7 +50,7 @@ async def async_setup_entry(
     async_add_probe_controls(hass, entry, coordinator, async_add_entities, probe_controls)
 
 
-class WeberProbeTarget(WeberControlEntity, NumberEntity):
+class WeberProbeTarget(WeberSlotControl, NumberEntity):
     """The temperature at which the Hub alerts for one probe."""
 
     _attr_translation_key = "probe_target"
@@ -75,7 +82,7 @@ class WeberProbeTarget(WeberControlEntity, NumberEntity):
         await self._async_control(self._controls.async_set_probe_target(self._slot, value))
 
 
-class WeberTimerDuration(WeberControlEntity, RestoreNumber):
+class WeberTimerDuration(WeberSlotControl, RestoreNumber):
     """How long a timer runs when its start button is pressed."""
 
     _attr_translation_key = "timer_duration"

@@ -331,8 +331,8 @@ def check_privacy_and_scope() -> None:
             if line.startswith("PLATFORMS:")
         )
     )
-    if platforms != ("binary_sensor", "button", "number", "sensor"):
-        fail("the integration must expose its sensor, connection and cook control platforms")
+    if platforms != ("binary_sensor", "button", "number", "select", "sensor", "text"):
+        fail("the integration must expose its sensor, connection and control platforms")
     evidence = load_json(
         ROOT / "docs" / "validation" / f"{RUNTIME_EVIDENCE_VERSION}-rc-physical.json"
     )

@@ -323,6 +323,20 @@
       "timer_duration": {
         "name": "Timer {number} length"
       }
+    },
+    "select": {
+      "temperature_unit": {
+        "name": "Hub display unit",
+        "state": {
+          "celsius": "Celsius",
+          "fahrenheit": "Fahrenheit"
+        }
+      }
+    },
+    "text": {
+      "hub_name": {
+        "name": "Hub name"
+      }
     }
   },
   "exceptions": {
@@ -355,6 +369,15 @@
     },
     "timer_state_unknown": {
       "message": "The Hub did not report clearly what timer {number} is doing, so nothing was sent. Check the Hub or the Weber app."
+    },
+    "name_invalid": {
+      "message": "Use a shorter name with at least one character and no line breaks. Nothing was sent."
+    },
+    "setting_unreadable": {
+      "message": "The Hub did not report this setting, so nothing was sent. Try again when readings are updating."
+    },
+    "model_not_supported": {
+      "message": "This device reports grill burners. Controls work only with the Connect Hub for now, so nothing was sent."
     }
   }
 }

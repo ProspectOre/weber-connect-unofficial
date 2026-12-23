@@ -127,7 +127,7 @@ Weber Cloud credentials are generated per hub. Diagnostics redact the hub
 address, appliance and companion IDs, cloud password, and legacy secret-key
 fields. Raw protocol frames and recipe metadata are excluded. Cloud and pairing
 operations have bounded timeouts. The only commands it can
-send set probe targets and timers, within the
+send set probe targets, timers, and the Hub's name and display unit, within the
 [cook control boundary](docs/adr/0004-cook-control-boundary.md).
 
 ## Private protocols
@@ -137,7 +137,7 @@ decoding. `weber_cloud.py` and
 `weber_cloud_socket.py` implement the minimal companion
 REST/WebSocket surface for association and live appliance telemetry.
 `cook_commands.py` encodes the few permitted commands, and `cook_controls.py`
-sends each one once and confirms it from a later cook report.
+sends each one once and confirms it from a later report.
 `programs.py` decodes bounded program details solely to derive probe targets;
 titles and prompt text are discarded. Cook-history, recipe-library, instruction
 and heat-control APIs remain outside the runtime. These interfaces are private and

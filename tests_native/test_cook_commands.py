@@ -7,6 +7,8 @@ from custom_components.weber_connect.cook_commands import (
     RemoveProbeTarget,
     ResetTimer,
     SendProbeTarget,
+    SetDisplayName,
+    SetTemperatureUnit,
     StartProbeTarget,
     StartTimer,
     encode_cook_command,
@@ -61,6 +63,10 @@ def test_target_plan_reads_back_as_the_same_target(version):
         (ResetTimer(1), 10, 0x02, "010200000000"),
         (StartProbeTarget(2, 9), 10, 0x01, ZERO + "09020102"),
         (RemoveProbeTarget(2, 0), 5, 0x01, ZERO + "00040102"),
+        (SetTemperatureUnit(False), 10, 0x09, "060100"),
+        (SetTemperatureUnit(True), 11, 0x09, "060101"),
+        (SetDisplayName("Café"), 10, 0x09, "0705436166c3a9"),
+        (SetDisplayName("x" * 248), 11, 0x09, "07f8" + "78" * 248),
         (StartProbeTarget(2, 9), 11, 0x01, "0101020201010301020410" + ZERO + "050409000000"),
         (
             RemoveProbeTarget(2, 0x12345678),
@@ -70,7 +76,7 @@ def test_target_plan_reads_back_as_the_same_target(version):
         ),
     ],
 )
-def test_timer_and_session_commands_have_exact_bytes(command, version, kind, expected):
+def test_timer_session_and_setting_commands_have_exact_bytes(command, version, kind, expected):
     actual_kind, payload = encode_cook_command(command, version)
     assert (actual_kind, payload.hex()) == (kind, expected)
 
@@ -98,6 +104,13 @@ def test_timer_and_session_commands_have_exact_bytes(command, version, kind, exp
         (StartTimer(0, 5), 4),
         (StartTimer(0, 5), 12),
         (StartTimer(0, 5), True),
+        (SetTemperatureUnit(1), 10),
+        (SetDisplayName(""), 10),
+        (SetDisplayName(" Hub"), 10),
+        (SetDisplayName("Hub\n2"), 10),
+        (SetDisplayName("\ud800"), 10),
+        (SetDisplayName("é" * 125), 10),
+        (SetDisplayName(b"Hub"), 10),
         ((0x0C, b"\x01"), 10),
         (b"\x14", 10),
     ],

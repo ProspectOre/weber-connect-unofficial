@@ -415,6 +415,14 @@ class WeberCloudSession:
             raise WeberCloudSocketError("The Hub is not connected.")
         await self._async_send_cook_read()
 
+    async def async_request_settings_report(self) -> None:
+        """Ask for the Hub's settings, then a cook report that publishes them."""
+
+        if self._connection is None:
+            raise WeberCloudSocketError("The Hub is not connected.")
+        await self._async_send(0x07, message_version=self.message_version)
+        await self._async_send_cook_read()
+
     async def _async_write(
         self,
         connection: ClientConnection,
@@ -582,6 +590,7 @@ class WeberCloudSession:
                     LOGGER.debug("Ignored a malformed appliance status")
                     continue
                 appliance_status = parse_appliance_status_payload(message.payload)
+                self.controls.receive_settings(appliance_status)
                 # Preserve each reply's own fields before merging partial statuses.
                 connections = {}
                 for name, tag in (("cloud", 4), ("wifi", 15)):

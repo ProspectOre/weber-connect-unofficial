@@ -51,8 +51,8 @@ association checks, messaging wake-up, read-only status subscription, and
 current-status requests to Weber. The beta can also read program details for
 reported probe targets.
 
-Versions after 3.3.0 can also set or clear a probe target and start or cancel a
-timer. Anyone who can control entities in Home Assistant can use these controls.
+Versions after 3.3.0 can also set or clear a probe target, start or cancel a
+timer, and change the Hub's name and display unit, on the Connect Hub only. Anyone who can control entities in Home Assistant can use these controls.
 The code has no command for ignition, burners, valves, grill mode or grill
 temperature. See the [cook control boundary](docs/adr/0004-cook-control-boundary.md).
 

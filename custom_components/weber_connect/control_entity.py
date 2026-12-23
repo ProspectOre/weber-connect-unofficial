@@ -12,19 +12,20 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .const import DOMAIN
 from .cook_controls import CookControlError, CookControls
 from .coordinator import WeberCoordinator
-from .entity import WeberEntity, known_probe_numbers
+from .entity import CONNECT_HUB, WeberEntity, controller_model, known_probe_numbers
+
+# Add a model here once its owner has confirmed the controls on the real product.
+CONTROL_MODELS = frozenset({CONNECT_HUB})
+
+
+def controls_supported(entry: ConfigEntry) -> bool:
+    """Whether this product's controls have been cleared for use."""
+
+    return controller_model(entry) in CONTROL_MODELS
 
 
 class WeberControlEntity(WeberEntity):
-    """A control for one numbered probe or timer."""
-
-    def __init__(
-        self, coordinator: WeberCoordinator, entry: ConfigEntry, key: str, number: int
-    ) -> None:
-        super().__init__(coordinator, entry, key)
-        self._number = number
-        self._slot = number - 1
-        self._attr_translation_placeholders = {"number": str(number)}
+    """An entity that changes something on the Hub."""
 
     @property
     def _controls(self) -> CookControls:
@@ -45,6 +46,18 @@ class WeberControlEntity(WeberEntity):
                 translation_key=exc.reason,
                 translation_placeholders=exc.placeholders,
             ) from exc
+
+
+class WeberSlotControl(WeberControlEntity):
+    """A control for one numbered probe or timer."""
+
+    def __init__(
+        self, coordinator: WeberCoordinator, entry: ConfigEntry, key: str, number: int
+    ) -> None:
+        super().__init__(coordinator, entry, key)
+        self._number = number
+        self._slot = number - 1
+        self._attr_translation_placeholders = {"number": str(number)}
 
 
 def async_add_probe_controls(
