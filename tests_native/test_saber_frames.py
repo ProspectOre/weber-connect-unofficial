@@ -189,11 +189,11 @@ class CookSessionStatusTests(unittest.TestCase):
                 tlv(2, bytes([7])),  # session id
                 tlv(3, b"\xaa\xbb"),  # program id
                 tlv(16, (100).to_bytes(4, "little")),  # plan id u32
-                tlv(5, (600).to_bytes(4, "little")),  # time remaining
-                tlv(6, (30).to_bytes(4, "little")),  # time elapsed
+                tlv(5, (600_000).to_bytes(4, "little")),  # time remaining
+                tlv(6, (30_000).to_bytes(4, "little")),  # time elapsed
                 tlv(17, (2).to_bytes(2, "little")),  # step id u16
-                tlv(8, (5).to_bytes(4, "little")),
-                tlv(9, (1).to_bytes(4, "little")),
+                tlv(8, (5_000).to_bytes(4, "little")),
+                tlv(9, (1_000).to_bytes(4, "little")),
                 tlv(18, (3).to_bytes(2, "little")),  # prompt id u16
                 tlv(12, bytes([5])),  # state ACTIVE
                 tlv(19, bytes([1])),  # probe type WIRED
@@ -224,8 +224,8 @@ class CookSessionStatusTests(unittest.TestCase):
             [
                 tlv(1, bytes([1])),
                 tlv(2, bytes([8])),
-                tlv(5, (900).to_bytes(4, "little")),
-                tlv(6, (60).to_bytes(4, "little")),
+                tlv(5, (900_000).to_bytes(4, "little")),
+                tlv(6, (60_000).to_bytes(4, "little")),
                 tlv(12, bytes([5])),
             ]
         )
@@ -235,8 +235,8 @@ class CookSessionStatusTests(unittest.TestCase):
             [
                 tlv(1, bytes([2])),
                 tlv(2, bytes([9])),
-                tlv(5, (300).to_bytes(4, "little")),
-                tlv(6, (30).to_bytes(4, "little")),
+                tlv(5, (300_000).to_bytes(4, "little")),
+                tlv(6, (30_000).to_bytes(4, "little")),
                 tlv(12, bytes([6])),
             ]
         )
@@ -289,6 +289,11 @@ class CookSessionStatusTests(unittest.TestCase):
         self.assertEqual(full["plan_id"], 100)
         self.assertEqual(full["step_id"], 2)
         self.assertEqual(full["prompt_id"], 3)
+        # Controllers send session times in milliseconds.
+        self.assertEqual(full["time_remaining_s"], 600)
+        self.assertEqual(full["time_elapsed_s"], 30)
+        self.assertEqual(full["prompt_time_remaining_s"], 5)
+        self.assertEqual(full["prompt_time_elapsed_s"], 1)
         self.assertEqual(len(full["segment_temps"]), 1)
 
         minimal = parsed["probes"][1]
@@ -309,9 +314,12 @@ class CookSessionStatusTests(unittest.TestCase):
         self.assertEqual(parsed["simple_intensity"], 7)
         self.assertEqual(parsed["timed_sessions"][0]["slot_number"], 2)
         self.assertEqual(parsed["timed_sessions"][0]["time_remaining_s"], 900)
+        self.assertEqual(parsed["timed_sessions"][0]["time_elapsed_s"], 60)
+        self.assertIsNone(parsed["timed_sessions"][0]["prompt_time_remaining_s"])
         self.assertEqual(parsed["timed_sessions"][0]["state"], "ACTIVE")
         self.assertEqual(parsed["timers"][0]["slot_number"], 3)
         self.assertEqual(parsed["timers"][0]["time_remaining_s"], 300)
+        self.assertEqual(parsed["timers"][0]["time_elapsed_s"], 30)
         self.assertEqual(parsed["timers"][0]["state"], "PAUSED")
         self.assertEqual(parsed["burners"][0]["number"], 1)
         self.assertEqual(parsed["burners"][0]["type"], "gas_burner")
