@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from custom_components.weber_connect import weber_cloud_socket as socket
-from custom_components.weber_connect.weber_cloud import WeberCloudAuthError
+from custom_components.weber_connect.weber_cloud import WeberCloudAuthError, WeberCloudTokenError
 
 DEVICE_ID = "11" * 16
 APPLIANCE_ID = "22" * 16
@@ -1414,6 +1414,33 @@ async def test_revoked_bearer_token_is_replaced_once_before_reporting_rejection(
         with pytest.raises(socket.WeberCloudCredentialError, match="rejected"):
             await session_for(cloud).async_request_status()
     connect.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", ["accepted", "wake refused", "socket refused"])
+async def test_token_refused_by_the_relay_check_is_replaced_once(second: str) -> None:
+    cloud = FakeCloudClient()
+    cloud.authenticate = MagicMock(return_value="fresh-token")
+    refused = WeberCloudTokenError("Weber cloud returned HTTP 401")
+    cloud.wake_messaging = MagicMock(
+        side_effect=[refused, refused if second == "wake refused" else "online"]
+    )
+    session = socket.WeberCloudSession(
+        FakeHass(), cloud, APPLIANCE_ID, timeout=0.1, subscribe_delay=0
+    )
+    unauthorized = socket.InvalidStatus(SimpleNamespace(status_code=401))
+    upgrade = unauthorized if second == "socket refused" else FakeConnection([routed(0x80)])
+    with patch.object(socket, "connect", AsyncMock(side_effect=[upgrade])) as connect:
+        if second == "accepted":
+            await session.async_request_status()
+        else:
+            with pytest.raises(socket.WeberCloudCredentialError, match="rejected"):
+                await session.async_request_status()
+    cloud.authenticate.assert_called_once_with()
+    headers = [args.kwargs["additional_headers"] for args in connect.await_args_list]
+    assert headers == (
+        [] if second == "wake refused" else [{"Authorization": "Bearer fresh-token"}]
+    )
 
 
 @pytest.mark.asyncio

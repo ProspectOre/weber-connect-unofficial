@@ -30,7 +30,7 @@ from .saber_frames import (
     parse_cook_session_status_payload,
     parse_tlv,
 )
-from .weber_cloud import WeberCloudAuthError
+from .weber_cloud import WeberCloudAuthError, WeberCloudTokenError
 
 LOGGER = logging.getLogger(__name__)
 
@@ -56,7 +56,6 @@ RECONNECT_DELAYS = (1.0, 2.0, 5.0, 10.0, 30.0)
 MINIMUM_RECOVERY_RECEIVE_WINDOW = 1.0
 # When no socket can be opened at all, the hub cannot be overloaded by a retry.
 CONNECT_RETRY_LIMIT = 10.0
-CREDENTIAL_REJECTED = "Weber rejected Home Assistant's private companion credential."
 SUBSCRIPTION_REQUESTS = (
     (0x0E, b""),
     (0x05, b""),
@@ -243,10 +242,32 @@ class WeberCloudSession:
         if connection is not None:
             return connection
         self.relay_at_connect = None
+        ssl_context = await self.hass.async_add_executor_job(ssl.create_default_context)
         try:
-            token = await self.hass.async_add_executor_job(self.cloud_client.token)
+            try:
+                connection = await self._async_open_socket(self.cloud_client.token, ssl_context)
+            except WeberCloudTokenError:
+                # Weber can revoke a bearer token before it expires. Only a refusal
+                # of a fresh one says anything about the stored credential.
+                LOGGER.debug("Weber refused the bearer token; requesting a new one")
+                connection = await self._async_open_socket(
+                    self.cloud_client.authenticate, ssl_context
+                )
         except WeberCloudAuthError as exc:
-            raise WeberCloudCredentialError(CREDENTIAL_REJECTED) from exc
+            raise WeberCloudCredentialError(
+                "Weber rejected Home Assistant's private companion credential."
+            ) from exc
+        self._connection = connection
+        self._subscribed = False
+        self.socket_connections += 1
+        return connection
+
+    async def _async_open_socket(
+        self, get_token: Callable[[], str], ssl_context: ssl.SSLContext
+    ) -> ClientConnection:
+        """Wake the relay and open one socket with the same bearer token."""
+
+        token = await self.hass.async_add_executor_job(get_token)
         try:
             relay_state = await self._async_wake_messaging()
             if relay_state is not None:
@@ -254,51 +275,31 @@ class WeberCloudSession:
                     "state": relay_state,
                     "checked_at": datetime.now(timezone.utc).isoformat(),
                 }
-        except WeberCloudAuthError as exc:
-            raise WeberCloudCredentialError(CREDENTIAL_REJECTED) from exc
+        except WeberCloudAuthError:
+            raise
         except Exception:
             LOGGER.debug("Cloud messaging wake-up failed", exc_info=True)
-        ssl_context = await self.hass.async_add_executor_job(ssl.create_default_context)
         try:
-            self._connection = await self._async_open_socket(token, ssl_context)
+            return await connect(
+                f"wss://{self.cloud_client.messaging_host}{SOCKET_PATH}",
+                additional_headers={"Authorization": f"Bearer {token}"},
+                user_agent_header=self.cloud_client.user_agent,
+                open_timeout=self.timeout,
+                ping_interval=40,
+                ping_timeout=20,
+                close_timeout=3,
+                compression=None,
+                max_size=1024 * 1024,
+                proxy=None,
+                ssl=ssl_context,
+            )
         except InvalidStatus as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status not in {401, 403}:
-                raise
+            if status == 401:
+                raise WeberCloudTokenError("Weber cloud returned HTTP 401") from exc
             if status == 403:
-                raise WeberCloudCredentialError(CREDENTIAL_REJECTED) from exc
-            # Weber can revoke a bearer token before it expires. Only a refusal
-            # of a fresh one says anything about the stored credential.
-            self._connection = await self._async_open_with_fresh_token(ssl_context)
-        self._subscribed = False
-        self.socket_connections += 1
-        return self._connection
-
-    async def _async_open_with_fresh_token(self, ssl_context: ssl.SSLContext) -> ClientConnection:
-        try:
-            token = await self.hass.async_add_executor_job(self.cloud_client.authenticate)
-            return await self._async_open_socket(token, ssl_context)
-        except WeberCloudAuthError as exc:
-            raise WeberCloudCredentialError(CREDENTIAL_REJECTED) from exc
-        except InvalidStatus as exc:
-            if getattr(getattr(exc, "response", None), "status_code", None) in {401, 403}:
-                raise WeberCloudCredentialError(CREDENTIAL_REJECTED) from exc
+                raise WeberCloudAuthError("Weber cloud returned HTTP 403") from exc
             raise
-
-    async def _async_open_socket(self, token: str, ssl_context: ssl.SSLContext) -> ClientConnection:
-        return await connect(
-            f"wss://{self.cloud_client.messaging_host}{SOCKET_PATH}",
-            additional_headers={"Authorization": f"Bearer {token}"},
-            user_agent_header=self.cloud_client.user_agent,
-            open_timeout=self.timeout,
-            ping_interval=40,
-            ping_timeout=20,
-            close_timeout=3,
-            compression=None,
-            max_size=1024 * 1024,
-            proxy=None,
-            ssl=ssl_context,
-        )
 
     async def _async_wake_messaging(self) -> str | None:
         """Share a still-running executor wake request after async cancellation."""

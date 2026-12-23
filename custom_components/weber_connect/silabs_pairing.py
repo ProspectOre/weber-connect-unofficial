@@ -14,10 +14,10 @@ from .pairing_storage import SiLabsCredentials
 from .saber_frames import parse_tlv
 from .silabs_frames import parse_incoming_frame
 from .silabs_secure import (
-    HANDSHAKE_REQUIRED,
     HANDSHAKE_SUCCESS,
     PAIRING_REQUIRED,
     ExchangeState,
+    SiLabsDecryptionError,
     SiLabsExchange,
     SiLabsSecurityError,
 )
@@ -26,10 +26,14 @@ from .support import SupportEvent
 _LOGGER = logging.getLogger(__name__)
 
 MAX_RESPONSES = 128
-HANDSHAKE_TIMEOUT = 10.0
+GREETING_INTERVAL = 10.0
 MAX_GREETINGS = 3
 CAPABILITIES_TIMEOUT = 10.0
 INCOMING_CAPABILITIES = 0x88
+
+
+class PairingForgottenError(SiLabsSecurityError):
+    """The controller asked for a new pairing instead of a greeting."""
 
 
 class SiLabsChannel(Protocol):
@@ -66,45 +70,50 @@ async def async_negotiate(
     """Prove possession of paired keys before decoding capability responses."""
 
     _LOGGER.debug("Waiting for SiLabs authenticated handshake")
-    greetings = 0
-    greet_again = False
-    pairing_required = False
+    failure: SiLabsSecurityError | None = None
 
     # A short EP acknowledgement can prompt the encrypted capabilities read.
     # It cannot authenticate the peer or supply a negotiated version.
     def handshake(raw: bytes) -> bool:
-        nonlocal greet_again, pairing_required
+        nonlocal failure
         if raw == bytes((HANDSHAKE_SUCCESS,)):
             return fresh_pairing
         frame = parse_incoming_frame(raw)
         if frame.encrypted:
-            return exchange.accept_handshake(raw, ignore_unrelated=True) is not None
-        kind = frame.body[1] if len(frame.body) == 2 else None
-        if kind == HANDSHAKE_REQUIRED and greetings < MAX_GREETINGS:
-            greet_again = True
-            return True
-        # This reply is not authenticated, so it only explains a later timeout.
-        pairing_required = pairing_required or kind == PAIRING_REQUIRED
+            try:
+                return exchange.accept_handshake(raw, ignore_unrelated=True) is not None
+            except SiLabsDecryptionError as exc:
+                # The controller may still be using an earlier session. Another
+                # greeting starts a new one, so this only explains a failure.
+                failure = failure or exc
+                return False
+        if len(frame.body) == 2 and frame.body[1] == PAIRING_REQUIRED:
+            # This reply is not authenticated, so it only explains a failure.
+            failure = PairingForgottenError(
+                "The controller no longer recognizes this pairing. Pair it again."
+            )
         return fresh_pairing and frame.body == bytes((exchange.message_version, HANDSHAKE_SUCCESS))
 
-    try:
-        async with asyncio.timeout(HANDSHAKE_TIMEOUT):
-            while not greetings or greet_again:
-                greet_again = False
-                await channel.async_write(exchange.handshake_greeting(sequence + greetings))
-                greetings += 1
-                if progress_callback is not None and greetings == 1:
-                    progress_callback(SupportEvent.HANDSHAKE)
-                await _receive(channel, handshake, HANDSHAKE_TIMEOUT)
-    except TimeoutError:
-        if pairing_required:
-            raise SiLabsSecurityError(
-                "The controller no longer recognizes this pairing. Pair it again."
-            ) from None
-        raise
+    # A controller that is busy or wants a new greeting answers a later one.
+    greetings = 0
+    while True:
+        await channel.async_write(exchange.handshake_greeting(sequence))
+        sequence += 1
+        greetings += 1
+        if progress_callback is not None and greetings == 1:
+            progress_callback(SupportEvent.HANDSHAKE)
+        try:
+            await _receive(channel, handshake, GREETING_INTERVAL)
+            break
+        except TimeoutError:
+            if greetings < MAX_GREETINGS and not isinstance(failure, PairingForgottenError):
+                continue
+            if failure is not None:
+                raise failure from None
+            raise
     _LOGGER.debug("SiLabs greeting answered, requesting authenticated capabilities")
     async with asyncio.timeout(CAPABILITIES_TIMEOUT):
-        await channel.async_write(exchange.capabilities_request(sequence + greetings))
+        await channel.async_write(exchange.capabilities_request(sequence))
         if progress_callback is not None:
             progress_callback(SupportEvent.CAPABILITIES)
         capabilities: dict[str, int] = {}
