@@ -131,6 +131,8 @@ class CookControls:
         self.reported_limits: tuple[TemperatureLimits, ...] = ()
         # Set by the coordinator for a product that has burners.
         self.burners_expected = False
+        # Kept across reconnects, because a report can leave the burners out.
+        self._burners_seen = False
         self.shutdown_reported = False
         self._shutdown_ready_until = 0.0
         self.confirmed_changes = 0
@@ -142,6 +144,7 @@ class CookControls:
         """Keep the newest cook report and check it against a waiting change."""
 
         self._report = report
+        self._burners_seen |= bool(report["burners"])
         self._report_at = asyncio.get_running_loop().time()
         self._receive(Source.COOK, report)
 
@@ -357,9 +360,7 @@ class CookControls:
             or not self._link.cook_commands_ready
         ):
             raise CookControlError("not_connected")
-        if self._report["burners"] and not self.burners_expected:
-            # Some grills share the Hub's model ID, so this is not the Hub.
-            raise CookControlError("model_not_supported")
+        self._check_burners()
         received: asyncio.Future[CookReport | None] = asyncio.get_running_loop().create_future()
         self._next_report = (source, accepts, received)
         try:
@@ -372,7 +373,13 @@ class CookControls:
             self._next_report = None
         if report is None:
             raise CookControlError("not_connected")
+        self._check_burners()
         return report
+
+    def _check_burners(self) -> None:
+        # Some grills share the Hub's model ID, so a "Hub" with burners is not one.
+        if self._burners_seen and not self.burners_expected:
+            raise CookControlError("model_not_supported")
 
     async def _async_remove_target(self, probe: dict[str, Any], slot: int) -> bool:
         """Remove a simple target. Return False if the slot was already free."""

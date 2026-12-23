@@ -634,6 +634,36 @@ def test_a_closed_socket_refuses_a_settings_read():
     simulate(hub, scenario, errors=["Weber Cloud connection failed (TimeoutError): offline"])
 
 
+@pytest.mark.parametrize("reconnected", [False, True])
+def test_burners_seen_once_block_every_later_change(reconnected):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        hub.burners = BURNER
+        hub.report()
+        await asyncio.sleep(0.1)
+        hub.burners = b""
+        if reconnected:
+            session.controls.connection_closed()
+        hub.report()
+        await asyncio.sleep(0.1)
+        await refused(session.controls.async_start_timer(0, 5), "model_not_supported")
+
+    simulate(hub, scenario)
+    assert hub.commands == []
+
+
+def test_burners_first_seen_in_the_fresh_report_block_the_change():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        hub.burners = BURNER
+        await refused(session.controls.async_start_timer(0, 5), "model_not_supported")
+
+    simulate(hub, scenario)
+    assert hub.commands == []
+
+
 def test_a_grill_that_shares_the_hub_model_id_is_never_changed():
     hub = SimulatedHub()
     hub.burners = BURNER
@@ -922,6 +952,9 @@ async def test_home_assistant_entities_control_the_simulated_hub(hass):
         await call("text", "set_value", "hub_name", value=" Patio ")
         assert hub.commands[-2:] == [(0x09, b"\x06\x01\x01"), (0x09, b"\x07\x05Patio")]
         assert (hass.states.get(unit).state, hass.states.get(name).state) == ("fahrenheit", "Patio")
+        hub.settings[7] = b"N" * 255
+        await call("select", "select_option", "temperature_unit", option="celsius")
+        assert hass.states.get(name).state == "N" * 255
         assert entry.title == "Connect Smart Grilling Hub"
         entry.runtime_data.coordinator._async_expire_readings()
         await hass.async_block_till_done()

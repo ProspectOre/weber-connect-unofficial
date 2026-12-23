@@ -73,9 +73,11 @@ def parse_probe_limits(payload: bytes) -> tuple[TemperatureLimits, ...]:
 def reports_shutdown(payload: bytes) -> bool:
     """Whether a controller says it can shut itself down."""
 
-    values = parse_tlv(payload).get(_CAPABILITY_BITS, [])
+    fields = parse_tlv(payload)
+    values = fields.get(_CAPABILITY_BITS, [])
     return (
-        len(values) == 1
+        -1 not in fields
+        and len(values) == 1
         and len(values[0]) == 8
         and bool(int.from_bytes(values[0], "little") & _SHUTDOWN_BIT)
     )

@@ -9,7 +9,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .control_entity import WeberControlEntity
-from .cook_commands import MAX_NAME_BYTES
 from .coordinator import WeberCoordinator
 from .models import WeberRuntimeData
 from .products import controls_supported
@@ -35,7 +34,8 @@ class WeberHubName(WeberControlEntity, TextEntity):
     _attr_translation_key = "hub_name"
     _attr_entity_category = EntityCategory.CONFIG
     _attr_native_min = 1
-    _attr_native_max = MAX_NAME_BYTES
+    # The longest name a Hub can report. A new one that is too long is refused.
+    _attr_native_max = 255
     _attr_icon = "mdi:rename-outline"
 
     def __init__(self, coordinator: WeberCoordinator, entry: ConfigEntry) -> None:

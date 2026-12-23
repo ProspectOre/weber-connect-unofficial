@@ -181,6 +181,7 @@ async def async_get_config_entry_diagnostics(
                 "commands_sent": coordinator.cloud_session.sent_cook_commands,
                 "confirmed_changes": coordinator.cloud_session.controls.confirmed_changes,
                 "unconfirmed_changes": coordinator.cloud_session.controls.unconfirmed_changes,
+                "reports_shutdown": coordinator.cloud_session.controls.shutdown_reported,
                 "reported_probe_limits_dc": [
                     [limits.minimum_dc, limits.maximum_dc, limits.identifier]
                     for limits in coordinator.cloud_session.controls.reported_limits

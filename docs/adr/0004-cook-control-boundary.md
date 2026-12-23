@@ -25,7 +25,7 @@ they answer.
   ID and by not being named as another product. `CONTROL_MODELS` in
   `products.py` lists the cleared products. Add one only after its owner has
   confirmed the controls on it. Some grills share the Hub's model ID, so nothing is
-  sent to a supposed Hub that reports burners.
+  sent to a supposed Hub once it has reported burners.
 - The light has no command. The Hub has no light, and the known message only
   switches a light over without reporting its state, so it could not be confirmed.
 - Shutdown is built but cleared for no product. `SHUTDOWN_MODELS` in `products.py`

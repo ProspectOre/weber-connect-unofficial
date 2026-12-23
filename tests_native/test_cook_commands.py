@@ -157,6 +157,7 @@ def test_probe_limits_keep_only_usable_records():
         (tlv(21, (0xFB).to_bytes(8, "little")), False),
         (tlv(21, b"\x04"), False),
         (tlv(21, (4).to_bytes(8, "little")) * 2, False),
+        (tlv(21, (4).to_bytes(8, "little")) + b"\x16", False),
         (b"", False),
     ],
 )

@@ -502,6 +502,7 @@ async def test_diagnostics_are_minimal_and_redact_legacy_and_current_secrets(
         "commands_sent": 0,
         "confirmed_changes": 0,
         "unconfirmed_changes": 0,
+        "reports_shutdown": False,
         "reported_probe_limits_dc": [],
     }
     assert diagnostics["grill_temperature_c"] == 121.5
