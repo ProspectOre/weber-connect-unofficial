@@ -7,7 +7,7 @@
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Install this build on the Hub and repeat the trials that ran on the previous build, including one hour of readings, upgrade, pairing cancellation and power loss.",
+    "Repeat pairing cancellation and power loss at the Hub on this build.",
     "Pair at the Hub through Home Assistant's own Bluetooth adapter with debug logging off, starting with the first attempt after an idle period, and keep the service-list entries from the pairing report.",
     "View the device page on a physical phone and in a computer browser.",
     "Find why the Hub stops accepting data from Weber's server for about 17 minutes at a time.",
@@ -15,8 +15,36 @@
   ],
   "instructions": "docs/validation/3.3.0rc18-readiness.md",
   "product_matrix": "docs/product-compatibility.md",
+  "installed_build_trial": {
+    "runtime_sha256": "d91786d859ff94305c0d6b37ef71c8456a055414158d4f1bebf94a24cdf7df8b",
+    "date": "2026-12-23",
+    "appliance": "Connect Smart Grilling Hub with wired Probe 1",
+    "home_assistant": "2026.12.3",
+    "installed_files_match_archive": true,
+    "upgrade_from_earlier_rc18": {
+      "passed": true,
+      "same_entry": true,
+      "re_pairing": false,
+      "home_assistant_restarts": 1,
+      "entity_ids_unchanged": true
+    },
+    "endurance": {
+      "passed": true,
+      "seconds": 3600,
+      "samples": 721,
+      "longest_gap_seconds": 18.9,
+      "longest_sampled_age_seconds": 14.4,
+      "failed_updates": 0,
+      "disconnected_samples": 0,
+      "reloads": 0,
+      "manual_recoveries": 0,
+      "sockets_opened_during_run": 0,
+      "hub_ping_misses": "1 of 789",
+      "note": "The one missed Hub ping coincided with misses to the router, Home Assistant and the internet, so it was on the recording computer's side."
+    }
+  },
   "previous_build_trial": {
-    "superseded_by": "The current build changes how Bluetooth service lists are read. No trial has run on it yet.",
+    "superseded_by": "The current build changes how Bluetooth service lists are read. Its own results are in installed_build_trial.",
     "runtime_sha256": "cf6129e8a6322af550c43596c7fa68ee3b43a17228d9ecbd20c95cdd890fb9b4",
     "date": "2026-12-22",
     "appliance": "Connect Smart Grilling Hub with wired Probe 1, charging",
