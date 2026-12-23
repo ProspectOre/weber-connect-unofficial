@@ -77,6 +77,45 @@
       "hub_ping_misses_outside_episodes": "0 of 675",
       "router_and_internet_misses": 0,
       "automatic_recovery": true
+    },
+    "charger_diagnostic": {
+      "release_evidence": false,
+      "date": "2026-12-22",
+      "hub_charging": true,
+      "weber_app": "closed",
+      "home_assistant_restarts_during_recording": 2,
+      "restart_gaps_excluded": true,
+      "segments": [
+        {
+          "minutes": 19.3,
+          "gaps_over_15_seconds": 2,
+          "gaps_over_30_seconds": 1,
+          "longest_gap_seconds": 32.8,
+          "silent_episodes": 1,
+          "note": "The episode began before the recording, possibly before charging."
+        },
+        {
+          "minutes": 53.0,
+          "gaps_over_15_seconds": 0,
+          "gaps_over_30_seconds": 0,
+          "longest_gap_seconds": 12.0,
+          "silent_episodes": 0
+        },
+        {
+          "minutes": 105.2,
+          "gaps_over_15_seconds": 0,
+          "gaps_over_30_seconds": 0,
+          "longest_gap_seconds": 12.9,
+          "silent_episodes": 2,
+          "note": "The recording ended during the second episode."
+        }
+      ],
+      "episode_minutes": [
+        16.6,
+        16.7
+      ],
+      "hub_ping_misses_in_later_episodes": "78 of 526",
+      "router_and_internet_misses": 0
     }
   },
   "rc17_session": {
