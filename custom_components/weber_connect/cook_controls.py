@@ -45,7 +45,7 @@ FRESH_REPORT_TIMEOUT = 10.0
 # Errors name no request, and one change can draw several. Treat any that arrive
 # this soon after a command as answers to it.
 COMMAND_ERROR_WINDOW = 20.0
-TIMER_TOLERANCE_MS = 5000
+TIMER_TOLERANCE_S = 5
 
 CookReport = dict[str, Any]
 Match = Callable[[CookReport], bool]
@@ -247,17 +247,15 @@ class CookControls:
                 raise CookControlError("timer_running", number=str(slot + 1))
             if state != "COMPLETE" and state not in FREE_SESSION_STATES:
                 raise CookControlError("timer_state_unknown", number=str(slot + 1))
-            duration_ms = minutes * 60_000
 
             def timer_is_running(report: CookReport) -> bool:
                 timer = _row(report["timers"], slot)
-                # The wire values are milliseconds, whatever the row keys say.
                 remaining, elapsed = timer.get("time_remaining_s"), timer.get("time_elapsed_s")
                 return (
                     timer.get("state") in ACTIVE_SESSION_STATES
                     and remaining is not None
                     and elapsed is not None
-                    and abs(remaining + elapsed - duration_ms) <= TIMER_TOLERANCE_MS
+                    and abs(remaining + elapsed - minutes * 60) <= TIMER_TOLERANCE_S
                 )
 
             await self._async_change(timer_is_running, StartTimer(slot, minutes))
