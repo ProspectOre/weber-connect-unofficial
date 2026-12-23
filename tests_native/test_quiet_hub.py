@@ -4,14 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import selectors
-from collections.abc import Callable, Coroutine
+from collections import Counter
+from collections.abc import Callable, Coroutine, Sequence
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
+from websockets.exceptions import ConnectionClosed
 
 from custom_components.weber_connect import weber_cloud_socket as socket
-from tests_native.test_cloud_socket import APPLIANCE_ID, FakeCloudClient, FakeHass, routed
+from tests_native.test_cloud_socket import (
+    APPLIANCE_ID,
+    FakeCloudClient,
+    FakeHass,
+    routed,
+    routed_version,
+    tlv,
+)
 
 
 class _InstantSelector(selectors.DefaultSelector):
@@ -36,30 +46,40 @@ class _VirtualLoop(asyncio.SelectorEventLoop):
         return self.now
 
 
+CONNECTED = routed(0x83, tlv(4, b"\x03") + tlv(15, b"\x02"))
+CONNECTING = routed(0x83, tlv(4, b"\x02") + tlv(15, b"\x02"))
+Frame = bytes | Exception
+Reply = Callable[[int, int], Sequence[bytes]]
+
+
 class _Relay:
-    """A relay that delivers hub pushes only to a socket open at that moment."""
+    """A relay that delivers frames only to the socket open at that moment."""
 
     def __init__(
-        self, pushes: list[float], losses: tuple[float, ...] = (), fail_after: int | None = None
+        self,
+        events: Sequence[float | tuple[float, Frame]],
+        reply: Reply | None = None,
+        fail_after: int | None = None,
+        stall_after: int | None = None,
     ) -> None:
         self.loop = asyncio.get_running_loop()
         self.connected_at: list[float] = []
-        self.closed_at: list[float] = []
-        self.sent: list[tuple[float, int]] = []
+        self.sent: list[tuple[float, int, int]] = []
         self.current: _RelaySocket | None = None
+        self.reply = reply
         self.fail_after = fail_after
-        for moment in pushes:
-            self.loop.call_at(moment, self._deliver, routed(0x80))
-        for moment in losses:
-            self.loop.call_at(moment, self._deliver, ConnectionResetError("lost"))
+        self.stall_after = stall_after
+        for event in events:
+            moment, item = event if isinstance(event, tuple) else (event, routed(0x80))
+            self.loop.call_at(moment, self._deliver, item)
 
-    def _deliver(self, item: bytes | Exception) -> None:
+    def _deliver(self, item: Frame) -> None:
         if self.current is not None:
             self.current.queue.put_nowait(item)
 
     async def connect(self, *_args: object, **_kwargs: object) -> _RelaySocket:
         if self.fail_after is not None and len(self.connected_at) >= self.fail_after:
-            raise OSError("relay unavailable")
+            raise TimeoutError("relay unavailable")
         self.connected_at.append(self.loop.time())
         self.current = _RelaySocket(self)
         return self.current
@@ -68,11 +88,18 @@ class _Relay:
 class _RelaySocket:
     def __init__(self, relay: _Relay) -> None:
         self.relay = relay
-        self.queue: asyncio.Queue[bytes | Exception] = asyncio.Queue()
+        self.queue: asyncio.Queue[Frame] = asyncio.Queue()
 
     async def send(self, data: bytes) -> None:
-        kind = socket.decode_routed_message(data).type_value
-        self.relay.sent.append((self.relay.loop.time(), kind))
+        relay = self.relay
+        if relay.stall_after is not None and len(relay.sent) >= relay.stall_after:
+            relay.stall_after = None
+            await asyncio.Event().wait()
+        message = socket.decode_routed_message(data)
+        relay.sent.append((relay.loop.time(), message.type_value, message.message_version))
+        if relay.reply is not None:
+            for frame in relay.reply(message.type_value, message.message_version):
+                relay.loop.call_later(0.2, relay._deliver, frame)
 
     async def recv(self) -> bytes:
         item = await self.queue.get()
@@ -81,7 +108,6 @@ class _RelaySocket:
         return item
 
     async def close(self) -> None:
-        self.relay.closed_at.append(self.relay.loop.time())
         if self.relay.current is self:
             self.relay.current = None
 
@@ -89,31 +115,50 @@ class _RelaySocket:
 class _Run:
     def __init__(self) -> None:
         self.reports: list[float] = []
-        self.errors: list[float] = []
+        self.errors: list[tuple[float, str]] = []
+        self.cloud = FakeCloudClient()
         self.relay: _Relay
         self.session: socket.WeberCloudSession
+
+    @property
+    def error_times(self) -> list[float]:
+        return [moment for moment, _message in self.errors]
+
+    def reads(self, kind: int, after: float = 1) -> list[float]:
+        return [
+            moment for moment, sent, _version in self.relay.sent if sent == kind and moment > after
+        ]
 
 
 def _simulate(
     seconds: float,
-    pushes: list[float],
+    events: Sequence[float | tuple[float, Frame]] = (),
     during: Callable[[_Run], Coroutine[Any, Any, None]] | None = None,
+    version: int = 10,
+    publish: Callable[[_Run], None] = lambda _run: None,
     **relay_options: Any,
 ) -> _Run:
     run = _Run()
 
     async def main() -> None:
         loop = asyncio.get_running_loop()
-        run.relay = _Relay(pushes, **relay_options)
-        run.session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
+        run.relay = _Relay(events, **relay_options)
+        run.session = socket.WeberCloudSession(
+            FakeHass(), run.cloud, APPLIANCE_ID, message_version=version, subscribe_delay=0
+        )
+
+        def received(_status: dict[str, Any]) -> None:
+            run.reports.append(loop.time())
+            publish(run)
+
         with (
             patch.object(socket, "connect", run.relay.connect),
             patch.object(socket.ssl, "create_default_context", return_value=object()),
+            patch.object(socket, "time", SimpleNamespace(monotonic=loop.time)),
         ):
             task = asyncio.create_task(
                 run.session.async_run(
-                    lambda _status: run.reports.append(loop.time()),
-                    lambda _error: run.errors.append(loop.time()),
+                    received, lambda error: run.errors.append((loop.time(), error))
                 )
             )
             if during is not None:
@@ -127,78 +172,229 @@ def _simulate(
     return run
 
 
-def _busiest_minute(sent: list[tuple[float, int]], start: float) -> int:
-    times = [moment for moment, _kind in sent if moment >= start]
+def _busiest_minute(run: _Run) -> int:
+    times = [moment for moment, _kind, _version in run.relay.sent if moment > 5]
     return max(sum(first <= moment < first + 60 for moment in times) for first in times)
 
 
-def test_healthy_hub_keeps_one_socket_and_the_normal_request_rate() -> None:
-    run = _simulate(300, [1 + 10 * n for n in range(30)])
+def _answers(kind: int, _version: int) -> list[bytes]:
+    return {0x05: [routed(0x80)], 0x07: [CONNECTED]}.get(kind, [])
+
+
+def _only_version(accepted: int, refusal: list[bytes]) -> Reply:
+    def reply(kind: int, version: int) -> list[bytes]:
+        if version != accepted:
+            return refusal
+        return [routed_version(0x80, version)] if kind == 0x05 else []
+
+    return reply
+
+
+def test_hub_that_pushes_reports_is_not_asked_for_them() -> None:
+    run = _simulate(295, [1 + 9.9 * n for n in range(30)])
     assert run.relay.connected_at == [0]
     assert run.errors == []
     assert len(run.reports) == 30
-    assert _busiest_minute(run.relay.sent, 5) <= 14
+    assert run.reads(0x05) == []
+    assert len(run.reads(0x07)) == 29
+    assert _busiest_minute(run) <= 8
 
 
-def test_silent_hub_is_asked_at_about_the_normal_rate() -> None:
-    run = _simulate(600, [1])
-    assert _busiest_minute(run.relay.sent, 5) <= 14
-    # The bootstrap's capability reads are not repeated while it is silent.
-    assert all(kind != 0x0E for moment, kind in run.relay.sent if moment > 5)
+def test_controller_that_only_answers_is_read_every_ten_seconds() -> None:
+    run = _simulate(300, reply=_answers)
+    assert run.relay.connected_at == [0]
+    assert run.errors == []
+    gaps = [later - earlier for earlier, later in zip(run.reports, run.reports[1:], strict=False)]
+    assert max(gaps) == pytest.approx(10.2)
 
 
-def test_occasional_reports_do_not_multiply_requests() -> None:
-    run = _simulate(600, [1 + 19 * n for n in range(31)])
-    assert _busiest_minute(run.relay.sent, 5) <= 16
+def test_long_silence_keeps_one_socket_the_normal_rate_and_every_report() -> None:
+    # A hub can go quiet for about 17 minutes while still pushing a few reports.
+    pushes = [1, 11, 21, 90, 300, 301, 640, 900, 1041, 1051, 1061]
+    run = _simulate(1070, pushes)
+    assert run.relay.connected_at == [0]
+    assert run.reports == pushes
+    assert _busiest_minute(run) <= 12
+    assert run.session.receive_timeouts
+    assert len(run.session.receive_timeouts) == 5
+    assert run.session.last_failure_phase == "status_window_timeout"
+    assert run.session.max_recovery_seconds == pytest.approx(640 - 316)
 
 
-def test_silent_socket_is_replaced_when_the_backoff_ends() -> None:
-    run = _simulate(300, [1])
-    assert len(run.errors) >= 5
-    for error, delay in zip(run.errors, socket.RECONNECT_DELAYS, strict=False):
-        assert error + delay == pytest.approx(
-            next(moment for moment in run.relay.connected_at if moment > error)
-        )
-    # Every silent socket is closed before or as its replacement opens.
-    assert len(run.relay.closed_at) >= len(run.relay.connected_at) - 1
+def test_silence_is_reported_after_fifteen_seconds_and_repeated() -> None:
+    run = _simulate(80, [1])
+    assert run.error_times == pytest.approx([16, 31, 46, 61, 76])
+    assert all("No response before" in message for _moment, message in run.errors)
+    assert run.session.error_kind == "connection"
 
 
-def test_report_during_the_reconnect_delay_is_published_from_the_same_socket() -> None:
-    silent = _simulate(300, [1])
-    # Aim for the 30-second delay, after the short ones have been used.
-    moment = silent.errors[4] + 5
-    run = _simulate(moment + 12, [1, moment, moment + 10])
-    assert run.reports == [1, moment, moment + 10]
-    assert run.relay.connected_at == [
-        opened for opened in silent.relay.connected_at if opened < moment
-    ]
+def test_silence_diagnostics_describe_what_arrived() -> None:
+    incomplete = routed(0x83, tlv(4, b"\x03") * 2 + tlv(15, b""))
+    clocked = routed(0x80, tlv(9, bytes((1, 0, 0, 0))) + tlv(10, bytes((9,)) + bytes(7)))
 
+    async def relay_is_online(run: _Run) -> None:
+        run.cloud.wake_messaging = lambda _appliance_id: "online"  # type: ignore[method-assign]
 
-def test_failed_quiet_socket_still_waits_for_the_whole_delay() -> None:
-    silent = _simulate(300, [1])
-    lost = silent.errors[4] + 5
-    run = _simulate(300, [1], losses=(lost,))
-    assert lost in run.relay.closed_at
-    assert run.relay.connected_at[: len(silent.relay.connected_at)] == pytest.approx(
-        silent.relay.connected_at
+    run = _simulate(
+        20,
+        [(1, clocked), (2, clocked), (3, incomplete), (4, routed(0x80, b"\xff"))],
+        during=relay_is_online,
     )
+    (row,) = run.session.receive_timeouts
+    assert run.reports == [1]
+    assert row["messages_before_timeout"] == 3
+    assert row["message_types"] == [0x80, 0x83, 0x80]
+    assert row["malformed_cook_statuses"] == row["duplicate_cook_statuses"] == 1
+    assert row["cook_statuses_before_timeout"] == 2
+    assert row["appliance_connections"] == [{"cloud": "invalid", "wifi": "invalid"}]
+    assert row["socket_connections"] == 1
+    assert row["relay_at_connect"]["state"] == "online"
+
+
+@pytest.mark.parametrize("away", [(5.0, CONNECTING), (5.0, routed(0x83, tlv(4, b"\x01")))])
+def test_returning_hub_is_asked_at_once_on_the_same_socket(away: tuple[float, bytes]) -> None:
+    run = _simulate(9, [1, away, (7, CONNECTED), (8, CONNECTED)])
+    assert run.reads(0x05) == [7]
+    assert run.relay.connected_at == [0]
+
+
+def test_hub_that_reports_status_but_no_cook_gets_no_extra_requests() -> None:
+    run = _simulate(300, reply=lambda kind, _version: [CONNECTED] if kind == 0x07 else [])
+    assert run.relay.connected_at == [0]
+    assert run.error_times == pytest.approx([15 * n for n in range(1, 20)])
+    assert _busiest_minute(run) == 12
+
+
+def test_appliance_answer_after_silence_asks_for_a_cook_report() -> None:
+    run = _simulate(19, [1, (18, CONNECTED)])
+    assert run.reads(0x05) == [11, 18]
+
+
+@pytest.mark.parametrize("failure", [TimeoutError("lost"), ConnectionClosed(None, None)])
+def test_failed_socket_is_replaced_at_once(failure: Exception) -> None:
+    run = _simulate(40, [1, 11, (15, failure), 16, 26, 36])
+    assert run.relay.connected_at == [0, 15]
+    assert run.reports == [1, 11, 16, 26, 36]
+    assert run.errors == []
+    assert run.session.fast_recoveries == 1
+
+
+def test_socket_that_keeps_failing_backs_off_until_one_lasts() -> None:
+    events: list[float | tuple[float, Frame]] = [1]
+    lost = [2.0, 3.0, 5.0, 8.0, 14.0]
+    for moment in lost:
+        events += [moment - 0.1, (moment, OSError("lost"))]
+    # The socket opened at 24 seconds lasts, so its loss starts over.
+    events += [25, 35, (40, OSError("lost"))]
+    run = _simulate(45, events)
+    assert run.relay.connected_at == [0, 2, 4, 7, 13, 24, 40]
+    assert run.error_times == [3, 5, 8, 14]
+    assert run.session.fast_recoveries == 1
 
 
 def test_unreachable_relay_is_retried_every_ten_seconds_at_most() -> None:
-    run = _simulate(120, [1], losses=(5,), fail_after=1)
+    run = _simulate(120, [1, (5, OSError("lost"))], fail_after=1)
     assert run.relay.connected_at == [0]
-    waits = [later - earlier for earlier, later in zip(run.errors, run.errors[1:], strict=False)]
+    waits = [b - a for a, b in zip(run.error_times, run.error_times[1:], strict=False)]
     assert waits[:4] == pytest.approx([1, 2, 5, 10])
     assert waits[4:] == pytest.approx([10] * len(waits[4:]))
+    assert run.session.last_failure_phase == "connect"
 
 
-def test_wake_ends_the_quiet_hold_at_once() -> None:
-    silent = _simulate(300, [1])
-    wake_at = silent.errors[4] + 5
+def test_send_that_never_completes_replaces_the_socket() -> None:
+    run = _simulate(60, [1, 11, 21, 31, 41, 51], stall_after=6)
+    assert run.relay.connected_at == [0, 40]
+    assert run.session.last_failure_phase == "request_window_timeout"
+    assert run.reports == [1, 41, 51]
 
+
+def test_wake_reads_at_once_on_the_same_socket() -> None:
     async def wake(run: _Run) -> None:
-        await asyncio.sleep(wake_at)
+        await asyncio.sleep(4)
         run.session.async_wake()
 
-    run = _simulate(wake_at + 1, [1], during=wake)
-    assert run.relay.connected_at[-1] == wake_at
+    run = _simulate(5, [1], during=wake)
+    assert run.reads(0x07) == [4]
+    assert run.relay.connected_at == [0]
+
+
+def test_wake_during_a_read_is_not_lost() -> None:
+    async def wake(run: _Run) -> None:
+        await asyncio.sleep(9)
+        send = run.session._async_send_status_read
+
+        async def send_then_wake() -> None:
+            await send()
+            if len(run.reads(0x07)) == 1:
+                run.session.async_wake()
+
+        run.session._async_send_status_read = send_then_wake  # type: ignore[method-assign]
+
+    run = _simulate(12, [1, 9], during=wake)
+    assert run.reads(0x07) == [10, 10]
+    assert run.reads(0x05) == [10]
+
+
+def test_close_ends_a_quiet_wait() -> None:
+    async def close(run: _Run) -> None:
+        await asyncio.sleep(4)
+        await run.session.async_close()
+
+    run = _simulate(30, [1, 12], during=close)
+    assert run.reports == [1]
+    assert run.reads(0x07) == []
+    assert run.relay.current is None
+
+
+def test_expiring_token_opens_one_new_socket() -> None:
+    async def expire(run: _Run) -> None:
+        await asyncio.sleep(12)
+        run.cloud.refresh_required = True
+
+    run = _simulate(30, [1, 11, 21, 29], during=expire)
+    assert run.relay.connected_at == [0, 20]
+    assert run.reports == [1, 11, 21, 29]
+    assert run.errors == []
+    assert run.cloud.token_calls == 2
+
+
+def test_report_that_cannot_be_published_keeps_the_socket() -> None:
+    def publish(run: _Run) -> None:
+        if len(run.reports) == 1:
+            raise OSError("status processing failed")
+
+    run = _simulate(15, [1, 11], publish=publish)
+    assert run.relay.connected_at == [0]
+    assert run.reports == [1, 11]
+    assert run.errors == [(1, "Weber Cloud connection failed (OSError): status processing failed")]
+
+
+@pytest.mark.parametrize("refusal", [[routed(0x87)], []], ids=["rejected", "silent"])
+def test_other_read_version_is_tried_on_the_same_socket(refusal: list[bytes]) -> None:
+    run = _simulate(100, version=11, reply=_only_version(10, refusal))
+    assert run.relay.connected_at == [0]
+    # The bootstrap sends each read twice, and a round is refused only once.
+    assert len(run.errors) == 1
+    assert run.reports[0] < 21
+    assert run.session.message_version == 10
+    assert run.session.subscription_renewals == 1
+    versions = Counter(version for moment, _kind, version in run.relay.sent if moment > 20.3)
+    assert set(versions) == {10}
+
+
+def test_two_unanswered_read_versions_keep_alternating() -> None:
+    run = _simulate(120, version=11)
+    assert {version for _moment, _kind, version in run.relay.sent} == {10, 11}
+    assert run.relay.connected_at == [0]
+    assert _busiest_minute(run) <= 18
+
+
+def test_confirmed_read_version_survives_silence() -> None:
+    run = _simulate(120, [(1, routed_version(0x80, 11))], version=11)
+    assert {version for _moment, _kind, version in run.relay.sent} == {11}
+
+
+def test_refused_reads_do_not_multiply_errors() -> None:
+    run = _simulate(25, reply=lambda _kind, _version: [routed(0x87)])
+    assert len([message for _moment, message in run.errors if "rejected" in message]) == 3
+    assert run.relay.connected_at == [0]
