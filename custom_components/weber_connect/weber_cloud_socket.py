@@ -16,7 +16,7 @@ from homeassistant.core import HomeAssistant
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus
 
-from .const import CLOUD_OFFLINE_RETAINED_KEYS, MAX_PROBE_SLOTS
+from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE_SLOTS
 from .probe_targets import ProbeTargets
 from .programs import (
     PROBE_SESSION,
@@ -41,9 +41,9 @@ MESSAGE_VERSION = 10
 # physical probe selector; settings and cooking commands remain forbidden.
 READ_ONLY_REQUEST_TYPES = frozenset({0x05, 0x07, 0x0E})
 STATUS_INTERVAL = 10.0
-# Report an interruption when no cook report arrives for this long. The reads
-# continue on the same socket, and the coordinator separately clears readings
-# that reach CLOUD_READING_MAX_AGE.
+# Treat the hub as silent when no cook report arrives for this long. The reads
+# continue on the same socket. A late report is an error only once the last
+# reading reaches CLOUD_READING_MAX_AGE, when the coordinator clears it.
 HUB_SILENCE_LIMIT = 15.0
 # Bound opening a socket, or a send that a stalled socket never accepts.
 REQUEST_TIMEOUT = 30.0
@@ -183,6 +183,7 @@ class WeberCloudSession:
         self.sent_requests = 0
         # When a cook report last arrived or was last asked for.
         self._cook_activity_at = 0.0
+        self._last_report_at: float | None = None
         self._reads_rejected = False
         # True after silence or a report that the hub is not connected.
         self._hub_away = False
@@ -643,6 +644,7 @@ class WeberCloudSession:
                     self._recovery_started_at = None
                 self._last_clocked_cook_report = message if clocked else None
                 self._cook_activity_at = asyncio.get_running_loop().time()
+                self._last_report_at = self._cook_activity_at
                 if self._reporting_since is None:
                     self._reporting_since = self._cook_activity_at
                 if self._fast_recovery_pending:
@@ -781,7 +783,11 @@ class WeberCloudSession:
                     self._report_failure(exc, error_callback)
             if loop.time() >= silent_at:
                 self._record_silence()
-                self._report_failure(TimeoutError(), error_callback)
+                if (
+                    self._last_report_at is None
+                    or loop.time() - self._last_report_at >= CLOUD_READING_MAX_AGE
+                ):
+                    self._report_failure(TimeoutError(), error_callback)
                 self._use_alternate_version()
                 silent_at = loop.time() + HUB_SILENCE_LIMIT
 

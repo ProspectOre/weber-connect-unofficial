@@ -218,14 +218,23 @@ def test_long_silence_keeps_one_socket_the_normal_rate_and_every_report() -> Non
     assert run.session.receive_timeouts
     assert len(run.session.receive_timeouts) == 5
     assert run.session.last_failure_phase == "status_window_timeout"
-    assert run.session.max_recovery_seconds == pytest.approx(640 - 316)
+    assert run.session.max_recovery_seconds == pytest.approx(640 - 331)
 
 
-def test_silence_is_reported_after_fifteen_seconds_and_repeated() -> None:
+def test_silence_is_reported_when_the_last_reading_expires_and_repeated() -> None:
     run = _simulate(80, [1])
-    assert run.error_times == pytest.approx([16, 31, 46, 61, 76])
+    assert run.error_times == pytest.approx([31, 46, 61, 76])
     assert all("No response before" in message for _moment, message in run.errors)
     assert run.session.error_kind == "connection"
+
+
+def test_report_that_arrives_before_the_last_one_expires_is_not_a_failure() -> None:
+    # Eleven of the fifteen late reports in one night came within 30 seconds.
+    run = _simulate(60, [1, 11, 40, 50])
+    assert run.reports == [1, 11, 40, 50]
+    assert run.errors == []
+    assert run.relay.connected_at == [0]
+    assert len(run.session.receive_timeouts) == 1
 
 
 def test_silence_diagnostics_describe_what_arrived() -> None:

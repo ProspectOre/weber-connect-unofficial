@@ -60,11 +60,11 @@ Home Assistant retains no credential after the flow is discarded.
 - Replace the socket only when it fails, when a request cannot be sent, or when
   the bearer token is about to expire. A silent hub is not a failed socket: its
   pings detect a dead connection, and the hub can still push a report through it.
-- After 15 seconds without a cook report, report the interruption and keep
-  reading at the normal rate on the same socket. Repeat the error every 15
-  seconds until a report arrives. The 30-second limit on displayed readings is
-  independent of this. When the hub says it is connected again, ask for cook
-  status at once.
+- After 15 seconds without a cook report, record the silence for diagnostics and
+  keep reading at the normal rate on the same socket. Report an error when the
+  last reading reaches the 30-second limit, or after 15 seconds when no reading
+  has ever arrived, and repeat it every 15 seconds until a report arrives. When
+  the hub says it is connected again, ask for cook status at once.
 - While no cook report has confirmed the read version, silence or a rejection
   switches to the other supported version and repeats the initial requests on the
   same socket.
