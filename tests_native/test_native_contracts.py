@@ -602,7 +602,7 @@ async def test_sensor_platform_ignores_idle_probe_zero_countdown(hass: object) -
         data={
             "reported_probe_numbers": (1,),
             "probe_1_time_remaining": 0,
-            "probe_1_time_elapsed": 2_116_452,
+            "probe_1_time_elapsed": 2_116,
             "probe_1_prompt_time_remaining": 0,
             "probe_1_prompt_time_elapsed": 0,
             "probe_1_state": "PROBED",
