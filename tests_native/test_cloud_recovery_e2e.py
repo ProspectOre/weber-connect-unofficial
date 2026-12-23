@@ -44,19 +44,17 @@ class _ScriptedConnection:
     """An in-memory relay socket which delivers only its scripted frames."""
 
     def __init__(self, frames: Sequence[bytes]) -> None:
-        self.frames = list(frames)
+        self.frames: asyncio.Queue[bytes] = asyncio.Queue()
+        for frame in frames:
+            self.frames.put_nowait(frame)
         self.sent: list[bytes] = []
         self.closed = False
-        self._never = asyncio.Event()
 
     async def send(self, frame: bytes) -> None:
         self.sent.append(frame)
 
     async def recv(self) -> bytes:
-        if self.frames:
-            return self.frames.pop(0)
-        await self._never.wait()
-        raise AssertionError("the scripted relay intentionally remains quiet")
+        return await self.frames.get()
 
     async def close(self) -> None:
         self.closed = True
@@ -108,10 +106,9 @@ async def test_quiet_relay_expires_probe_recovers_and_reloads_same_entry(hass) -
     entry.add_to_hass(hass)
     original_entry_id = entry.entry_id
 
-    silent_relay = _ScriptedConnection([_connected_status(), _probe_report(25)])
-    recovered_relay = _ScriptedConnection([_connected_status(), _probe_report(26)])
+    relay = _ScriptedConnection([_connected_status(), _probe_report(25)])
     reloaded_relay = _ScriptedConnection([_connected_status(), _probe_report(27)])
-    connect = AsyncMock(side_effect=[silent_relay, recovered_relay, reloaded_relay])
+    connect = AsyncMock(side_effect=[relay, reloaded_relay])
 
     with (
         patch(
@@ -119,8 +116,8 @@ async def test_quiet_relay_expires_probe_recovers_and_reloads_same_entry(hass) -
             _ScriptedCloudClient,
         ),
         patch("custom_components.weber_connect.weber_cloud_socket.connect", connect),
-        patch("custom_components.weber_connect.weber_cloud_socket.CLOUD_READING_MAX_AGE", 0.5),
-        patch("custom_components.weber_connect.weber_cloud_socket.STATUS_INTERVAL", 1.0),
+        patch("custom_components.weber_connect.weber_cloud_socket.HUB_SILENCE_LIMIT", 0.3),
+        patch("custom_components.weber_connect.weber_cloud_socket.STATUS_INTERVAL", 0.2),
         patch("custom_components.weber_connect.coordinator.CLOUD_READING_MAX_AGE", 0.5),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -143,10 +140,10 @@ async def test_quiet_relay_expires_probe_recovers_and_reloads_same_entry(hass) -
         }
         await _wait_for_state(hass, probe_entity.entity_id, "unknown")
         assert hass.states.get(reading_status_entity.entity_id).state == "connection_lost"
-        assert silent_relay.closed is False
-
+        relay.frames.put_nowait(_probe_report(26))
         await _wait_for_state(hass, probe_entity.entity_id, "26.0")
-        assert connect.await_count == 2
+        assert connect.await_count == 1
+        assert relay.closed is False
         assert entry.state.name == "LOADED"
 
         assert await hass.config_entries.async_reload(entry.entry_id)
@@ -154,7 +151,7 @@ async def test_quiet_relay_expires_probe_recovers_and_reloads_same_entry(hass) -
 
         assert entry.entry_id == original_entry_id
         assert entry.state.name == "LOADED"
-        assert connect.await_count == 3
+        assert connect.await_count == 2
         assert {
             entity.unique_id: entity.entity_id
             for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
@@ -165,8 +162,7 @@ async def test_quiet_relay_expires_probe_recovers_and_reloads_same_entry(hass) -
         assert coordinator.data["connected"] is True
         assert coordinator.data["probe_1_temperature"] == 27.0
         assert session.received_cook_statuses == 1
-        assert silent_relay.closed is True
-        assert recovered_relay.closed is True
+        assert relay.closed is True
         assert not reloaded_relay.closed
 
 

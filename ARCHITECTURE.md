@@ -51,26 +51,29 @@ Home Assistant retains no credential after the flow is discarded.
 
 ## Update policy
 
-- Retain one authenticated companion WebSocket and request fresh
-  status on a start-to-start 10-second cadence while healthy. This leaves the hub's Bluetooth
-  connection available to the official app. A serialized reader consumes incoming
-  status and program replies between polls, so queued old sessions cannot be
-  republished as fresh data. The next poll or manual wake cancels and awaits the
-  pending read before starting another. The first between-poll transport failure
-  permits one immediate fresh-connection attempt within the request deadline,
-  which may extend the cadence. A repeated failure reaches escalating backoff;
-  only a healthy polling interval resets that delay. Status-processing callback
-  errors use the same error callback and retry path so one bad update cannot
-  silently end the background task. Their original exception type and message
-  remain in the reported failure for diagnosis.
-- When the hub is silent but the socket has not failed, keep that socket open and
-  listening through the reconnect delay. A pushed cook report is published and
-  ends the interruption. Otherwise the socket is closed and replaced when the
-  delay ends. The 30-second limit on displayed readings is independent of this.
-- While the hub leaves reads unanswered, renewals and replacements ask only for
-  cook and appliance status, not capabilities. Once 12 requests have gone out in
-  the last 60 seconds, a renewal only listens and a new socket asks only for cook
-  status.
+- Keep one authenticated companion WebSocket open and listen on it all the time.
+  This leaves the hub's Bluetooth connection available to the official app. A new
+  socket asks for capabilities, cook status and appliance status. After that, ask
+  for appliance status every 10 seconds, and for cook status only when no cook
+  report has arrived for 10 seconds, because some hubs push reports and others
+  only answer.
+- Replace the socket only when it fails, when a request cannot be sent, or when
+  the bearer token is about to expire. A silent hub is not a failed socket: its
+  pings detect a dead connection, and the hub can still push a report through it.
+- After 15 seconds without a cook report, report the interruption and keep
+  reading at the normal rate on the same socket. Repeat the error every 15
+  seconds until a report arrives. The 30-second limit on displayed readings is
+  independent of this. When the hub says it is connected again, ask for cook
+  status at once.
+- While no cook report has confirmed the read version, silence or a rejection
+  switches to the other supported version and repeats the initial requests on the
+  same socket.
+- Replace a socket that was delivering reports immediately and without an error.
+  If the replacement fails before it has worked for 10 seconds, report the error
+  and use increasing delays. A manual wake reads at once, or retries at once when
+  no socket is open.
+- A status update that Home Assistant cannot process is reported as an error with
+  its original type and message. The socket stays open and later updates continue.
 - Setup waits up to 15 seconds for a connectable Bluetooth advertisement before
   it reports the hub unreachable. A hub that was just switched on, or just
   released by the Weber app, may not be visible yet.

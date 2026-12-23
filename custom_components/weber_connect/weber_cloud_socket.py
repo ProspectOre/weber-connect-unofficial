@@ -7,17 +7,16 @@ import logging
 import ssl
 import struct
 import time
-from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
 from homeassistant.core import HomeAssistant
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.exceptions import InvalidStatus
 
-from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE_SLOTS
+from .const import CLOUD_OFFLINE_RETAINED_KEYS, MAX_PROBE_SLOTS
 from .probe_targets import ProbeTargets
 from .programs import (
     PROBE_SESSION,
@@ -42,33 +41,17 @@ MESSAGE_VERSION = 10
 # physical probe selector; settings and cooking commands remain forbidden.
 READ_ONLY_REQUEST_TYPES = frozenset({0x05, 0x07, 0x0E})
 STATUS_INTERVAL = 10.0
-STATUS_TIMEOUT = 12.0
-# A shorter first quiet poll leaves more time to reconnect. Socket setup
-# and the replacement read share the remaining freshness window.
-ESTABLISHED_POLL_TIMEOUT = 5.0
-# After renewing a quiet socket's read-only subscription, reserve most of the
-# freshness window for one replacement-socket attempt if cook status is still
-# absent. Waiting through another full poll would leave no recovery budget.
-POST_RENEWAL_POLL_TIMEOUT = 2.0
+# Report an interruption when no cook report arrives for this long. The reads
+# continue on the same socket, and the coordinator separately clears readings
+# that reach CLOUD_READING_MAX_AGE.
+HUB_SILENCE_LIMIT = 15.0
+# Bound opening a socket, or a send that a stalled socket never accepts.
+REQUEST_TIMEOUT = 30.0
+OPEN_TIMEOUT = 12.0
 FUEL_STATUS_MAX_AGE = 60.0
 FUEL_STATUS_TAGS = {"fuel_level": 20, "fuel_percent": 27}
 RECONNECT_DELAYS = (1.0, 2.0, 5.0, 10.0, 30.0)
-MINIMUM_RECOVERY_RECEIVE_WINDOW = 1.0
-SUBSCRIPTION_REQUESTS = (
-    (0x0E, b""),
-    (0x05, b""),
-    (0x07, b""),
-    (0x0E, b""),
-    (0x05, b""),
-    (0x07, b""),
-)
-# While the hub is silent, repeating the whole bootstrap on every renewal and
-# replacement multiplies the load on a hub that is not answering. Ask only for
-# current status, and stay near the healthy rate of one status pair every ten
-# seconds. A new socket always asks for at least the cook status.
-QUIET_SUBSCRIPTION_REQUESTS = ((0x05, b""), (0x07, b""))
-QUIET_REQUEST_WINDOW = 60.0
-QUIET_REQUESTS_PER_WINDOW = 12
+SUBSCRIPTION_READS = (0x0E, 0x05, 0x07)
 
 StatusCallback = Callable[[dict[str, Any]], None]
 ErrorCallback = Callable[[str], None]
@@ -160,8 +143,8 @@ class WeberCloudSession:
         appliance_id: str,
         *,
         message_version: int | None = None,
-        timeout: float = STATUS_TIMEOUT,
-        request_timeout: float = 30.0,
+        timeout: float = OPEN_TIMEOUT,
+        request_timeout: float = REQUEST_TIMEOUT,
         subscribe_delay: float = 0.05,
     ) -> None:
         self.hass = hass
@@ -187,6 +170,7 @@ class WeberCloudSession:
         self._subscribed = False
         self._closed = False
         self._wake = asyncio.Event()
+        self._receive_window: asyncio.Timeout | None = None
         self.received_types: list[int] = []
         self.received_messages = 0
         self.received_cook_statuses = 0
@@ -194,17 +178,21 @@ class WeberCloudSession:
         self.duplicate_cook_statuses = 0
         self._last_clocked_cook_report: RoutedMessage | None = None
         self.sent_requests = 0
-        self._request_times: deque[float] = deque(maxlen=QUIET_REQUESTS_PER_WINDOW)
-        # True from an unanswered read until the next cook report.
-        self._hub_quiet = False
+        # When a cook report last arrived or was last asked for.
+        self._cook_activity_at = 0.0
+        self._reads_rejected = False
+        # True after silence or a report that the hub is not connected.
+        self._hub_away = False
         self.last_failure_phase: str | None = None
         self.receive_timeouts: list[dict[str, Any]] = []
         self._receive_window_types: list[int] = []
         self._receive_window_connections: list[dict[str, str | None]] = []
+        self._counts_at_report = (0, 0, 0, 0)
         self.error_kind = "connection"
         self.last_error_type: str | None = None
         self.socket_connections = 0
         self.fast_recoveries = 0
+        self._fast_recovery_pending = False
         self.subscription_renewals = 0
         self.cook_only_retries = 0
         self._appliance_status: dict[str, Any] = {}
@@ -216,7 +204,8 @@ class WeberCloudSession:
         self.fuel_level_changes = 0
         self._last_reported_fuel_level: str | None = None
         self._recovery_started_at: float | None = None
-        self._last_cook_status_at: float | None = None
+        # When the current socket delivered its first cook report.
+        self._reporting_since: float | None = None
         self.last_recovery_seconds: float | None = None
         self.max_recovery_seconds: float | None = None
         self.fuel_level_code_counts = {
@@ -309,7 +298,9 @@ class WeberCloudSession:
     async def _async_close_connection(self) -> None:
         connection, self._connection = self._connection, None
         self._subscribed = False
-        self._last_cook_status_at = None
+        self._reporting_since = None
+        self._reads_rejected = False
+        self._hub_away = False
         self._probe_targets.clear()
         # Only fuel carried across a socket change has a 60-second lifetime.
         # Current cloud status must be reported again on the new connection.
@@ -383,456 +374,322 @@ class WeberCloudSession:
             self.last_failure_phase = "send"
             raise
         self.sent_requests += 1
-        self._request_times.append(asyncio.get_running_loop().time())
+        if type_value == 0x05:
+            self._cook_activity_at = asyncio.get_running_loop().time()
         return sequence
 
-    def _quiet_requests_left(self) -> int:
-        """Return how many more reads a silent hub should be sent right now."""
-
-        oldest = asyncio.get_running_loop().time() - QUIET_REQUEST_WINDOW
-        recent = sum(moment > oldest for moment in self._request_times)
-        return QUIET_REQUESTS_PER_WINDOW - recent
-
-    async def _async_subscribe(self) -> None:
+    async def _async_subscribe(self, rounds: int = 2) -> None:
         """Initialize telemetry using only capability and current-status reads."""
 
-        requests: tuple[tuple[int, bytes], ...] = SUBSCRIPTION_REQUESTS
-        if self._hub_quiet:
-            requests = QUIET_SUBSCRIPTION_REQUESTS[: max(1, self._quiet_requests_left())]
-        for type_value, payload in requests:
-            await self._async_send(type_value, payload, message_version=self.message_version)
+        self._reads_rejected = False
+        for type_value in SUBSCRIPTION_READS * rounds:
+            await self._async_send(type_value, message_version=self.message_version)
             if self.subscribe_delay:
                 await asyncio.sleep(self.subscribe_delay)
         self._subscribed = True
 
-    async def _async_receive_status(self, timeout: float | None = None) -> dict[str, Any]:
-        """Record timeout context for receive, frame processing, and optional reads."""
+    async def _async_send_status_read(self) -> None:
+        """Ask for hub status, repeating the subscription after a version change."""
 
+        if not self._subscribed:
+            self.subscription_renewals += 1
+            await self._async_subscribe(rounds=1)
+            return
+        self._reads_rejected = False
+        await self._async_send(0x07, message_version=self.message_version)
+
+    async def _async_send_cook_read(self) -> None:
+        await self._async_send(0x05, message_version=self.message_version)
+
+    async def _async_receive_until(
+        self, connection: ClientConnection, deadline: float
+    ) -> dict[str, Any] | None:
+        """Return the next cook report, or None at the deadline or on a wake."""
+
+        # A wake can arrive while a read is being sent. Do not wait after it.
+        window = asyncio.timeout_at(0.0 if self._wake.is_set() else deadline)
+        self._receive_window = window
         try:
-            connection = await self._async_connect()
-        except Exception:
-            self.last_failure_phase = "connect"
-            raise
-        self._receive_window_types = []
-        self._receive_window_connections = []
-        received_before = self.received_messages
-        cook_statuses_before = self.received_cook_statuses
-        malformed_before = self.malformed_cook_statuses
-        duplicates_before = self.duplicate_cook_statuses
-        try:
-            return await self._async_receive_status_once(connection, timeout)
+            async with window:
+                return await self._async_receive_status(connection)
         except TimeoutError:
-            self.last_failure_phase = "status_window_timeout"
-            self._hub_quiet = True
-            self.receive_timeouts = [
-                *self.receive_timeouts[-4:],
-                {
-                    "messages_before_timeout": self.received_messages - received_before,
-                    "cook_statuses_before_timeout": (
-                        self.received_cook_statuses - cook_statuses_before
-                    ),
-                    "malformed_cook_statuses": self.malformed_cook_statuses - malformed_before,
-                    "duplicate_cook_statuses": self.duplicate_cook_statuses - duplicates_before,
-                    "requests_sent_total": self.sent_requests,
-                    "status_message_version": self.message_version,
-                    "message_types": list(self._receive_window_types),
-                    "appliance_connections": list(self._receive_window_connections),
-                    "socket_connections": self.socket_connections,
-                    "relay_at_connect": self.relay_at_connect,
-                    "occurred_at": datetime.now(timezone.utc).isoformat(),
-                },
-            ]
+            if window.expired():
+                return None
+            self.last_failure_phase = "receive_status"
             raise
         except Exception:
             self.last_failure_phase = "receive_status"
             raise
+        finally:
+            self._receive_window = None
 
-    async def _async_receive_status_once(
-        self, connection: ClientConnection, timeout: float | None
-    ) -> dict[str, Any]:
-        async with asyncio.timeout(self.timeout if timeout is None else timeout):
-            while True:
-                raw = await connection.recv()
-                if not isinstance(raw, bytes):
+    def _record_silence(self) -> None:
+        """Keep what arrived since the last cook report for diagnostics."""
+
+        received, cook_statuses, malformed, duplicates = self._counts_at_report
+        self.last_failure_phase = "status_window_timeout"
+        self.receive_timeouts = [
+            *self.receive_timeouts[-4:],
+            {
+                "messages_before_timeout": self.received_messages - received,
+                "cook_statuses_before_timeout": self.received_cook_statuses - cook_statuses,
+                "malformed_cook_statuses": self.malformed_cook_statuses - malformed,
+                "duplicate_cook_statuses": self.duplicate_cook_statuses - duplicates,
+                "requests_sent_total": self.sent_requests,
+                "status_message_version": self.message_version,
+                "message_types": list(self._receive_window_types),
+                "appliance_connections": list(self._receive_window_connections),
+                "socket_connections": self.socket_connections,
+                "relay_at_connect": self.relay_at_connect,
+                "occurred_at": datetime.now(timezone.utc).isoformat(),
+            },
+        ]
+        # A hub that still answers status reads has not gone away.
+        self._hub_away = self._hub_away or not self._receive_window_connections
+        self._start_receive_window()
+
+    def _start_receive_window(self) -> None:
+        self._receive_window_types = []
+        self._receive_window_connections = []
+        self._counts_at_report = (
+            self.received_messages,
+            self.received_cook_statuses,
+            self.malformed_cook_statuses,
+            self.duplicate_cook_statuses,
+        )
+
+    async def _async_receive_status(self, connection: ClientConnection) -> dict[str, Any]:
+        """Process incoming frames until one carries a new cook report."""
+
+        while True:
+            raw = await connection.recv()
+            if not isinstance(raw, bytes):
+                continue
+            message = decode_routed_message(raw)
+            if (
+                message.source_id != self.appliance_id.lower()
+                or message.target_id != self.cloud_client.config.device_id.lower()
+            ):
+                raise WeberCloudSocketError(
+                    "Cloud socket message was routed to or from an unexpected device."
+                )
+            self.received_types = [*self.received_types[-19:], message.type_value]
+            self.received_messages += 1
+            self.received_cook_statuses += message.type_value == 0x80
+            self._receive_window_types = [*self._receive_window_types[-19:], message.type_value]
+            if message.type_value == 0x87:
+                optional_read_pending = self._probe_targets.controller_error(time.monotonic())
+                if self._reads_rejected:
+                    # Each read in a round can be refused. One refusal is enough.
                     continue
-                message = decode_routed_message(raw)
-                if (
-                    message.source_id != self.appliance_id.lower()
-                    or message.target_id != self.cloud_client.config.device_id.lower()
-                ):
-                    raise WeberCloudSocketError(
-                        "Cloud socket message was routed to or from an unexpected device."
-                    )
-                self.received_types = [*self.received_types[-19:], message.type_value]
-                self.received_messages += 1
-                self.received_cook_statuses += message.type_value == 0x80
-                self._receive_window_types = [*self._receive_window_types[-19:], message.type_value]
-                if message.type_value == 0x87:
-                    optional_read_pending = self._probe_targets.controller_error(time.monotonic())
-                    if self._alternate_status_version is not None and not optional_read_pending:
-                        self.message_version, self._alternate_status_version = (
-                            self._alternate_status_version,
-                            self.message_version,
-                        )
-                        self._subscribed = False
-                    raise WeberCloudRequestRejected("The hub rejected the cloud request.")
-                if message.type_value == PROGRAM_RESPONSE:
-                    self._probe_targets.receive(
-                        message.payload,
-                        message.message_version,
-                        time.monotonic(),
-                    )
-                    continue
-                if message.type_value == 0x83:
-                    fields = parse_tlv(message.payload)
-                    if -1 in fields:
-                        raise WeberCloudSocketError(
-                            "Cloud appliance-status TLV container is malformed."
-                        )
-                    appliance_status = parse_appliance_status_payload(message.payload)
-                    # Preserve each reply's own fields before merging partial statuses.
-                    connections = {}
-                    for name, tag in (("cloud", 4), ("wifi", 15)):
-                        values = fields.get(tag, [])
-                        connections[name] = (
-                            "invalid"
-                            if values and (len(values) != 1 or len(values[0]) != 1)
-                            else appliance_status[f"{name}_connection_status"]
-                        )
-                    self._receive_window_connections = [
-                        *self._receive_window_connections[-19:],
-                        connections,
-                    ]
-                    fuel_fields = fields.get(20, [])
-                    offline_report = appliance_status["device_state"] == "off" or (
-                        appliance_status["cloud_connection_status"] == "disconnected"
-                    )
-                    if fuel_fields:
-                        self.fuel_level_reports += 1
-                        if len(fuel_fields) != 1 or len(fuel_fields[0]) != 1:
-                            self.fuel_level_invalid_field_count += 1
-                            appliance_status["fuel_level"] = None
-                            self._clear_fuel_field("fuel_level")
-                        else:
-                            fuel_code = fuel_fields[0][0]
-                            bucket = str(fuel_code) if fuel_code <= 5 else "reserved"
-                            self.fuel_level_code_counts[bucket] += 1
-                            # A present, one-byte code always maps to a state:
-                            # known values map directly and all others to unknown.
-                            fuel_level = appliance_status["fuel_level"]
-                            if fuel_level == "unknown":
-                                self.fuel_level_unknown_reports += 1
-                            if (
-                                self._last_reported_fuel_level is not None
-                                and fuel_level != self._last_reported_fuel_level
-                            ):
-                                self.fuel_level_changes += 1
-                            self._last_reported_fuel_level = fuel_level
-                    for key, tag in FUEL_STATUS_TAGS.items():
-                        values = fields.get(tag, [])
-                        value = appliance_status[key]
-                        if offline_report:
-                            self._clear_fuel_field(key)
-                            appliance_status[key] = None
-                        elif (
-                            len(values) == 1
-                            and len(values[0]) == 1
-                            and value is not None
-                            and (key != "fuel_percent" or 0 <= value <= 100)
-                        ):
-                            self._fuel_sample_times[key] = time.monotonic()
-                            self._fuel_inherited_fields.discard(key)
-                        else:
-                            appliance_status[key] = None
-                            if values:
-                                self._clear_fuel_field(key)
-                    # Weber can send partial appliance-status frames between full
-                    # snapshots. Missing TLVs parse as None, but they mean "not
-                    # included in this frame", not that every omitted entity has
-                    # become unknown. Merge only reported values so one partial
-                    # frame cannot briefly clear all hub-level telemetry.
-                    self._appliance_status.update(
-                        {
-                            key: value
-                            for key, value in appliance_status.items()
-                            if key not in {"kind", "unparsed_tail_hex"} and value is not None
-                        }
-                    )
-                    continue
-                if message.type_value == 0x80:
-                    try:
-                        cook_status = parse_cook_session_status_payload(
-                            message.payload, strict=True
-                        )
-                    except ValueError:
-                        self.malformed_cook_statuses += 1
-                        continue
-                    # A device may reuse a sequence number. Only suppress an
-                    # identical report carrying the same boot counter and uptime.
-                    clocked = cook_status["boot_count"] is not None and bool(
-                        cook_status["time_since_boot_raw"]
-                    )
-                    if clocked and message == self._last_clocked_cook_report:
-                        self.duplicate_cook_statuses += 1
-                        continue
-                    if message.message_version == self.message_version:
-                        self._confirmed_status_version = self.message_version
-                        # Keep the legacy fallback available for controllers
-                        # whose higher paired version later rejects cloud reads.
-                        if message.message_version <= MESSAGE_VERSION:
-                            self._alternate_status_version = None
-                    self._expire_inherited_fuel()
-                    received_at = time.monotonic()
-                    for slot in self._probe_targets.sync(
-                        cook_status["probes"], message.message_version, received_at
-                    ):
-                        await self._async_send(
-                            PROGRAM_REQUEST,
-                            bytes([PROBE_SESSION, slot]),
-                            message_version=message.message_version,
-                        )
-                        self._probe_targets.requested(slot, time.monotonic())
-                    if self._recovery_started_at is not None:
-                        recovery_seconds = max(0.0, received_at - self._recovery_started_at)
-                        self.last_recovery_seconds = recovery_seconds
-                        self.max_recovery_seconds = max(
-                            self.max_recovery_seconds or 0.0, recovery_seconds
-                        )
-                        self._recovery_started_at = None
-                    self._last_clocked_cook_report = message if clocked else None
-                    self._last_cook_status_at = asyncio.get_running_loop().time()
-                    self._hub_quiet = False
-                    return {
-                        **cook_status,
-                        **{
-                            key: value
-                            for key, value in self._appliance_status.items()
-                            if key != "kind"
-                        },
-                    }
-
-    def _status_request_deadline(self) -> float:
-        """Bound a poll and its reconnect by the age of the last cook status."""
-        deadline = asyncio.get_running_loop().time() + self.request_timeout
-        if self._last_cook_status_at is not None:
-            deadline = min(deadline, self._last_cook_status_at + CLOUD_READING_MAX_AGE)
-        return deadline
-
-    async def async_request_status(self) -> dict[str, Any]:
-        """Request one current status without rebuilding the socket."""
-
-        previous_connection = self._connection
-        deadline = self._status_request_deadline()
-        request_window = asyncio.timeout_at(deadline)
-        renew_subscription = False
-        try:
-            async with request_window:
-                while True:
-                    try:
-                        if renew_subscription:
-                            # Sending fewer reads must not shorten the time a
-                            # late report has to arrive on this socket.
-                            renewal_deadline = (
-                                asyncio.get_running_loop().time()
-                                + self.subscribe_delay * len(SUBSCRIPTION_REQUESTS)
-                                + POST_RENEWAL_POLL_TIMEOUT
-                            )
-                            connections = self._receive_window_connections
-                            if self._quiet_requests_left():
-                                if connections and connections[-1] == {
-                                    "cloud": "connected",
-                                    "wifi": "connected",
-                                }:
-                                    # This socket still delivers appliance status. Ask
-                                    # only for the missing cook report before reconnecting.
-                                    await self._async_send(
-                                        0x05, message_version=self.message_version
-                                    )
-                                    self.cook_only_retries += 1
-                                    return await self._async_receive_status(
-                                        POST_RENEWAL_POLL_TIMEOUT
-                                    )
-                                self._subscribed = False
-                                await self._async_subscribe()
-                                self.subscription_renewals += 1
-                            return await self._async_receive_status(
-                                renewal_deadline - asyncio.get_running_loop().time()
-                            )
-                        return await self._async_request_status_once()
-                    except TimeoutError:
-                        if request_window.expired():
-                            raise
-                        if (
-                            self.last_failure_phase != "status_window_timeout"
-                            or previous_connection is None
-                            or self._connection is not previous_connection
-                            or self._last_cook_status_at is None
-                        ):
-                            raise
-                        if not renew_subscription:
-                            # A live relay can forget the appliance subscription
-                            # while keeping its socket open. Renew only the
-                            # read-only subscription on that same socket, inside
-                            # this request's existing freshness deadline.
-                            renew_subscription = True
-                        else:
-                            # One short post-renewal poll found no cook status.
-                            # Replace the socket now, while the original freshness
-                            # window still has time for a successful handshake.
-                            return await self._async_recover_status(deadline)
-                    except ConnectionClosed, OSError:
-                        # Quiet windows are renewed on the same socket above. Only
-                        # an actual transport failure gets a fresh-connection attempt.
-                        if (
-                            previous_connection is None
-                            or self._connection is not previous_connection
-                        ):
-                            raise
-                        return await self._async_recover_status(deadline)
-        except TimeoutError:
-            if request_window.expired():
-                self.last_failure_phase = "request_window_timeout"
-            raise
-
-    async def _async_recover_status(self, deadline: float) -> dict[str, Any]:
-        """Allow one paced retry after a silent replacement or an appliance rejoin."""
-        await self._async_close_connection()
-        previous_timeout = self.receive_timeouts[-1] if self.receive_timeouts else None
-        try:
-            status = await self._async_request_status_once()
-        except TimeoutError:
-            if not self.receive_timeouts or self.receive_timeouts[-1] is previous_timeout:
-                raise
-            if self.receive_timeouts[-1]["messages_before_timeout"]:
-                # The Hub can rejoin the cloud after the replacement sent its
-                # initial reads. Only an observed transition warrants a new
-                # subscription here. A steady connected flag is insufficient.
-                states = self._receive_window_connections
-                if not (
-                    states
-                    and states[-1] == {"cloud": "connected", "wifi": "connected"}
-                    and any(s["cloud"] in ("connecting", "disconnected") for s in states[:-1])
-                ):
-                    raise
-            reconnect_delay = RECONNECT_DELAYS[0]
-            subscribe_budget = self.subscribe_delay * len(SUBSCRIPTION_REQUESTS)
-            minimum_window = reconnect_delay + subscribe_budget + MINIMUM_RECOVERY_RECEIVE_WINDOW
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= minimum_window:
-                raise
-            await asyncio.sleep(reconnect_delay)
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= subscribe_budget + MINIMUM_RECOVERY_RECEIVE_WINDOW:
-                raise
-            await self._async_close_connection()
-            status = await self._async_request_status_once(receive_timeout=remaining)
-        self.fast_recoveries += 1
-        return status
-
-    async def _async_request_status_once(
-        self, *, receive_timeout: float | None = None
-    ) -> dict[str, Any]:
-        """Send a status request and wait for a fresh cook-status frame."""
-
-        if self._connection is not None and await self.hass.async_add_executor_job(
-            self.cloud_client.token_needs_refresh
-        ):
-            # Weber bearer tokens expire after roughly 5.8 hours. Rotate the
-            # socket before sending again so a long-lived session never relies
-            # on an expired upgrade credential.
-            await self._async_close_connection()
-        if not self._subscribed:
-            await self._async_subscribe()
-            try:
-                return await self._async_receive_status(receive_timeout)
-            except WeberCloudRequestRejected:
-                # An explicit rejection selects the alternate version when the
-                # frame is decoded, including while listening between polls.
-                self._subscribed = False
-                raise
-            except TimeoutError, asyncio.CancelledError:
-                # Try the other read version on the normal reconnect schedule
-                # until a usable cook report confirms one. The outer request
-                # deadline can cancel this receive before its own timeout.
-                if (
-                    self._alternate_status_version is not None
-                    and self._confirmed_status_version != self.message_version
-                ):
+                self._reads_rejected = True
+                if self._alternate_status_version is not None and not optional_read_pending:
                     self.message_version, self._alternate_status_version = (
                         self._alternate_status_version,
                         self.message_version,
                     )
                     self._subscribed = False
-                raise
-        await self._async_send(0x07, message_version=self.message_version)
-        await self._async_send(0x05, message_version=self.message_version)
-        poll_timeout = ESTABLISHED_POLL_TIMEOUT
-        if self._last_cook_status_at is not None:
-            # A pushed report can arrive just before this scheduled poll.
-            # Allow the next regular report to arrive before renewing.
-            age = asyncio.get_running_loop().time() - self._last_cook_status_at
-            poll_timeout = max(poll_timeout, STATUS_INTERVAL - age)
-        return await self._async_receive_status(poll_timeout)
+                raise WeberCloudRequestRejected("The hub rejected the cloud request.")
+            if message.type_value == PROGRAM_RESPONSE:
+                self._probe_targets.receive(
+                    message.payload,
+                    message.message_version,
+                    time.monotonic(),
+                )
+                continue
+            if message.type_value == 0x83:
+                fields = parse_tlv(message.payload)
+                if -1 in fields:
+                    raise WeberCloudSocketError(
+                        "Cloud appliance-status TLV container is malformed."
+                    )
+                appliance_status = parse_appliance_status_payload(message.payload)
+                # Preserve each reply's own fields before merging partial statuses.
+                connections = {}
+                for name, tag in (("cloud", 4), ("wifi", 15)):
+                    values = fields.get(tag, [])
+                    connections[name] = (
+                        "invalid"
+                        if values and (len(values) != 1 or len(values[0]) != 1)
+                        else appliance_status[f"{name}_connection_status"]
+                    )
+                self._receive_window_connections = [
+                    *self._receive_window_connections[-19:],
+                    connections,
+                ]
+                fuel_fields = fields.get(20, [])
+                offline_report = appliance_status["device_state"] == "off" or (
+                    appliance_status["cloud_connection_status"] == "disconnected"
+                )
+                if fuel_fields:
+                    self.fuel_level_reports += 1
+                    if len(fuel_fields) != 1 or len(fuel_fields[0]) != 1:
+                        self.fuel_level_invalid_field_count += 1
+                        appliance_status["fuel_level"] = None
+                        self._clear_fuel_field("fuel_level")
+                    else:
+                        fuel_code = fuel_fields[0][0]
+                        bucket = str(fuel_code) if fuel_code <= 5 else "reserved"
+                        self.fuel_level_code_counts[bucket] += 1
+                        # A present, one-byte code always maps to a state:
+                        # known values map directly and all others to unknown.
+                        fuel_level = appliance_status["fuel_level"]
+                        if fuel_level == "unknown":
+                            self.fuel_level_unknown_reports += 1
+                        if (
+                            self._last_reported_fuel_level is not None
+                            and fuel_level != self._last_reported_fuel_level
+                        ):
+                            self.fuel_level_changes += 1
+                        self._last_reported_fuel_level = fuel_level
+                for key, tag in FUEL_STATUS_TAGS.items():
+                    values = fields.get(tag, [])
+                    value = appliance_status[key]
+                    if offline_report:
+                        self._clear_fuel_field(key)
+                        appliance_status[key] = None
+                    elif (
+                        len(values) == 1
+                        and len(values[0]) == 1
+                        and value is not None
+                        and (key != "fuel_percent" or 0 <= value <= 100)
+                    ):
+                        self._fuel_sample_times[key] = time.monotonic()
+                        self._fuel_inherited_fields.discard(key)
+                    else:
+                        appliance_status[key] = None
+                        if values:
+                            self._clear_fuel_field(key)
+                # Weber can send partial appliance-status frames between full
+                # snapshots. Missing TLVs parse as None, but they mean "not
+                # included in this frame", not that every omitted entity has
+                # become unknown. Merge only reported values so one partial
+                # frame cannot briefly clear all hub-level telemetry.
+                self._appliance_status.update(
+                    {
+                        key: value
+                        for key, value in appliance_status.items()
+                        if key not in {"kind", "unparsed_tail_hex"} and value is not None
+                    }
+                )
+                if connections["cloud"] in ("connecting", "disconnected"):
+                    self._hub_away = True
+                elif self._hub_away and connections["cloud"] == "connected":
+                    # The hub is back. Ask now instead of at the next read.
+                    self._hub_away = False
+                    self.cook_only_retries += 1
+                    await self._async_send(0x05, message_version=self.message_version)
+                continue
+            if message.type_value == 0x80:
+                try:
+                    cook_status = parse_cook_session_status_payload(message.payload, strict=True)
+                except ValueError:
+                    self.malformed_cook_statuses += 1
+                    continue
+                # A device may reuse a sequence number. Only suppress an
+                # identical report carrying the same boot counter and uptime.
+                clocked = cook_status["boot_count"] is not None and bool(
+                    cook_status["time_since_boot_raw"]
+                )
+                if clocked and message == self._last_clocked_cook_report:
+                    self.duplicate_cook_statuses += 1
+                    continue
+                if message.message_version == self.message_version:
+                    self._confirmed_status_version = self.message_version
+                    # Keep the legacy fallback available for controllers
+                    # whose higher paired version later rejects cloud reads.
+                    if message.message_version <= MESSAGE_VERSION:
+                        self._alternate_status_version = None
+                self._expire_inherited_fuel()
+                received_at = time.monotonic()
+                for slot in self._probe_targets.sync(
+                    cook_status["probes"], message.message_version, received_at
+                ):
+                    await self._async_send(
+                        PROGRAM_REQUEST,
+                        bytes([PROBE_SESSION, slot]),
+                        message_version=message.message_version,
+                    )
+                    self._probe_targets.requested(slot, time.monotonic())
+                if self._recovery_started_at is not None:
+                    recovery_seconds = max(0.0, received_at - self._recovery_started_at)
+                    self.last_recovery_seconds = recovery_seconds
+                    self.max_recovery_seconds = max(
+                        self.max_recovery_seconds or 0.0, recovery_seconds
+                    )
+                    self._recovery_started_at = None
+                self._last_clocked_cook_report = message if clocked else None
+                self._cook_activity_at = asyncio.get_running_loop().time()
+                if self._reporting_since is None:
+                    self._reporting_since = self._cook_activity_at
+                if self._fast_recovery_pending:
+                    self._fast_recovery_pending = False
+                    self.fast_recoveries += 1
+                self._start_receive_window()
+                return {
+                    **cook_status,
+                    **{
+                        key: value for key, value in self._appliance_status.items() if key != "kind"
+                    },
+                }
+
+    def _use_alternate_version(self) -> None:
+        """Try the other read version until a cook report confirms one."""
+
+        if (
+            self._alternate_status_version is not None
+            and self._confirmed_status_version != self.message_version
+        ):
+            self.message_version, self._alternate_status_version = (
+                self._alternate_status_version,
+                self.message_version,
+            )
+            self._subscribed = False
+
+    def _report_failure(self, exc: Exception, error_callback: ErrorCallback) -> None:
+        if self._recovery_started_at is None:
+            self._recovery_started_at = time.monotonic()
+        self.error_kind = (
+            "credentials" if isinstance(exc, WeberCloudCredentialError) else "connection"
+        )
+        self.last_error_type = type(exc).__name__
+        detail = str(exc) or "No response before the connection deadline"
+        error_callback(f"Weber Cloud connection failed ({self.last_error_type}): {detail}")
 
     async def async_run(
         self,
         status_callback: StatusCallback,
         error_callback: ErrorCallback,
     ) -> None:
-        """Keep the socket alive and publish status at the live cadence."""
+        """Keep one socket open and replace it only when the socket itself fails."""
 
         delay_index = 0
-        held_status: dict[str, Any] | None = None
+        recovered = False
         try:
             while not self._closed:
                 # Preserve a wake request that arrives while network I/O is in
                 # progress so the next attempt starts immediately.
                 self._wake.clear()
-                started = asyncio.get_running_loop().time()
-                previous_connection = self._connection
                 try:
-                    # A report that arrived while a quiet socket was held open is
-                    # as good as a poll reply, so do not ask for another one.
-                    status = held_status or await self.async_request_status()
-                    held_status = None
-                    self.error_kind = "connection"
-                    status_callback(status)
-                    # A replacement can deliver its first report after the old
-                    # socket's poll was due. Give the new socket a full report
-                    # interval before polling it, or the next timeout can close
-                    # it just before the Hub's next periodic report.
-                    delay = STATUS_INTERVAL
-                    if self._connection is previous_connection:
-                        delay -= asyncio.get_running_loop().time() - started
-                    await self._async_listen_until_poll(max(1.0, delay), status_callback)
-                    # A status followed by another disconnect is not a healthy
-                    # poll interval and must not reset escalating backoff.
-                    delay_index = 0
-                except asyncio.CancelledError:
-                    raise
+                    await self._async_use_socket(status_callback, error_callback)
+                    continue
                 except Exception as exc:
-                    if self._recovery_started_at is None:
-                        self._recovery_started_at = time.monotonic()
-                    self.error_kind = (
-                        "credentials"
-                        if isinstance(exc, WeberCloudCredentialError)
-                        else "connection"
-                    )
-                    self.last_error_type = type(exc).__name__
-                    detail = str(exc) or "No response before the connection deadline"
-                    error_callback(
-                        f"Weber Cloud connection failed ({self.last_error_type}): {detail}"
-                    )
+                    reporting_since = self._reporting_since
+                    await self._async_close_connection()
+                    if reporting_since is not None:
+                        if asyncio.get_running_loop().time() - reporting_since >= STATUS_INTERVAL:
+                            delay_index = 0
+                            recovered = False
+                        if not recovered:
+                            # Replace a working socket at once. If the new one
+                            # fails before it has lasted, back off instead.
+                            recovered = True
+                            self._fast_recovery_pending = True
+                            continue
+                    self._fast_recovery_pending = False
+                    self._report_failure(exc, error_callback)
                     delay = RECONNECT_DELAYS[min(delay_index, len(RECONNECT_DELAYS) - 1)]
                     delay_index += 1
-                    if isinstance(exc, TimeoutError) and self._connection is not None:
-                        # The hub was silent, but the socket did not fail.
-                        self._hub_quiet = True
-                        held_status = await self._async_hold_quiet_socket(delay)
-                        continue
-                    await self._async_close_connection()
-                else:
-                    continue
                 try:
                     await asyncio.wait_for(self._wake.wait(), timeout=delay)
                 except TimeoutError:
@@ -840,104 +697,83 @@ class WeberCloudSession:
         finally:
             await self.async_close()
 
-    async def _async_hold_quiet_socket(self, delay: float) -> dict[str, Any] | None:
-        """Keep listening on a quiet socket until its replacement is due.
-
-        The hub can keep pushing cook reports while it leaves reads unanswered.
-        Closing first would discard any report sent during the reconnect delay.
-        Return a report that arrives in time. Otherwise close the socket when
-        the delay ends, so a dead one is never kept longer than the backoff.
-        """
-
-        deadline = asyncio.get_running_loop().time() + delay
-        receiver = asyncio.create_task(self._async_receive_status(delay + 1))
-        wake = asyncio.create_task(self._wake.wait())
+    async def _async_send_reads(self, send: Callable[[], Awaitable[None]]) -> None:
+        window = asyncio.timeout(self.request_timeout)
         try:
-            await asyncio.wait((receiver, wake), timeout=delay, return_when=asyncio.FIRST_COMPLETED)
-            if receiver.done():
-                try:
-                    return receiver.result()
-                except Exception:
-                    LOGGER.debug("The quiet cloud socket failed", exc_info=True)
-            await self._async_close_connection()
-            # A socket that fails early must not shorten the backoff.
-            remaining = deadline - asyncio.get_running_loop().time()
-            await asyncio.wait((wake,), timeout=max(0.0, remaining))
-            return None
-        finally:
-            receiver.cancel()
-            wake.cancel()
-            await asyncio.gather(receiver, wake, return_exceptions=True)
+            async with window:
+                await send()
+        except TimeoutError:
+            if window.expired():
+                self.last_failure_phase = "request_window_timeout"
+            raise
 
-    async def _async_listen_until_poll(self, delay: float, status_callback: StatusCallback) -> None:
-        """Consume unsolicited frames between polls without overlapping readers.
+    async def _async_use_socket(
+        self, status_callback: StatusCallback, error_callback: ErrorCallback
+    ) -> None:
+        """Read from one socket until it fails, needs a new token or is closed.
 
-        Status changes and optional program replies can arrive at any time.
-        Sleeping with those frames queued makes old sessions look fresh and can
-        let a valid program reply outlive its request window before we read it.
+        A silent hub says nothing about the socket, whose own pings detect a dead
+        one. Replacing it would discard reports the hub is still sending, so
+        repeat the reads here and only report the interruption.
         """
-        deadline = asyncio.get_running_loop().time() + delay
-        recovered = False
-        while not self._closed and not self._wake.is_set():
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                return
-            # The listener owns this socket until the next poll boundary. Give
-            # its receive operation slightly longer than that boundary so a
-            # quiet interval cannot be mistaken for a dead connection.
-            receiver = asyncio.create_task(
-                self._async_receive_status(max(self.timeout, remaining + 1))
-            )
-            wake = asyncio.create_task(self._wake.wait())
-            try:
-                done, _ = await asyncio.wait(
-                    (receiver, wake), timeout=remaining, return_when=asyncio.FIRST_COMPLETED
-                )
-                if receiver in done:
-                    try:
-                        status = receiver.result()
-                    except TimeoutError:
-                        # A quiet listener window ends at the next polling
-                        # boundary. It is not evidence of a dead WebSocket.
-                        return
-                    except ConnectionClosed, OSError:
-                        if self._closed or self._wake.is_set():
-                            return
-                        if recovered:
-                            # A flapping replacement must use normal backoff,
-                            # not start another handshake in this poll window.
-                            raise
-                        recovered = True
-                        # Preserve the same bounded one-shot recovery used by
-                        # polling when a persistent socket closes between polls.
-                        recovery_deadline = self._status_request_deadline()
-                        recovery_window = asyncio.timeout_at(recovery_deadline)
-                        try:
-                            async with recovery_window:
-                                status = await self._async_recover_status(recovery_deadline)
-                        except TimeoutError:
-                            if recovery_window.expired():
-                                self.last_failure_phase = "recovery_window_timeout"
-                            raise
-                        deadline = asyncio.get_running_loop().time() + STATUS_INTERVAL
-                    status_callback(status)
-                if wake in done or not done:
+
+        loop = asyncio.get_running_loop()
+        await self._async_send_reads(self._async_subscribe)
+        connection = await self._async_connect()
+        self._start_receive_window()
+        next_read = loop.time() + STATUS_INTERVAL
+        silent_at = loop.time() + HUB_SILENCE_LIMIT
+        while not self._closed:
+            if self._wake.is_set():
+                self._wake.clear()
+                next_read = self._cook_activity_at = loop.time() - STATUS_INTERVAL
+            if loop.time() >= next_read:
+                if await self.hass.async_add_executor_job(self.cloud_client.token_needs_refresh):
+                    # Weber bearer tokens expire after roughly 5.8 hours. Rotate
+                    # the socket so a long-lived session never relies on an
+                    # expired upgrade credential.
+                    await self._async_close_connection()
                     return
-            finally:
-                # websockets recv cancellation preserves the next message.
-                # Finish cancellation before the next poll can start a reader.
-                receiver.cancel()
-                wake.cancel()
-                await asyncio.gather(receiver, wake, return_exceptions=True)
+                next_read = loop.time() + STATUS_INTERVAL
+                await self._async_send_reads(self._async_send_status_read)
+            # Hubs that push cook reports are asked only when one is late.
+            if loop.time() >= self._cook_activity_at + STATUS_INTERVAL:
+                await self._async_send_reads(self._async_send_cook_read)
+            deadline = min(next_read, silent_at, self._cook_activity_at + STATUS_INTERVAL)
+            try:
+                status = await self._async_receive_until(connection, deadline)
+            except WeberCloudRequestRejected as exc:
+                self._report_failure(exc, error_callback)
+                continue
+            if status is not None:
+                silent_at = loop.time() + HUB_SILENCE_LIMIT
+                self.error_kind = "connection"
+                try:
+                    status_callback(status)
+                except Exception as exc:
+                    # A report that could not be published is not a socket failure.
+                    self._report_failure(exc, error_callback)
+            if loop.time() >= silent_at:
+                self._record_silence()
+                self._report_failure(TimeoutError(), error_callback)
+                self._use_alternate_version()
+                silent_at = loop.time() + HUB_SILENCE_LIMIT
 
     def async_wake(self) -> None:
-        """Request an immediate cloud retry."""
+        """Request an immediate read, or an immediate retry between sockets."""
 
         self._wake.set()
+        self._end_receive_window()
+
+    def _end_receive_window(self) -> None:
+        window = self._receive_window
+        if window is not None and not window.expired():
+            window.reschedule(asyncio.get_running_loop().time())
 
     async def async_close(self) -> None:
         """Close the config-entry-owned companion socket."""
 
         self._closed = True
         self._wake.set()
+        self._end_receive_window()
         await self._async_close_connection()
