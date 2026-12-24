@@ -1,5 +1,29 @@
 # Changelog
 
+## 3.3.0rc18 — Quieter Activity and calmer cloud recovery
+
+- Keep one cloud connection open when a hub goes quiet, and replace it only when
+  the connection itself fails or its sign-in is about to expire. Requests stay
+  at the normal rate, and cook status is requested only when a report is late.
+- Show time remaining and elapsed for probes, cooks and timers in seconds. They
+  were 1,000 times too high, because controllers send milliseconds. Adjust any
+  automation that allowed for the old values.
+- Wait up to 15 seconds for the hub to appear before pairing reports that it is
+  unreachable. This helps just after you close the Weber app or turn off a
+  phone's Bluetooth.
+- When Home Assistant's own Bluetooth adapter says the hub's services are ready
+  but the list is empty or incomplete, wait up to 3 seconds on the same
+  connection for the rest before reconnecting. The pairing report, and the
+  device's diagnostics until Home Assistant restarts, now show how many services
+  arrived, how long they took and what was missing.
+- Turn the **Last successful update** sensor off by default on new entries.
+  Home Assistant ignores a logbook exclusion for the live Activity list on a
+  device page, so the sensor added an entry with every report. Existing entries
+  keep their current setting. To stop the entries there, open the sensor's
+  settings and turn off **Enabled**. **Reading status** still shows whether
+  readings are arriving, and other sensors still give the last update time
+  during an interruption.
+
 ## 3.3.0rc17 — Bluetooth discovery, pairing and cooking status
 
 - Correct the Wi-Fi setup and recovery instructions for the Samsung app, which

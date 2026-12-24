@@ -285,7 +285,7 @@ async def test_secret_credentials_repr_and_diagnostics_do_not_expose_pairing_mat
         runtime_data=None,
     )
     diagnostics = await async_get_config_entry_diagnostics(
-        object(),
+        SimpleNamespace(data={}),
         entry,  # type: ignore[arg-type]
     )
     serialized = str(diagnostics)

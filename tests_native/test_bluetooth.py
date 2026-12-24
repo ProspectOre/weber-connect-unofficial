@@ -8,15 +8,20 @@ from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, call, patch
 
 import pytest
+from bleak.backends import BleakBackend
+from bleak.backends.bluezdbus.client import BleakClientBlueZDBus
+from bleak.backends.bluezdbus.manager import BlueZManager
+from bleak.backends.client import get_platform_client_backend_type
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakCharacteristicNotFoundError, BleakError
 from bleak_retry_connector import BleakOutOfConnectionSlotsError
+from dbus_fast import Message, MessageType, Variant
 from habluetooth.wrappers import HaBleakClientWrapper
 
 from custom_components.weber_connect import bluetooth as transport
 from custom_components.weber_connect.models import CompanionIdentity
 from custom_components.weber_connect.saber_frames import build_command_frame, crc8
-from custom_components.weber_connect.support import SupportEvent
+from custom_components.weber_connect.support import SupportEvent, SupportJournal
 from custom_components.weber_connect.transport_family import SILABS_OTA_SERVICE_UUID
 
 ADDRESS = "AA:BB:CC:DD:EE:FF"
@@ -457,6 +462,7 @@ async def test_pairing_allows_additional_connection_attempts() -> None:
         max_attempts=3,
         use_services_cache=False,
         connection_callback=None,
+        service_list_callback=None,
     )
 
 
@@ -838,6 +844,11 @@ async def test_connect_explains_why_no_proxy_can_reach_the_hub() -> None:
             "async_address_reachability_diagnostics",
             return_value="The active proxy last saw it five minutes ago.",
         ) as diagnostics,
+        patch.object(
+            transport.bluetooth,
+            "async_process_advertisements",
+            AsyncMock(side_effect=TimeoutError),
+        ) as wait,
     ):
         with pytest.raises(transport.WeberBluetoothError, match="five minutes ago"):
             await transport._connect(SimpleNamespace(), ADDRESS)
@@ -847,6 +858,33 @@ async def test_connect_explains_why_no_proxy_can_reach_the_hub() -> None:
         ADDRESS,
         transport.bluetooth.BluetoothReachabilityIntent.CONNECTION,
     )
+    assert wait.await_args.args[-1] == transport.ADVERTISEMENT_WAIT_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_connect_waits_for_a_hub_that_starts_advertising() -> None:
+    device = SimpleNamespace(address=ADDRESS, name="Hub")
+    client = FakeClient()
+    routes = [None, None, device, device]
+
+    async def advertise(_hass, callback, matcher, mode, _timeout) -> None:
+        assert matcher == {"address": ADDRESS, "connectable": True}
+        assert mode is transport.bluetooth.BluetoothScanningMode.ACTIVE
+        # An advertisement without a connectable route must not end the wait.
+        assert callback(SimpleNamespace()) is False
+        assert callback(SimpleNamespace()) is True
+
+    with (
+        patch.object(
+            transport.bluetooth,
+            "async_ble_device_from_address",
+            side_effect=lambda *_args, **_kwargs: routes.pop(0),
+        ),
+        patch.object(transport.bluetooth, "async_process_advertisements", advertise),
+        patch.object(transport, "establish_connection", AsyncMock(return_value=client)) as connect,
+    ):
+        assert await transport._connect(SimpleNamespace(), ADDRESS) is client
+    assert connect.await_args.args[1] is device
 
 
 @pytest.mark.asyncio
@@ -1268,3 +1306,375 @@ async def test_pairing_keeps_version_when_decoder_has_no_integer_version(pairing
         client.responses = [b"error", b"required", b"confirmed"]
         result = await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
     assert result.message_version == 11
+
+
+HUB_PATH = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
+SERVICE_PATH = f"{HUB_PATH}/service0017"
+
+
+class LocalHub(FakeClient):
+    """A link whose list is built by Bleak's own BlueZ code from D-Bus signals.
+
+    ``late`` maps a clock time to the signals BlueZ sends then. The list keeps
+    its first contents until something reads it again, as Bleak's does.
+    """
+
+    def __init__(self, clock, late, responses=None) -> None:
+        super().__init__(responses)
+        self.clock, self.late = clock, dict(late)
+        self.manager = BlueZManager()
+        self.backend_id = BleakBackend.BLUEZ_DBUS
+        self.drops_at: float | None = None
+        self.manager._properties[HUB_PATH] = {
+            "org.bluez.Device1": {
+                "Adapter": "/org/bluez/hci0",
+                "Connected": True,
+                "ServicesResolved": False,
+            }
+        }
+        self._backend = SimpleNamespace(
+            services=None,
+            is_connected=True,
+            _device_path=HUB_PATH,
+            _requested_services=None,
+        )
+        self._backend._get_services = self._read_services
+        self.reads = 0
+        del self.services
+
+    async def _read_services(self):
+        self.deliver()
+        self.reads += 1
+        with patch(
+            "bleak.backends.bluezdbus.client.get_global_bluez_manager",
+            AsyncMock(return_value=self.manager),
+        ):
+            return await BleakClientBlueZDBus._get_services(self._backend)
+
+    def deliver(self) -> None:
+        for when in sorted(self.late):
+            if when <= self.clock.now:
+                for message in self.late.pop(when):
+                    self.manager._parse_msg(message)
+        if self.drops_at is not None and self.drops_at <= self.clock.now:
+            self.is_connected = self._backend.is_connected = False
+
+    def __getattr__(self, name):
+        if name == "services":
+            if self._backend.services is None:
+                raise BleakError("Service Discovery has not been performed yet")
+            return self._backend.services
+        raise AttributeError(name)
+
+
+def _signal(path, interface, member, signature, body) -> Message:
+    return Message(
+        message_type=MessageType.SIGNAL,
+        path=path,
+        interface=interface,
+        member=member,
+        signature=signature,
+        body=body,
+    )
+
+
+def _added(path, interface, **properties) -> Message:
+    return _signal(
+        "/",
+        "org.freedesktop.DBus.ObjectManager",
+        "InterfacesAdded",
+        "oa{sa{sv}}",
+        [path, {interface: properties}],
+    )
+
+
+def _resolved() -> Message:
+    return _signal(
+        HUB_PATH,
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+        "sa{sv}as",
+        ["org.bluez.Device1", {"ServicesResolved": Variant("b", True)}, []],
+    )
+
+
+def _published(*uuids) -> list[Message]:
+    """The signals for the appliance service and the given characteristics."""
+    flags = {
+        transport.COMMAND_UUID: ["write"],
+        transport.RESPONSE_UUID: ["read", "notify"],
+        transport.STATUS_UUID: ["read", "notify"],
+        transport.NOTIFICATION_UUID: ["notify"],
+        transport.SESSION_UUID: ["write"],
+    }
+    return [
+        _added(
+            SERVICE_PATH,
+            "org.bluez.GattService1",
+            UUID=Variant("s", transport.APPLIANCE_SERVICE_UUID),
+            Device=Variant("o", HUB_PATH),
+            Primary=Variant("b", True),
+        ),
+        *(
+            _added(
+                f"{SERVICE_PATH}/char{24 + list(flags).index(uuid):04x}",
+                "org.bluez.GattCharacteristic1",
+                UUID=Variant("s", uuid),
+                Service=Variant("o", SERVICE_PATH),
+                Flags=Variant("as", flags[uuid]),
+                MTU=Variant("q", 517),
+            )
+            for uuid in uuids
+        ),
+    ]
+
+
+ALL_CHANNELS = (
+    transport.COMMAND_UUID,
+    transport.RESPONSE_UUID,
+    transport.STATUS_UUID,
+    transport.NOTIFICATION_UUID,
+    transport.SESSION_UUID,
+)
+
+
+async def _pair_locally(hubs, **kwargs):
+    """Pair through the real connection path with Bleak's first list per link."""
+
+    async def establish(*_args, **_kwargs):
+        hub = hubs[establish.calls]
+        establish.calls += 1
+        await hub._backend._get_services()
+        return hub
+
+    establish.calls = 0
+    journal = SupportJournal()
+    with (
+        patch.object(
+            transport.bluetooth,
+            "async_ble_device_from_address",
+            return_value=SimpleNamespace(address=ADDRESS),
+        ),
+        patch.object(transport, "establish_connection", establish),
+    ):
+        try:
+            return (
+                await transport.async_pair(
+                    SimpleNamespace(),
+                    ADDRESS,
+                    IDENTITY,
+                    service_list_callback=journal.record_service_list,
+                    **kwargs,
+                ),
+                journal.snapshot(),
+                establish.calls,
+            )
+        except transport.WeberBluetoothError as err:
+            return err, journal.snapshot(), establish.calls
+
+
+@pytest.mark.parametrize(
+    ("early", "first_services"),
+    [((), 0), ((transport.COMMAND_UUID, transport.RESPONSE_UUID), 1)],
+    ids=["empty_list", "channels_without_session"],
+)
+async def test_pairing_waits_for_services_published_after_resolved(
+    pairing_clock, early, first_services
+):
+    """BlueZ can say "resolved" first; the services follow on the same link."""
+    start = [*(_published(*early) if early else []), _resolved()]
+    hub = LocalHub(
+        pairing_clock,
+        {0.0: start, 0.1: _published(*ALL_CHANNELS)},
+        [_pairing_required(), _pairing_confirmed()],
+    )
+    result, events, links = await _pair_locally([hub])
+    assert result.appliance_id == bytes(range(16)).hex()
+    assert links == 1
+    hub.clear_cache.assert_not_awaited()
+    assert any(uuid == transport.SESSION_UUID for uuid, _, _ in hub.writes)
+    assert events[0]["event"] == "bluetooth_service_list"
+    assert events[0]["service_list"] == {
+        "local_adapter": True,
+        "first_services": first_services,
+        "first_complete": bool(early),
+        "services": 1,
+        "complete": True,
+        "settled": True,
+        "link_lost": False,
+        "seconds": 0.5,
+        "missing": [],
+    }
+
+
+async def test_pairing_reports_a_service_list_that_never_fills(pairing_clock):
+    """A failed discovery also reads as resolved, and waiting cannot fix it."""
+    hubs = [LocalHub(pairing_clock, {0.0: [_resolved()]}) for _ in range(3)]
+    error, events, links = await _pair_locally(hubs)
+    assert "services were not ready" in str(error)
+    assert links == 3
+    assert all(hub.disconnected and not hub.writes for hub in hubs)
+    lists = [event["service_list"] for event in events]
+    assert len(lists) == 3
+    assert all(
+        item["missing"] == ["service", "command", "response"]
+        and item["services"] == 0
+        and item["seconds"] == transport.SERVICE_LIST_TIMEOUT
+        and not item["settled"]
+        for item in lists
+    )
+
+
+@pytest.mark.parametrize("drops_at", [0.0, 0.2])
+async def test_pairing_reconnects_when_the_link_drops_before_the_list_fills(
+    pairing_clock, drops_at
+):
+    dropped = LocalHub(pairing_clock, {0.0: [_resolved()]})
+    dropped.drops_at = drops_at
+    hub = LocalHub(
+        pairing_clock,
+        {0.0: [*_published(*ALL_CHANNELS), _resolved()]},
+        [_pairing_required(), _pairing_confirmed()],
+    )
+    advance = transport.asyncio.sleep.side_effect
+
+    async def advance_and_deliver(delay):
+        await advance(delay)
+        dropped.deliver()
+
+    transport.asyncio.sleep.side_effect = advance_and_deliver
+    if drops_at == 0.0:
+        read = dropped._backend._get_services
+
+        async def read_then_drop():
+            await read()
+            dropped.is_connected = dropped._backend.is_connected = False
+
+        dropped.drops_at = None
+        dropped._backend._get_services = read_then_drop
+    result, events, links = await _pair_locally([dropped, hub])
+    assert result.appliance_id == bytes(range(16)).hex()
+    assert links == 2
+    assert dropped.disconnected and not dropped.writes
+    assert [event["service_list"]["link_lost"] for event in events] == [True, False]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [BleakError("gone"), KeyError("org.bluez.GattService1"), AttributeError("renamed in Bleak")],
+)
+async def test_failed_second_reading_keeps_the_first_list(pairing_clock, failure):
+    hub = LocalHub(
+        pairing_clock,
+        {0.0: [*_published(*ALL_CHANNELS), _resolved()]},
+        [_pairing_required(), _pairing_confirmed()],
+    )
+    read = hub._backend._get_services
+
+    async def read_once():
+        if hub.reads:
+            raise failure
+        return await read()
+
+    hub._backend._get_services = read_once
+    result, events, _links = await _pair_locally([hub])
+    assert result.appliance_id == bytes(range(16)).hex()
+    assert events[0]["service_list"]["settled"] is False
+    assert events[0]["service_list"]["complete"] is True
+
+
+async def test_cancelling_while_the_list_fills_releases_the_link(pairing_clock):
+    hub = LocalHub(pairing_clock, {0.0: [_resolved()]})
+    transport.asyncio.sleep.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await _pair_locally([hub])
+    assert hub.disconnected
+
+
+async def test_proxy_service_list_is_recorded_without_waiting(pairing_clock):
+    client = FakeClient([_pairing_required(), _pairing_confirmed()])
+    _set_appliance_table(client)
+    recorded = []
+    assert not await transport._async_settle_service_list(client, recorded.append)
+    assert pairing_clock.now == 0.0
+    assert (recorded[0].local_adapter, recorded[0].complete, recorded[0].settled) == (
+        False,
+        True,
+        False,
+    )
+
+
+async def test_dropped_proxy_link_is_recorded_but_not_retried_here(pairing_clock):
+    client = FakeClient()
+    client.is_connected = False
+    recorded = []
+    assert not await transport._async_settle_service_list(client, recorded.append)
+    assert recorded[0].link_lost is True
+
+
+def test_home_assistant_reports_the_local_adapter_as_bluez() -> None:
+    """The wait depends on this name; Home Assistant's wrapper passes it through."""
+    with patch("platform.system", return_value="Linux"):
+        backend, name = get_platform_client_backend_type()
+    assert backend is BleakClientBlueZDBus
+    wrapper = HaBleakClientWrapper.__new__(HaBleakClientWrapper)
+    wrapper._backend_id = name
+    assert wrapper.backend_id == BleakBackend.BLUEZ_DBUS
+
+
+def test_portable_table_is_complete_without_appliance_channels() -> None:
+    assert (
+        transport._missing_channels(
+            {
+                transport.PORTABLE_SERVICE_UUID: set(),
+                transport.PORTABLE_TEMPERATURE_UUID: {"notify"},
+            }
+        )
+        == ()
+    )
+
+
+async def test_qualification_waits_for_a_late_service_list(pairing_clock):
+    """Discovery must not judge a controller from half of its table."""
+    hub = LocalHub(
+        pairing_clock,
+        {
+            0.0: [*_published(transport.COMMAND_UUID, transport.RESPONSE_UUID), _resolved()],
+            0.1: _published(*ALL_CHANNELS),
+        },
+    )
+    await hub._backend._get_services()
+    evidence = transport.TransportEvidence(
+        transport.TransportFamily.UNKNOWN,
+        transport.Qualification.NEEDS_GATT,
+        verify_gatt_family=True,
+    )
+    with (
+        patch.object(
+            transport.bluetooth,
+            "async_ble_device_from_address",
+            return_value=SimpleNamespace(address=ADDRESS),
+        ),
+        patch.object(transport, "establish_connection", AsyncMock(return_value=hub)) as establish,
+    ):
+        result = await transport.async_qualify_gatt(SimpleNamespace(), ADDRESS, evidence)
+    assert result.family is transport.TransportFamily.SABER
+    establish.assert_awaited_once()
+    assert not hub.writes and hub.disconnected
+
+
+async def test_live_read_gets_a_dropped_link_back_without_reconnecting(pairing_clock):
+    """One connection attempt means one; the caller reports the lost link."""
+    hub = LocalHub(pairing_clock, {0.0: [_resolved()]})
+    await hub._backend._get_services()
+    hub.is_connected = False
+    with (
+        patch.object(
+            transport.bluetooth,
+            "async_ble_device_from_address",
+            return_value=SimpleNamespace(address=ADDRESS),
+        ),
+        patch.object(transport, "establish_connection", AsyncMock(return_value=hub)) as establish,
+    ):
+        assert await transport._connect(SimpleNamespace(), ADDRESS) is hub
+    establish.assert_awaited_once()

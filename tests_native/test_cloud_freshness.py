@@ -7,6 +7,7 @@ are included, and software reproduction does not establish hardware acceptance.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -28,6 +29,7 @@ from tests_native.test_cloud_socket import (
     FakeCloudClient,
     FakeConnection,
     FakeHass,
+    read_once,
     routed,
     tlv,
 )
@@ -36,24 +38,14 @@ from tests_native.test_coordinator import _coordinator
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 
-@pytest.mark.parametrize("failure", [ConnectionResetError("closed"), TimeoutError()])
-async def test_recent_fuel_survives_poll_timeout_or_socket_failure(hass, failure):
-    first_responses = [
-        routed(0x83, tlv(20, b"\x01") + tlv(27, b"\x64")),
-        routed(0x80),
-        failure,
-    ]
-    if isinstance(failure, TimeoutError):
-        # A read timeout retries on this same connection; a later cook frame
-        # is consumed before either fuel or probe values are changed.
-        first_responses.extend(
-            [
-                routed(0x80),
-                routed(0x83, tlv(20, b"\x05") + tlv(27, b"\x12")),
-                routed(0x80),
-            ]
-        )
-    first = FakeConnection(first_responses)
+async def test_recent_fuel_survives_a_replaced_socket(hass):
+    first = FakeConnection(
+        [
+            routed(0x83, tlv(20, b"\x01") + tlv(27, b"\x64")),
+            routed(0x80),
+            ConnectionResetError("closed"),
+        ]
+    )
     second = FakeConnection(
         [routed(0x80), routed(0x83, tlv(20, b"\x05") + tlv(27, b"\x12")), routed(0x80)]
     )
@@ -64,16 +56,21 @@ async def test_recent_fuel_survives_poll_timeout_or_socket_failure(hass, failure
     level = WeberSensor(coordinator, coordinator.entry, FUEL_LEVEL_SENSOR)
     percent = WeberSensor(coordinator, coordinator.entry, FUEL_PERCENT_SENSOR)
     observed = []
+
+    def received(status):
+        coordinator._async_status(status)
+        observed.append((level.native_value, percent.native_value))
+        if len(observed) == 3:
+            session._closed = True
+
     with patch.object(socket, "connect", AsyncMock(side_effect=[first, second])):
-        for _ in range(3):
-            coordinator._async_status(await session.async_request_status())
-            observed.append((level.native_value, percent.native_value))
+        async with asyncio.timeout(2):
+            await session.async_run(received, coordinator._async_error)
     assert observed == [("full", 100), ("full", 100), ("low", 18)]
     assert session.fuel_level_unknown_reports == 0
     assert session.fuel_level_changes == 1
-    assert session.fast_recoveries == int(not isinstance(failure, TimeoutError))
+    assert session.fast_recoveries == 1
     assert coordinator.failed_updates == 0
-    await session.async_close()
 
 
 @pytest.mark.parametrize(
@@ -99,15 +96,15 @@ async def test_missing_partial_or_invalid_fuel_does_not_change_cached_reading(in
         patch.object(socket, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock.now)),
         patch.object(socket, "connect", AsyncMock(return_value=connection)),
     ):
-        assert (await session.async_request_status())["fuel_level"] == "full"
+        assert (await read_once(session))["fuel_level"] == "full"
         clock.now = 159.0
-        recent = await session.async_request_status()
+        recent = await read_once(session)
         assert recent.get("fuel_level") == (None if intervening == tlv(20, b"\x00\x01") else "full")
         clock.now = 160.0
-        cached = await session.async_request_status()
+        cached = await read_once(session)
         assert cached.get("fuel_level") == (None if intervening == tlv(20, b"\x00\x01") else "full")
         assert cached.get("fuel_percent") == (None if intervening == tlv(27, b"\x65") else 100)
-        recovered = await session.async_request_status()
+        recovered = await read_once(session)
         assert recovered["fuel_level"] == "low"
         assert recovered.get("fuel_percent") == (None if intervening == tlv(27, b"\x65") else 100)
     await session.async_close()
@@ -125,10 +122,10 @@ async def test_long_reconnect_does_not_restore_old_fuel_or_cloud_status():
         patch.object(socket, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock.now)),
         patch.object(socket, "connect", AsyncMock(side_effect=[first, second])),
     ):
-        await session.async_request_status()
+        await read_once(session)
         clock.now = 160.0
-        client.refresh_required = True
-        resumed = await session.async_request_status()
+        await session._async_close_connection()
+        resumed = await read_once(session)
         assert "fuel_level" not in resumed
         assert "cloud_connection_status" not in resumed
     await session.async_close()
@@ -145,12 +142,12 @@ async def test_fuel_expires_while_socket_stays_closed():
         patch.object(socket, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock.now)),
         patch.object(socket, "connect", AsyncMock(side_effect=[first, second])),
     ):
-        initial = await session.async_request_status()
+        initial = await read_once(session)
         assert initial["fuel_level"] == "full"
         clock.now = 110.0
         await session._async_close_connection()
         clock.now = 171.0
-        resumed = await session.async_request_status()
+        resumed = await read_once(session)
         assert "fuel_level" not in resumed
     await session.async_close()
 
@@ -166,14 +163,14 @@ async def test_carried_fuel_expires_after_reconnect_if_not_reported_again():
         patch.object(socket, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock.now)),
         patch.object(socket, "connect", AsyncMock(side_effect=[first, second])),
     ):
-        await session.async_request_status()
+        await read_once(session)
         clock.now = 110.0
         await session._async_close_connection()
         clock.now = 159.0
-        recent = await session.async_request_status()
+        recent = await read_once(session)
         assert recent["fuel_level"] == "full"
         clock.now = 161.0
-        expired = await session.async_request_status()
+        expired = await read_once(session)
         assert "fuel_level" not in expired
     await session.async_close()
 
@@ -199,16 +196,16 @@ async def test_fuel_fields_are_retained_until_reported_change_or_socket_loss():
         patch.object(socket, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock.now)),
         patch.object(socket, "connect", AsyncMock(return_value=connection)),
     ):
-        await session.async_request_status()
+        await read_once(session)
         clock.now = 140.0
-        changed = await session.async_request_status()
+        changed = await read_once(session)
         assert changed["fuel_level"] == "full"
         assert changed["fuel_percent"] == 50
         clock.now = 160.0
-        cached_level = await session.async_request_status()
+        cached_level = await read_once(session)
         assert cached_level["fuel_level"] == "full"
         assert "fuel_percent" not in cached_level
-        explicit_unknown = await session.async_request_status()
+        explicit_unknown = await read_once(session)
         assert explicit_unknown["fuel_level"] == "unknown"
         assert session.fuel_level_unknown_reports == 1
     await session.async_close()

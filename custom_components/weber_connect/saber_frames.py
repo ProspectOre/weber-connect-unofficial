@@ -436,6 +436,13 @@ def _u32(value: bytes | None) -> int | None:
     return int.from_bytes(value[:4], "little", signed=False)
 
 
+def _ms_to_s(value: bytes | None) -> int | None:
+    """Read a session time. Controllers count these in milliseconds."""
+
+    milliseconds = _u32(value)
+    return None if milliseconds is None else milliseconds // 1000
+
+
 def _versioned_uint(
     fields: dict[int, list[bytes]], modern_tag: int, legacy_tag: int, size: int
 ) -> int | None:
@@ -520,11 +527,11 @@ def parse_probe_session_status_tlv(payload: bytes, *, strict: bool = False) -> d
         "session_id": _u8(_last(fields, 2)),
         "program_id_hex": bytes_to_hex(_last(fields, 3) or b"") or None,
         "plan_id": _versioned_uint(fields, 16, 4, 4),
-        "time_remaining_s": _u32(_last(fields, 5)),
-        "time_elapsed_s": _u32(_last(fields, 6)),
+        "time_remaining_s": _ms_to_s(_last(fields, 5)),
+        "time_elapsed_s": _ms_to_s(_last(fields, 6)),
         "step_id": _versioned_uint(fields, 17, 7, 2),
-        "prompt_time_remaining_s": _u32(_last(fields, 8)),
-        "prompt_time_elapsed_s": _u32(_last(fields, 9)),
+        "prompt_time_remaining_s": _ms_to_s(_last(fields, 8)),
+        "prompt_time_elapsed_s": _ms_to_s(_last(fields, 9)),
         "prompt_id": _versioned_uint(fields, 18, 11, 2),
         "state_value": state_value,
         "state": _lookup(SESSION_STATES, state_value),
@@ -555,10 +562,10 @@ def parse_timed_session_status_tlv(payload: bytes, *, strict: bool = False) -> d
         "slot_index": slot_index,
         "slot_number": slot_index + 1 if slot_index is not None else None,
         "session_id": _u8(_last(fields, 2)),
-        "time_remaining_s": _u32(_last(fields, 5)),
-        "time_elapsed_s": _u32(_last(fields, 6)),
-        "prompt_time_remaining_s": _u32(_last(fields, 8)),
-        "prompt_time_elapsed_s": _u32(_last(fields, 9)),
+        "time_remaining_s": _ms_to_s(_last(fields, 5)),
+        "time_elapsed_s": _ms_to_s(_last(fields, 6)),
+        "prompt_time_remaining_s": _ms_to_s(_last(fields, 8)),
+        "prompt_time_elapsed_s": _ms_to_s(_last(fields, 9)),
         "state_value": state_value,
         "state": _lookup(SESSION_STATES, state_value),
     }
@@ -574,8 +581,8 @@ def parse_timer_session_status_tlv(payload: bytes, *, strict: bool = False) -> d
         "slot_index": slot_index,
         "slot_number": slot_index + 1 if slot_index is not None else None,
         "timer_id": _u8(_last(fields, 2)),
-        "time_remaining_s": _u32(_last(fields, 5)),
-        "time_elapsed_s": _u32(_last(fields, 6)),
+        "time_remaining_s": _ms_to_s(_last(fields, 5)),
+        "time_elapsed_s": _ms_to_s(_last(fields, 6)),
         "state_value": state_value,
         "state": _lookup(SESSION_STATES, state_value),
     }

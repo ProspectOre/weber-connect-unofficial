@@ -24,7 +24,12 @@ from custom_components.weber_connect.const import (
     CONF_TRANSPORT_FAMILY,
     DOMAIN,
 )
-from custom_components.weber_connect.models import CompanionIdentity, PairingResult
+from custom_components.weber_connect.diagnostics import async_get_config_entry_diagnostics
+from custom_components.weber_connect.models import (
+    CompanionIdentity,
+    PairingResult,
+    ServiceListSummary,
+)
 from custom_components.weber_connect.pairing_storage import PairingKeyStore, SiLabsCredentials
 from custom_components.weber_connect.silabs_pairing import SiLabsPairingResult
 from custom_components.weber_connect.silabs_secure import SiLabsSigningKeys
@@ -192,9 +197,12 @@ async def test_silabs_setup_routes_through_cloud_and_persists_private_keys(
         address: str,
         companion: CompanionIdentity,
         keys: SiLabsSigningKeys,
-        **_kwargs: object,
+        **kwargs: Any,
     ) -> SiLabsPairingResult:
         result = paired_result(companion, keys)
+        kwargs["service_list_callback"](
+            ServiceListSummary(True, 0, False, 6, True, True, False, 0.5, ())
+        )
         observed.update(
             address=address,
             identity=companion,
@@ -233,6 +241,21 @@ async def test_silabs_setup_routes_through_cloud_and_persists_private_keys(
         result = await finish_progress(hass, result)
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
+    # A pairing that worked must still show whether the list arrived late.
+    diagnostics = await async_get_config_entry_diagnostics(hass, result["result"])
+    assert diagnostics["last_pairing_service_lists"] == [
+        {
+            "local_adapter": True,
+            "first_services": 0,
+            "first_complete": False,
+            "services": 6,
+            "complete": True,
+            "settled": True,
+            "link_lost": False,
+            "seconds": 0.5,
+            "missing": [],
+        }
+    ]
     assert result["data"][CONF_TRANSPORT_FAMILY] == TransportFamily.SILABS_APPLIANCE.value
     assert result["data"][CONF_COMPANION_ID] == COMPANION_ID
     assert result["data"][CONF_APPLIANCE_ID] == APPLIANCE_ID
