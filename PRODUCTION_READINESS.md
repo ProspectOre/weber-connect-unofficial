@@ -42,6 +42,7 @@ while they await their own results.
 The [historical physical matrix](docs/validation/production-physical-matrix.md)
 records earlier transport and hardware trials.
 
+- [3.3.0 Connect Hub qualification](docs/validation/3.3.0-readiness.md)
 - [3.2.2 stable release and read-only cloud validation](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.2.2)
 - [3.2.1 acceptance and evidence-only amendment](docs/validation/3.2.1-readiness.md)
 - [3.2.0 physical acceptance](docs/validation/3.2.0-readiness.md)

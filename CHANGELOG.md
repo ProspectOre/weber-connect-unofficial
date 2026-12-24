@@ -1,5 +1,31 @@
 # Changelog
 
+## 3.3.0
+
+The same code as 3.3.0rc18. The release checks ran on the original Connect Smart
+Grilling Hub. See the [results](docs/validation/3.3.0-readiness.md) and the
+[tested models](docs/product-compatibility.md).
+
+Changes since 3.2.2:
+
+- **Check your automations.** Time remaining and elapsed for probes, cooks and
+  timers were 1,000 times too high. They are now correct, so remove any
+  adjustment you made for the old values.
+- Support setup over the newer Bluetooth pairing used by some controllers, and
+  find controllers that advertise only a name. **Check a nearby Bluetooth
+  device** can test one that is missing from the list.
+- Pairing waits longer for the hub to appear and for its Bluetooth services, and
+  its support report shows where setup stopped.
+- Show the active probe target, including low and high limits for a range.
+- When a hub goes quiet, clear its readings after 30 seconds, keep one connection
+  open and recover without a reload. The hub can still go quiet for minutes at a
+  time. In the one case checked, the Weber app lost it too. The cause is not known.
+- Turn the **Last successful update** sensor off by default on new entries, because
+  it filled the device's Activity list. Existing entries keep their setting. To
+  stop the entries there, open the sensor's settings and turn off **Enabled**.
+
+The beta entries below have the details.
+
 ## 3.3.0rc18 — Quieter Activity and calmer cloud recovery
 
 - Keep one cloud connection open when a hub goes quiet, and replace it only when

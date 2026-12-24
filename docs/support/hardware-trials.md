@@ -32,9 +32,9 @@ model and firmware.
 | --- | --- | --- |
 | EP-series WiFi Thermometer, SKU 4553721 | RC14 pairing, live readings, and restart recovery passed on USB with firmware 1.4.5_200. Keep a working entry. If you are already setting up over ESPHome, share whether approval, setup, and fresh readings work. | [#59](https://github.com/ProspectOre/weber-connect-unofficial/issues/59) |
 | Searwood 600, new setup | Try discovery first. If the controller is missing, choose **Check a nearby Bluetooth device**. Report the last setup step reached and share the reviewed support report if setup stops. | [#104](https://github.com/ProspectOre/weber-connect-unofficial/issues/104) |
-| Searwood 600, existing entry | Check whether HA reconnects at power-up and updates grill and probe temperatures during a normal beta cook with the Weber app open. | [#96](https://github.com/ProspectOre/weber-connect-unofficial/issues/96) |
-| SmokeFire EX4 Gen 2 | During a normal beta cook, watch for fuel going unknown while temperatures still update, false idle, or connection gaps. | [#71](https://github.com/ProspectOre/weber-connect-unofficial/pull/71) |
-| Genesis with built-in controller | For a pending setup retry on the beta, report the model and firmware, whether the approval prompt appeared, and the last step reached. | [#65](https://github.com/ProspectOre/weber-connect-unofficial/issues/65) |
+| Searwood 600, existing entry | Check whether HA reconnects at power-up and updates grill and probe temperatures during a normal cook with the Weber app open. | [#96](https://github.com/ProspectOre/weber-connect-unofficial/issues/96) |
+| SmokeFire EX4 Gen 2 | During a normal cook on 3.3.0, watch for fuel going unknown while temperatures still update, false idle, or connection gaps. | [#71](https://github.com/ProspectOre/weber-connect-unofficial/pull/71) |
+| Genesis with built-in controller | For a setup retry on 3.3.0, report the model and firmware, whether the approval prompt appeared, and the last step reached. | [#65](https://github.com/ProspectOre/weber-connect-unofficial/issues/65) |
 | Connect Smart Grilling Hub or another model | Check fresh readings, app coexistence, and recovery after restart. If you run it for an hour, include the runtime and longest gap you observed. | [Compatibility form](https://github.com/ProspectOre/weber-connect-unofficial/issues/new?template=compatibility_report.yml) |
 
 ## What to include
