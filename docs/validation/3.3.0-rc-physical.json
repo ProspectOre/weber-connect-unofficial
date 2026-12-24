@@ -4,7 +4,7 @@
   "evidence_date": "2026-12-24",
   "runtime_sha256": "62b8ac5a16b8e1a4387b05cf9062f76826b4e2d6660a2912b6e90df679a78b17",
   "identifiers": "redacted",
-  "status": "pending_hardware_validation",
+  "status": "physical_acceptance_complete",
   "scope": "Original Connect Smart Grilling Hub, firmware 2.0.3_7398, with one wired probe, on Home Assistant 2026.12.3. No other model is covered.",
   "installed_as": "3.3.0rc19. The runtime fingerprint covers every shipped file and leaves out only the version label.",
   "verified": {
@@ -13,11 +13,12 @@
     "desktop_ui": true,
     "mobile_ui": true,
     "activity_filter": true,
-    "cloud_only_app_live": true
+    "cloud_only_app_live": true,
+    "physical_reauth_success": true,
+    "physical_reauth_cancellation": true,
+    "fresh_recovery": true,
+    "sustained_loss_clears_readings": true
   },
-  "pending": [
-    "At the Hub: pairing, a cancelled pairing, and power off and on."
-  ],
   "not_verified": [
     "Other models, firmware, regions, Bluetooth adapters and ESPHome proxies.",
     "Repeated SiLabs greetings. The Connect Smart Grilling Hub does not use this pairing.",
@@ -88,6 +89,42 @@
       "seconds_between_reports_at_first_change": 10.4,
       "failed_updates": 0,
       "note": "The first change was recorded. The second was seen in the counters afterwards."
+    },
+    "physical_reauth": {
+      "passed": true,
+      "attempts": 1,
+      "route": "Home Assistant's own Bluetooth adapter",
+      "debug_logging": false,
+      "same_entry": true,
+      "entity_ids_unchanged": true,
+      "fresh_probe_after_pairing": true,
+      "service_list": {
+        "services": 6,
+        "complete_at_first_reading": true,
+        "seconds": 0.25
+      },
+      "note": "The list was complete at once, so the late-list handling was not exercised."
+    },
+    "pairing_cancellation": {
+      "passed": true,
+      "attempts": 1,
+      "route": "Home Assistant's own Bluetooth adapter",
+      "cancelled_while": "waiting for approval at the Hub",
+      "slot_released": true,
+      "entry_unmodified": true,
+      "entity_ids_unchanged": true,
+      "fresh_probe_after_cancel": true
+    },
+    "power_loss_recovery": {
+      "passed": true,
+      "probe_cleared_before_last_report": true,
+      "disconnect_seconds_after_last_report": 30.2,
+      "sampling_seconds": 3,
+      "minutes_without_reports": 15.4,
+      "recovered_without_reload": true,
+      "recovered_on_same_socket": true,
+      "entity_ids_unchanged": true,
+      "note": "The Hub kept reporting for about five minutes after it was switched off. Live probe readings returned with its first report and held for the 60 seconds checked."
     },
     "twelve_hours_after_restart": {
       "release_evidence": false,
