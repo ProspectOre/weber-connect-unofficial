@@ -892,6 +892,26 @@ async def test_revoked_bearer_token_is_replaced_once_before_reporting_rejection(
 
 
 @pytest.mark.asyncio
+async def test_slow_relay_check_does_not_hide_a_rejected_credential() -> None:
+    class SlowRelayHass(FakeHass):
+        async def async_add_executor_job(self, target: object, *args: object) -> object:
+            if target == cloud.wake_messaging:
+                await asyncio.sleep(0.12)
+                raise TimeoutError
+            return await super().async_add_executor_job(target, *args)
+
+    cloud = FakeCloudClient()
+    session = socket.WeberCloudSession(
+        SlowRelayHass(), cloud, APPLIANCE_ID, timeout=0.1, request_timeout=0.2, subscribe_delay=0
+    )
+    unauthorized = socket.InvalidStatus(SimpleNamespace(status_code=401))
+    with patch.object(socket, "connect", AsyncMock(side_effect=unauthorized)) as connect:
+        with pytest.raises(socket.WeberCloudCredentialError, match="rejected"):
+            await session._async_send_reads(session._async_subscribe)
+    assert connect.await_count == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("second", ["accepted", "wake refused", "socket refused"])
 async def test_token_refused_by_the_relay_check_is_replaced_once(second: str) -> None:
     cloud = FakeCloudClient()

@@ -255,15 +255,24 @@ class WeberCloudSession:
         self.relay_at_connect = None
         ssl_context = await self.hass.async_add_executor_job(ssl.create_default_context)
         try:
-            try:
-                connection = await self._async_open_socket(self.cloud_client.token, ssl_context)
-            except WeberCloudTokenError:
-                # Weber can revoke a bearer token before it expires. Only a refusal
-                # of a fresh one says anything about the stored credential.
-                LOGGER.debug("Weber refused the bearer token; requesting a new one")
-                connection = await self._async_open_socket(
-                    self.cloud_client.authenticate, ssl_context
-                )
+            token = await self.hass.async_add_executor_job(self.cloud_client.token)
+            relay_checked = renewed = False
+            while connection is None:
+                try:
+                    if not relay_checked:
+                        await self._async_check_relay()
+                        relay_checked = True
+                    connection = await self._async_open_socket(token, ssl_context)
+                except WeberCloudTokenError:
+                    # Weber can revoke a bearer token before it expires. Only a
+                    # refusal of a fresh one says anything about the stored
+                    # credential. Repeat only the refused step: a second slow
+                    # relay check could use up the time left to learn that.
+                    if renewed:
+                        raise
+                    renewed = True
+                    LOGGER.debug("Weber refused the bearer token; requesting a new one")
+                    token = await self.hass.async_add_executor_job(self.cloud_client.authenticate)
         except WeberCloudAuthError as exc:
             raise WeberCloudCredentialError(
                 "Weber rejected Home Assistant's private companion credential."
@@ -273,23 +282,25 @@ class WeberCloudSession:
         self.socket_connections += 1
         return connection
 
-    async def _async_open_socket(
-        self, get_token: Callable[[], str], ssl_context: ssl.SSLContext
-    ) -> ClientConnection:
-        """Wake the relay and open one socket with the same bearer token."""
+    async def _async_check_relay(self) -> None:
+        """Wake the relay. Only a refused credential stops the socket from opening."""
 
-        token = await self.hass.async_add_executor_job(get_token)
         try:
             relay_state = await self._async_wake_messaging()
-            if relay_state is not None:
-                self.relay_at_connect = {
-                    "state": relay_state,
-                    "checked_at": datetime.now(timezone.utc).isoformat(),
-                }
         except WeberCloudAuthError:
             raise
         except Exception:
             LOGGER.debug("Cloud messaging wake-up failed", exc_info=True)
+            return
+        if relay_state is not None:
+            self.relay_at_connect = {
+                "state": relay_state,
+                "checked_at": datetime.now(timezone.utc).isoformat(),
+            }
+
+    async def _async_open_socket(self, token: str, ssl_context: ssl.SSLContext) -> ClientConnection:
+        """Open one socket and tell a refused token from a refused credential."""
+
         try:
             return await connect(
                 f"wss://{self.cloud_client.messaging_host}{SOCKET_PATH}",

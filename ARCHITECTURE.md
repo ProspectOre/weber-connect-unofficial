@@ -76,8 +76,9 @@ Home Assistant retains no credential after the flow is discarded.
   its original type and message. The socket stays open and later updates continue.
 - Drop and count an unreadable, misrouted or malformed cloud message without
   closing the socket. If the relay check or the WebSocket upgrade returns 401, get
-  a new bearer token and try both once more before reporting the credential as
-  rejected. When no socket can be opened, retry at least every 10 seconds.
+  a new bearer token once and continue from the refused step. Report the
+  credential as rejected only if the new token is refused too. When no socket can
+  be opened, retry at least every 10 seconds.
 - Send a SiLabs greeting up to three times, 10 seconds apart, until the controller
   answers. A request to greet again, or a message from an earlier session, waits
   for the next one. If the controller says pairing is required and does not answer
