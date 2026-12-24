@@ -13,13 +13,16 @@ Changes since 3.2.2:
   adjustment you made for the old values.
 - Support setup over the newer Bluetooth pairing used by some controllers, and
   find controllers that advertise only a name. **Check a nearby Bluetooth
-  device** can test one that is missing from the list.
+  device** can test one that is missing from the list. Setup on a Genesis grill
+  is not confirmed yet.
 - Pairing waits longer for the hub to appear and for its Bluetooth services, and
   its support report shows where setup stopped.
 - Show the active probe target, including low and high limits for a range.
 - When a hub goes quiet, clear its readings after 30 seconds, keep one connection
   open and recover without a reload. The hub can still go quiet for minutes at a
-  time. In the one case checked, the Weber app lost it too. The cause is not known.
+  time. In the one case checked on the Connect Smart Grilling Hub, the Weber app
+  lost it too. On a SmokeFire, a tester's app kept updating during gaps on an
+  earlier beta. The causes are not known.
 - Turn the **Last successful update** sensor off by default on new entries, because
   it filled the device's Activity list. Existing entries keep their setting. To
   stop the entries there, open the sensor's settings and turn off **Enabled**.

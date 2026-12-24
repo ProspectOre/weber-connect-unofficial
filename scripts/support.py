@@ -614,7 +614,7 @@ def _guidance(item: dict[str, Any], stages: list[str]) -> tuple[str, str]:
     if item["is_pull_request"] and number == 71:
         return (
             "Exact candidate release, full-cook readings, fuel unknowns, cloud-gap timings, app coexistence, restart/recovery, stable IDs and a separate current-candidate trial.",
-            "Maintainer: preserve prior cook results and use the hardware trial guide to request the missing evidence on the published beta.",
+            "Maintainer: preserve prior cook results and use the hardware trial guide to request the missing evidence on the latest published release.",
         )
     if stages == ["Unclassified; manual triage required"]:
         return (
