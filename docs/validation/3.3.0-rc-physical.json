@@ -6,10 +6,107 @@
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "scope": "Original Connect Smart Grilling Hub, firmware 2.0.3_7398, with one wired probe, on Home Assistant 2026.12.3. No other model is covered.",
-  "verified": {},
+  "installed_as": "3.3.0rc19. The runtime fingerprint covers every shipped file and leaves out only the version label.",
+  "verified": {
+    "upgrade_preserves_identity": true,
+    "rollback_tree_verified": true,
+    "desktop_ui": true,
+    "mobile_ui": true,
+    "activity_filter": true,
+    "cloud_only_app_live": true
+  },
   "pending": [
-    "Repeat every Hub check on this build. The rc18 results do not count, because the code changed."
+    "At the Hub: pairing, a cancelled pairing, and power off and on."
+  ],
+  "not_verified": [
+    "Other models, firmware, regions, Bluetooth adapters and ESPHome proxies.",
+    "Repeated SiLabs greetings. The Connect Smart Grilling Hub does not use this pairing.",
+    "A malformed cloud message, a refused sign-in token, and a lost internet connection. These were not caused on purpose and are covered only by simulated tests.",
+    "A physical phone or a computer browser. The pages were viewed in the Home Assistant app on an Android tablet, with its display scale set to phone and desktop widths.",
+    "The rollback copy was matched to the earlier build. It was not started.",
+    "Why the Hub goes quiet. This release does not fix it."
   ],
   "instructions": "docs/validation/3.3.0-readiness.md",
-  "product_matrix": "docs/product-compatibility.md"
+  "product_matrix": "docs/product-compatibility.md",
+  "endurance": {
+    "duration_seconds": 3600.047,
+    "samples": 721,
+    "maximum_update_gap_seconds": 14.6505,
+    "maximum_sampled_update_age_seconds": 11.61,
+    "manual_recoveries": 0,
+    "unexpected_entry_reloads": 0,
+    "capture_errors": 0,
+    "new_failed_updates": 0,
+    "disconnected_samples": 0,
+    "candidate_unchanged": true,
+    "final_connected": true
+  },
+  "observations": {
+    "upgrade": {
+      "passed": true,
+      "same_entry": true,
+      "re_pairing": false,
+      "home_assistant_restarts": 1,
+      "entity_ids_unchanged": true
+    },
+    "installed_files_checked": 34,
+    "cloud_only_app_live": {
+      "passed": true,
+      "seconds": 600,
+      "samples": 120,
+      "samples_with_live_app_reading": 120,
+      "largest_difference_f": 0.3,
+      "home_assistant_connected": true,
+      "tablet_bluetooth": "off",
+      "note": "The probe temperature did not change during the comparison."
+    },
+    "activity": {
+      "passed": true,
+      "seconds": 200,
+      "hub_state_changes": 10,
+      "device_list_entries": 0,
+      "main_list_entries": 0,
+      "last_successful_update_sensor": "off, as on new entries",
+      "note": "Read through Home Assistant's own live stream. On the opened device page, Activity listed only real status changes."
+    },
+    "pages": {
+      "passed": true,
+      "viewed_in": "Home Assistant Companion app on an Android tablet",
+      "layouts": [
+        "tablet",
+        "phone width",
+        "desktop width"
+      ],
+      "device_page": true,
+      "settings_form": true,
+      "four_probe_fields_and_submit_reachable": true,
+      "submitted": false
+    },
+    "token_change": {
+      "passed": true,
+      "changes": 2,
+      "seconds_between_reports_at_first_change": 10.4,
+      "failed_updates": 0,
+      "note": "The first change was recorded. The second was seen in the counters afterwards."
+    },
+    "twelve_hours_after_restart": {
+      "release_evidence": false,
+      "successful_updates": 6360,
+      "failed_updates": 1,
+      "ignored_messages": 0,
+      "sockets_opened": 3,
+      "reloads": 0
+    }
+  },
+  "hub_silences": {
+    "release_evidence": false,
+    "note": "One short gap on this build in the first 12 hours, outside the one-hour run.",
+    "episodes": [
+      {
+        "seconds_between_reports": 37,
+        "recovered_without_reload": true,
+        "recovered_on_same_socket": true
+      }
+    ]
+  }
 }

@@ -25,7 +25,8 @@ Changes since 3.2.2:
   earlier beta. The causes are not known.
 - Recover better from cloud errors. One bad message no longer closes the
   connection, a refused sign-in token is replaced once before you are asked to
-  pair again, and a lost connection is retried at least every 10 seconds.
+  pair again, and when no connection can be opened, it tries again at least every
+  10 seconds.
 - On controllers with the newer Bluetooth pairing, repeat an unanswered greeting
   up to three times, and say so when the controller needs pairing again. The
   Connect Smart Grilling Hub does not use this pairing, so this has been tested
