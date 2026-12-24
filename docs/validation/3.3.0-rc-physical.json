@@ -128,7 +128,7 @@
         "weber_app_also_offline": true,
         "local_pings_answered": "20 of 20",
         "app_and_home_assistant_recovered_within_seconds": 15,
-        "note": "It began 26 seconds after the tablet's Bluetooth was turned back on and the Weber app reconnected to the Hub. Local pings had already started to fail, so this does not show that Bluetooth caused it."
+        "note": "It began 26 seconds after the tablet's Bluetooth was turned back on and the Weber app reconnected to the Hub. Some local pings had already failed in the 10 seconds before that, so this does not show that Bluetooth caused it. The 20 of 20 pings were sent about five minutes in."
       }
     ]
   }

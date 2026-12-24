@@ -8,7 +8,7 @@
     "status": "passed",
     "scope": "Full native suite on both pinned Home Assistant lanes. Counts are per lane.",
     "required_coverage_percent": 100,
-    "passed": 933,
+    "passed": 934,
     "subtests_passed": 5,
     "combined_statement_branch_coverage_percent": 100,
     "failed": 0,
@@ -21,7 +21,7 @@
       "homeassistant": "2026.7.2",
       "status": "passed",
       "scope": "full_native_suite",
-      "passed": 933,
+      "passed": 934,
       "subtests_passed": 5,
       "combined_statement_branch_coverage_percent": 100
     },
@@ -29,7 +29,7 @@
       "homeassistant": "2026.10.4",
       "status": "passed",
       "scope": "full_native_suite",
-      "passed": 933,
+      "passed": 934,
       "subtests_passed": 5,
       "combined_statement_branch_coverage_percent": 100
     }

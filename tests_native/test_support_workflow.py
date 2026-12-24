@@ -114,13 +114,16 @@ def test_published_stable_rejects_a_release_candidate(registry_for) -> None:
         validate_registry(registry_for(BETA, "published_stable"), ROOT)
 
 
-def test_stable_release_rejects_a_pending_receipt(registry_for, tmp_path: Path) -> None:
+@pytest.mark.parametrize("change", [{"verified": {}}, {"status": PENDING}])
+def test_stable_release_rejects_a_pending_receipt(
+    registry_for, tmp_path: Path, change: dict
+) -> None:
     registry = registry_for(STABLE, "published_stable")
     path = tmp_path / "docs"
     shutil.copytree(ROOT / "docs", path)
     shutil.copytree(ROOT / "custom_components", tmp_path / "custom_components")
     receipt = path / "validation" / f"{STABLE}-rc-physical.json"
-    receipt.write_text(json.dumps({**json.loads(receipt.read_text()), "verified": {}}))
+    receipt.write_text(json.dumps({**json.loads(receipt.read_text()), **change}))
     with pytest.raises(SupportError, match="does not match its hardware status"):
         validate_registry(registry, tmp_path)
 

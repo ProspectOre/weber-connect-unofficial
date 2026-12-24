@@ -7,10 +7,10 @@ down failures. A normal cook or probe session is enough to contribute. See the
 
 ## Install or roll back
 
-- Keep your existing Home Assistant entry and named entities. You can report
-  results on stable without upgrading. Make a Home Assistant backup before
-  trying the beta.
-- To try the beta, open **Weber Connect Unofficial → Redownload** in HACS, turn
+- Keep your existing Home Assistant entry and named entities. Test the latest
+  stable release, unless the README lists an open beta. Make a Home Assistant
+  backup before updating.
+- To try an open beta, go to **Weber Connect Unofficial → Redownload** in HACS, turn
   on **Show beta versions**, and choose the current beta from
   [GitHub Releases](https://github.com/ProspectOre/weber-connect-unofficial/releases).
 - Restart Home Assistant and confirm the installed `integration_version` in
