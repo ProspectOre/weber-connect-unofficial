@@ -2,9 +2,9 @@
 
 ## 3.3.0
 
-The same code as 3.3.0rc18. The release checks ran on the original Connect Smart
-Grilling Hub. See the [results](docs/validation/3.3.0-readiness.md) and the
-[tested models](docs/product-compatibility.md).
+3.3.0rc18 plus better recovery from cloud and pairing errors. The release checks
+ran on the original Connect Smart Grilling Hub. See the
+[results](docs/validation/3.3.0-readiness.md) and the [tested models](docs/product-compatibility.md).
 
 Changes since 3.2.2:
 
@@ -23,6 +23,13 @@ Changes since 3.2.2:
   time. In the one case checked on the Connect Smart Grilling Hub, the Weber app
   lost it too. On a SmokeFire, a tester's app kept updating during gaps on an
   earlier beta. The causes are not known.
+- Recover better from cloud errors. One bad message no longer closes the
+  connection, a refused sign-in token is replaced once before you are asked to
+  pair again, and a lost connection is retried at least every 10 seconds.
+- On controllers with the newer Bluetooth pairing, repeat an unanswered greeting
+  up to three times, and say so when the controller needs pairing again. The
+  Connect Smart Grilling Hub does not use this pairing, so this has been tested
+  only in simulation.
 - Turn the **Last successful update** sensor off by default on new entries, because
   it filled the device's Activity list. Existing entries keep their setting. To
   stop the entries there, open the sensor's settings and turn off **Enabled**.

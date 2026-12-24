@@ -394,7 +394,7 @@
       "status": "instrumented",
       "product_families": ["connect_smart_grilling_hub", "smokefire", "genesis_smart", "portable_probes"],
       "sources": ["docs/validation/3.3.0-rc-automated.json", "docs/validation/3.3.0-rc-physical.json", "docs/validation/3.3.0rc18-rc-automated.json", "docs/validation/3.3.0rc18-rc-physical.json", "docs/validation/3.3.0rc17-rc-automated.json", "docs/validation/3.3.0rc17-rc-physical.json", "docs/validation/3.3.0rc16-connect-hub-trial.md", "docs/validation/3.3.0rc15-readiness.md", "docs/validation/3.2.2rc6-live-observation.json"],
-      "disposition": "3.3.0 ships the RC18 runtime, and its receipts carry the same fingerprint. The RC17 Hub trials apply to RC17. The RC16 Hub trial and Searwood reports apply to RC16."
+      "disposition": "The RC18 Hub trials apply to RC18, because 3.3.0 adds cloud and pairing recovery changes. The RC17 Hub trials apply to RC17. The RC16 Hub trial and Searwood reports apply to RC16."
     },
     {
       "id": "hacs-read-only-cloud-boundary",

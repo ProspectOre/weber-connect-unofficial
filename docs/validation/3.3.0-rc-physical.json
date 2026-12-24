@@ -1,135 +1,15 @@
 {
   "candidate": "3.3.0",
   "release_channel": "stable",
-  "evidence_date": "2026-12-23",
-  "runtime_sha256": "d91786d859ff94305c0d6b37ef71c8456a055414158d4f1bebf94a24cdf7df8b",
+  "evidence_date": "2026-12-24",
+  "runtime_sha256": "62b8ac5a16b8e1a4387b05cf9062f76826b4e2d6660a2912b6e90df679a78b17",
   "identifiers": "redacted",
-  "status": "physical_acceptance_complete",
+  "status": "pending_hardware_validation",
   "scope": "Original Connect Smart Grilling Hub, firmware 2.0.3_7398, with one wired probe, on Home Assistant 2026.12.3. No other model is covered.",
-  "installed_as": "3.3.0rc18. The runtime fingerprint covers every shipped file and leaves out only the version label.",
-  "verified": {
-    "upgrade_preserves_identity": true,
-    "rollback_tree_verified": true,
-    "physical_reauth_success": true,
-    "physical_reauth_cancellation": true,
-    "desktop_ui": true,
-    "mobile_ui": true,
-    "activity_filter": true,
-    "fresh_recovery": true,
-    "sustained_loss_clears_readings": true,
-    "cloud_only_app_live": true
-  },
-  "not_verified": [
-    "Other models, firmware, regions, Bluetooth adapters and ESPHome proxies.",
-    "A physical phone or a computer browser. The pages were viewed in the Home Assistant app on an Android tablet, with its display scale set to phone and desktop widths.",
-    "The rollback copy was matched to the earlier build. It was not started.",
-    "Why the Hub goes quiet. This release does not fix it."
+  "verified": {},
+  "pending": [
+    "Repeat every Hub check on this build. The rc18 results do not count, because the code changed."
   ],
   "instructions": "docs/validation/3.3.0-readiness.md",
-  "product_matrix": "docs/product-compatibility.md",
-  "endurance": {
-    "duration_seconds": 3600.039,
-    "samples": 721,
-    "maximum_update_gap_seconds": 18.9271,
-    "maximum_sampled_update_age_seconds": 14.365,
-    "manual_recoveries": 0,
-    "unexpected_entry_reloads": 0,
-    "capture_errors": 0,
-    "new_failed_updates": 0,
-    "disconnected_samples": 0,
-    "candidate_unchanged": true,
-    "final_connected": true
-  },
-  "observations": {
-    "upgrade": {
-      "passed": true,
-      "same_entry": true,
-      "re_pairing": false,
-      "home_assistant_restarts": 1,
-      "entity_ids_unchanged": true
-    },
-    "installed_files_checked": 34,
-    "physical_reauth": {
-      "passed": true,
-      "attempts": 1,
-      "route": "Home Assistant's own Bluetooth adapter",
-      "debug_logging": false,
-      "same_entry": true,
-      "entity_ids_unchanged": true,
-      "fresh_probe_after_pairing": true,
-      "service_list": {
-        "services": 6,
-        "complete_at_first_reading": true,
-        "seconds": 0.25
-      },
-      "note": "First attempt, 100 minutes after a restart. The list was complete at once, so this does not show whether the late-list handling is needed or works on the Hub."
-    },
-    "pairing_cancellation": {
-      "passed": true,
-      "attempts": 2,
-      "route": "Home Assistant's own Bluetooth adapter",
-      "slot_released": true,
-      "entry_unmodified": true,
-      "note": "The first run did not count. The test script did not cancel in time, and the flow ended by itself after 34 seconds with nobody approving. The second was cancelled while connected."
-    },
-    "power_loss_recovery": {
-      "passed": true,
-      "probe_cleared_before_last_report": true,
-      "disconnect_seconds_after_last_report": 31.4,
-      "sampling_seconds": 3,
-      "minutes_without_reports": 62,
-      "recovered_without_reload": true,
-      "recovered_on_same_socket": true,
-      "note": "The Hub kept reporting for about five minutes after it was switched off, and stayed off for most of an hour. Readings returned with its first report."
-    },
-    "cloud_only_app_live": {
-      "passed": true,
-      "seconds": 598,
-      "samples": 120,
-      "samples_with_live_app_reading": 120,
-      "largest_difference_f": 0.4,
-      "home_assistant_connected": true,
-      "tablet_bluetooth": "off"
-    },
-    "activity": {
-      "passed": true,
-      "seconds": 200,
-      "hub_state_changes": 20,
-      "device_list_entries": 0,
-      "main_list_entries": 0,
-      "last_successful_update_sensor": "off, as on new entries",
-      "note": "Read through Home Assistant's own live stream. On the opened device page, Activity listed only real status changes."
-    },
-    "pages": {
-      "passed": true,
-      "viewed_in": "Home Assistant Companion app on an Android tablet",
-      "layouts": [
-        "tablet",
-        "phone width",
-        "desktop width"
-      ],
-      "device_page": true,
-      "settings_form": true,
-      "four_probe_fields_and_submit_reachable": true,
-      "submitted": false
-    }
-  },
-  "hub_silences": {
-    "release_evidence": false,
-    "note": "Two on this build, both outside the one-hour run and the trials.",
-    "episodes": [
-      {
-        "readings_cleared_seconds": 107,
-        "recovered_without_reload": true
-      },
-      {
-        "seconds_between_reports": 433,
-        "recovered_without_reload": true,
-        "weber_app_also_offline": true,
-        "local_pings_answered": "20 of 20",
-        "app_and_home_assistant_recovered_within_seconds": 15,
-        "note": "It began 26 seconds after the tablet's Bluetooth was turned back on and the Weber app reconnected to the Hub. Some local pings had already failed in the 10 seconds before that, so this does not show that Bluetooth caused it. The 20 of 20 pings were sent about five minutes in."
-      }
-    ]
-  }
+  "product_matrix": "docs/product-compatibility.md"
 }
