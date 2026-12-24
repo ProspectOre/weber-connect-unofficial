@@ -46,8 +46,8 @@ Standard hosted runner minutes are
 Required tests, HACS, Hassfest, security analysis, and exact-head review remain
 merge requirements. Physical pairing and appliance acceptance are separate.
 
-Leave AI attribution out of commits and PR text; `ci` warns on fork PRs and
-the maintainer strips any left at merge.
+Leave AI attribution out of commits and PR text; `ci` warns about
+commits and fork PRs, and the maintainer strips any left at merge.
 
 ## Design constraints
 
