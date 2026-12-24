@@ -13,15 +13,27 @@ from .models import PairingResult
 from .pairing_storage import SiLabsCredentials
 from .saber_frames import parse_tlv
 from .silabs_frames import parse_incoming_frame
-from .silabs_secure import HANDSHAKE_SUCCESS, ExchangeState, SiLabsExchange, SiLabsSecurityError
+from .silabs_secure import (
+    HANDSHAKE_SUCCESS,
+    PAIRING_REQUIRED,
+    ExchangeState,
+    SiLabsDecryptionError,
+    SiLabsExchange,
+    SiLabsSecurityError,
+)
 from .support import SupportEvent
 
 _LOGGER = logging.getLogger(__name__)
 
 MAX_RESPONSES = 128
-HANDSHAKE_TIMEOUT = 10.0
+GREETING_INTERVAL = 10.0
+MAX_GREETINGS = 3
 CAPABILITIES_TIMEOUT = 10.0
 INCOMING_CAPABILITIES = 0x88
+
+
+class PairingForgottenError(SiLabsSecurityError):
+    """The controller asked for a new pairing instead of a greeting."""
 
 
 class SiLabsChannel(Protocol):
@@ -58,27 +70,50 @@ async def async_negotiate(
     """Prove possession of paired keys before decoding capability responses."""
 
     _LOGGER.debug("Waiting for SiLabs authenticated handshake")
-    async with asyncio.timeout(HANDSHAKE_TIMEOUT):
+    failure: SiLabsSecurityError | None = None
+
+    # A short EP acknowledgement can prompt the encrypted capabilities read.
+    # It cannot authenticate the peer or supply a negotiated version.
+    def handshake(raw: bytes) -> bool:
+        nonlocal failure
+        if raw == bytes((HANDSHAKE_SUCCESS,)):
+            return fresh_pairing
+        frame = parse_incoming_frame(raw)
+        if frame.encrypted:
+            try:
+                return exchange.accept_handshake(raw, ignore_unrelated=True) is not None
+            except SiLabsDecryptionError as exc:
+                # The controller may still be using an earlier session. Another
+                # greeting starts a new one, so this only explains a failure.
+                failure = failure or exc
+                return False
+        if len(frame.body) == 2 and frame.body[1] == PAIRING_REQUIRED:
+            # This reply is not authenticated, so it only explains a failure.
+            failure = PairingForgottenError(
+                "The controller no longer recognizes this pairing. Pair it again."
+            )
+        return fresh_pairing and frame.body == bytes((exchange.message_version, HANDSHAKE_SUCCESS))
+
+    # A controller that is busy or wants a new greeting answers a later one.
+    greetings = 0
+    while True:
         await channel.async_write(exchange.handshake_greeting(sequence))
-        if progress_callback is not None:
+        sequence += 1
+        greetings += 1
+        if progress_callback is not None and greetings == 1:
             progress_callback(SupportEvent.HANDSHAKE)
-
-        # A short EP acknowledgement can prompt the encrypted capabilities read.
-        # It cannot authenticate the peer or supply a negotiated version.
-        def handshake(raw: bytes) -> bool:
-            if raw == bytes((HANDSHAKE_SUCCESS,)):
-                return fresh_pairing
-            frame = parse_incoming_frame(raw)
-            if not frame.encrypted:
-                return fresh_pairing and frame.body == bytes(
-                    (exchange.message_version, HANDSHAKE_SUCCESS)
-                )
-            return exchange.accept_handshake(raw, ignore_unrelated=True) is not None
-
-        await _receive(channel, handshake, HANDSHAKE_TIMEOUT)
+        try:
+            await _receive(channel, handshake, GREETING_INTERVAL)
+            break
+        except TimeoutError:
+            if greetings < MAX_GREETINGS and not isinstance(failure, PairingForgottenError):
+                continue
+            if failure is not None:
+                raise failure from None
+            raise
     _LOGGER.debug("SiLabs greeting answered, requesting authenticated capabilities")
     async with asyncio.timeout(CAPABILITIES_TIMEOUT):
-        await channel.async_write(exchange.capabilities_request(sequence + 1))
+        await channel.async_write(exchange.capabilities_request(sequence))
         if progress_callback is not None:
             progress_callback(SupportEvent.CAPABILITIES)
         capabilities: dict[str, int] = {}

@@ -273,6 +273,65 @@ async def test_capability_negotiation_ignores_unrelated_plain_and_authenticated_
     assert result.capabilities["probe_count"] == 4
 
 
+@pytest.mark.parametrize("unanswered", [1, 2, 3])
+@pytest.mark.parametrize("reply", ["silence", "greet again", "another session"])
+async def test_greeting_is_repeated_until_the_controller_answers(
+    unanswered: int, reply: str
+) -> None:
+    peer = Peer()
+    original = peer.async_write
+    missed = 0
+
+    async def write(raw: bytes) -> None:
+        nonlocal missed
+        frame = parse_incoming_frame(raw)
+        if not frame.encrypted and frame.body[1] == 0x70 and missed < unanswered:
+            missed += 1
+            peer.writes.append(raw)
+            if reply == "greet again":
+                await peer.replies.put(build_outgoing_frame(30 + missed, b"\x0b\xf0"))
+            elif reply == "another session":
+                await peer.replies.put(build_outgoing_frame(30 + missed, bytes(40), encrypted=True))
+            return
+        await original(raw)
+
+    exchange = SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+    progress = Mock()
+    with (
+        patch.object(peer, "async_write", side_effect=write),
+        patch.object(pairing, "GREETING_INTERVAL", 0.05),
+    ):
+        if unanswered == 3:
+            failure = SiLabsSecurityError if reply == "another session" else TimeoutError
+            with pytest.raises(failure):
+                await pairing.async_pair_exchange(peer, exchange, progress_callback=progress)
+        else:
+            result = await pairing.async_pair_exchange(peer, exchange, progress_callback=progress)
+            assert result.capabilities["probe_count"] == 4
+    sequences = [parse_incoming_frame(raw).sequence for raw in peer.writes]
+    assert sequences == list(range(1, len(sequences) + 1))
+    # At most three greetings follow the pairing request.
+    assert len(sequences) == (4 if unanswered == 3 else unanswered + 3)
+    steps = [args.args[0].value for args in progress.call_args_list]
+    assert steps.count("handshake_sent") == 1
+
+
+async def test_forgotten_pairing_ends_the_greetings_with_an_explanation() -> None:
+    peer = Peer()
+    result = await pairing.async_pair_exchange(
+        peer, SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+    )
+    peer.writes.clear()
+    peer.silent = True
+    await peer.replies.put(build_outgoing_frame(5, b"\x0b\xf1"))
+    with (
+        patch.object(pairing, "GREETING_INTERVAL", 0.05),
+        pytest.raises(SiLabsSecurityError, match="Pair it again"),
+    ):
+        await pairing.async_resume_exchange(peer, result.credentials)
+    assert len(peer.writes) == 1
+
+
 class GattClient:
     def __init__(self, peer: Peer, properties: set[str] | None = None) -> None:
         self.peer = peer
@@ -386,9 +445,9 @@ async def test_stored_pairing_requires_authenticated_greeting() -> None:
     peer.silent = True
     await peer.replies.put(build_outgoing_frame(5, b"\x0b\xf2"))
     await peer.replies.put(b"\xf2")
-    with patch.object(pairing, "HANDSHAKE_TIMEOUT", 0.05), pytest.raises(TimeoutError):
+    with patch.object(pairing, "GREETING_INTERVAL", 0.05), pytest.raises(TimeoutError):
         await pairing.async_resume_exchange(peer, result.credentials)
-    assert len(peer.writes) == 1
+    assert [parse_incoming_frame(raw).body[1] for raw in peer.writes] == [0x70] * 3
 
 
 @pytest.mark.parametrize("tampered", [False, True])

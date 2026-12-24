@@ -38,6 +38,7 @@ class FakeTransport:
         self.received_types = [0x80]
         self.received_messages = 2
         self.received_cook_statuses = 1
+        self.ignored_messages = 3
         self.malformed_cook_statuses = 0
         self.duplicate_cook_statuses = 0
         self.cook_only_retries = 0
@@ -514,6 +515,7 @@ async def test_diagnostics_are_minimal_and_redact_legacy_and_current_secrets(
     assert diagnostics["cloud_socket_received_messages"] == 2
     assert diagnostics["cloud_socket_received_cook_statuses"] == 1
     assert diagnostics["cloud_socket_sent_requests"] == 6
+    assert diagnostics["cloud_socket_ignored_messages"] == 3
     assert diagnostics["cloud_socket_subscription_renewals"] == 2
     assert diagnostics["cloud_socket_last_failure_phase"] == "status_window_timeout"
     assert diagnostics["cloud_socket_receive_timeouts"] == [

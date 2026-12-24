@@ -29,7 +29,7 @@ from .saber_frames import (
     parse_cook_session_status_payload,
     parse_tlv,
 )
-from .weber_cloud import WeberCloudAuthError
+from .weber_cloud import WeberCloudAuthError, WeberCloudTokenError
 
 LOGGER = logging.getLogger(__name__)
 
@@ -51,6 +51,8 @@ OPEN_TIMEOUT = 12.0
 FUEL_STATUS_MAX_AGE = 60.0
 FUEL_STATUS_TAGS = {"fuel_level": 20, "fuel_percent": 27}
 RECONNECT_DELAYS = (1.0, 2.0, 5.0, 10.0, 30.0)
+# When no socket can be opened at all, the hub cannot be overloaded by a retry.
+CONNECT_RETRY_LIMIT = 10.0
 SUBSCRIPTION_READS = (0x0E, 0x05, 0x07)
 
 StatusCallback = Callable[[dict[str, Any]], None]
@@ -173,6 +175,7 @@ class WeberCloudSession:
         self._receive_window: asyncio.Timeout | None = None
         self.received_types: list[int] = []
         self.received_messages = 0
+        self.ignored_messages = 0
         self.received_cook_statuses = 0
         self.malformed_cook_statuses = 0
         self.duplicate_cook_statuses = 0
@@ -229,28 +232,56 @@ class WeberCloudSession:
         if connection is not None:
             return connection
         self.relay_at_connect = None
-        try:
-            token = await self.hass.async_add_executor_job(self.cloud_client.token)
-        except WeberCloudAuthError as exc:
-            raise WeberCloudCredentialError(
-                "Weber rejected Home Assistant's private companion credential."
-            ) from exc
-        try:
-            relay_state = await self._async_wake_messaging()
-            if relay_state is not None:
-                self.relay_at_connect = {
-                    "state": relay_state,
-                    "checked_at": datetime.now(timezone.utc).isoformat(),
-                }
-        except WeberCloudAuthError as exc:
-            raise WeberCloudCredentialError(
-                "Weber rejected Home Assistant's private companion credential."
-            ) from exc
-        except Exception:
-            LOGGER.debug("Cloud messaging wake-up failed", exc_info=True)
         ssl_context = await self.hass.async_add_executor_job(ssl.create_default_context)
         try:
-            self._connection = await connect(
+            token = await self.hass.async_add_executor_job(self.cloud_client.token)
+            relay_checked = renewed = False
+            while connection is None:
+                try:
+                    if not relay_checked:
+                        await self._async_check_relay()
+                        relay_checked = True
+                    connection = await self._async_open_socket(token, ssl_context)
+                except WeberCloudTokenError:
+                    # Weber can revoke a bearer token before it expires. Only a
+                    # refusal of a fresh one says anything about the stored
+                    # credential. Repeat only the refused step: a second slow
+                    # relay check could use up the time left to learn that.
+                    if renewed:
+                        raise
+                    renewed = True
+                    LOGGER.debug("Weber refused the bearer token; requesting a new one")
+                    token = await self.hass.async_add_executor_job(self.cloud_client.authenticate)
+        except WeberCloudAuthError as exc:
+            raise WeberCloudCredentialError(
+                "Weber rejected Home Assistant's private companion credential."
+            ) from exc
+        self._connection = connection
+        self._subscribed = False
+        self.socket_connections += 1
+        return connection
+
+    async def _async_check_relay(self) -> None:
+        """Wake the relay. Only a refused credential stops the socket from opening."""
+
+        try:
+            relay_state = await self._async_wake_messaging()
+        except WeberCloudAuthError:
+            raise
+        except Exception:
+            LOGGER.debug("Cloud messaging wake-up failed", exc_info=True)
+            return
+        if relay_state is not None:
+            self.relay_at_connect = {
+                "state": relay_state,
+                "checked_at": datetime.now(timezone.utc).isoformat(),
+            }
+
+    async def _async_open_socket(self, token: str, ssl_context: ssl.SSLContext) -> ClientConnection:
+        """Open one socket and tell a refused token from a refused credential."""
+
+        try:
+            return await connect(
                 f"wss://{self.cloud_client.messaging_host}{SOCKET_PATH}",
                 additional_headers={"Authorization": f"Bearer {token}"},
                 user_agent_header=self.cloud_client.user_agent,
@@ -265,14 +296,11 @@ class WeberCloudSession:
             )
         except InvalidStatus as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status in {401, 403}:
-                raise WeberCloudCredentialError(
-                    "Weber rejected Home Assistant's private companion credential."
-                ) from exc
+            if status == 401:
+                raise WeberCloudTokenError("Weber cloud returned HTTP 401") from exc
+            if status == 403:
+                raise WeberCloudAuthError("Weber cloud returned HTTP 403") from exc
             raise
-        self._subscribed = False
-        self.socket_connections += 1
-        return self._connection
 
     async def _async_wake_messaging(self) -> str | None:
         """Share a still-running executor wake request after async cancellation."""
@@ -466,14 +494,20 @@ class WeberCloudSession:
             raw = await connection.recv()
             if not isinstance(raw, bytes):
                 continue
-            message = decode_routed_message(raw)
+            try:
+                message = decode_routed_message(raw)
+            except WeberCloudSocketError as exc:
+                # One unusable frame does not make the socket unusable.
+                self.ignored_messages += 1
+                LOGGER.debug("Ignored a cloud message: %s", exc)
+                continue
             if (
                 message.source_id != self.appliance_id.lower()
                 or message.target_id != self.cloud_client.config.device_id.lower()
             ):
-                raise WeberCloudSocketError(
-                    "Cloud socket message was routed to or from an unexpected device."
-                )
+                self.ignored_messages += 1
+                LOGGER.debug("Ignored a cloud message for or from another device")
+                continue
             self.received_types = [*self.received_types[-19:], message.type_value]
             self.received_messages += 1
             self.received_cook_statuses += message.type_value == 0x80
@@ -501,9 +535,9 @@ class WeberCloudSession:
             if message.type_value == 0x83:
                 fields = parse_tlv(message.payload)
                 if -1 in fields:
-                    raise WeberCloudSocketError(
-                        "Cloud appliance-status TLV container is malformed."
-                    )
+                    self.ignored_messages += 1
+                    LOGGER.debug("Ignored a malformed appliance status")
+                    continue
                 appliance_status = parse_appliance_status_payload(message.payload)
                 # Preserve each reply's own fields before merging partial statuses.
                 connections = {}
@@ -672,26 +706,35 @@ class WeberCloudSession:
                 # Preserve a wake request that arrives while network I/O is in
                 # progress so the next attempt starts immediately.
                 self._wake.clear()
+                failure: Exception | None = None
                 try:
                     await self._async_use_socket(status_callback, error_callback)
-                    continue
                 except Exception as exc:
-                    reporting_since = self._reporting_since
-                    await self._async_close_connection()
-                    if reporting_since is not None:
-                        if asyncio.get_running_loop().time() - reporting_since >= STATUS_INTERVAL:
-                            delay_index = 0
-                            recovered = False
-                        if not recovered:
-                            # Replace a working socket at once. If the new one
-                            # fails before it has lasted, back off instead.
-                            recovered = True
-                            self._fast_recovery_pending = True
-                            continue
-                    self._fast_recovery_pending = False
-                    self._report_failure(exc, error_callback)
-                    delay = RECONNECT_DELAYS[min(delay_index, len(RECONNECT_DELAYS) - 1)]
-                    delay_index += 1
+                    failure = exc
+                connected = self._connection is not None
+                reporting_since = self._reporting_since
+                if (
+                    reporting_since is not None
+                    and asyncio.get_running_loop().time() - reporting_since >= STATUS_INTERVAL
+                ):
+                    # This socket worked, so earlier failures no longer count.
+                    delay_index = 0
+                    recovered = False
+                await self._async_close_connection()
+                if failure is None:
+                    continue
+                if reporting_since is not None and not recovered:
+                    # Replace a working socket at once. If the new one fails
+                    # before it has lasted, back off instead.
+                    recovered = True
+                    self._fast_recovery_pending = True
+                    continue
+                self._fast_recovery_pending = False
+                self._report_failure(failure, error_callback)
+                delay = RECONNECT_DELAYS[min(delay_index, len(RECONNECT_DELAYS) - 1)]
+                delay_index += 1
+                if not connected and self.error_kind != "credentials":
+                    delay = min(delay, CONNECT_RETRY_LIMIT)
                 try:
                     await asyncio.wait_for(self._wake.wait(), timeout=delay)
                 except TimeoutError:
@@ -734,7 +777,6 @@ class WeberCloudSession:
                     # Weber bearer tokens expire after roughly 5.8 hours. Rotate
                     # the socket so a long-lived session never relies on an
                     # expired upgrade credential.
-                    await self._async_close_connection()
                     return
                 next_read = loop.time() + STATUS_INTERVAL
                 await self._async_send_reads(self._async_send_status_read)
