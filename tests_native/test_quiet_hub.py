@@ -367,6 +367,30 @@ def test_expiring_token_opens_one_new_socket() -> None:
     assert run.cloud.token_calls == 2
 
 
+def test_earlier_outage_does_not_delay_a_retry_after_a_token_change() -> None:
+    async def expire(run: _Run) -> None:
+        await asyncio.sleep(16)
+        run.cloud.refresh_required = True
+
+    lost = OSError("lost")
+    run = _simulate(40, [(0.5, lost), (2, lost), 5, 15], during=expire, fail_after=3)
+    assert run.relay.connected_at == [0, 1.5, 4]
+    # The socket that worked for 20 seconds starts the delays over.
+    assert run.error_times == [0.5, 2, 24, 25, 27, 32]
+
+
+def test_socket_opened_for_a_new_token_can_be_replaced_at_once() -> None:
+    async def expire(run: _Run) -> None:
+        await asyncio.sleep(14)
+        run.cloud.refresh_required = True
+
+    lost = OSError("lost")
+    run = _simulate(30, [1, (2, lost), 3, 13, 23, (24, lost), 25], during=expire)
+    assert run.relay.connected_at == [0, 2, 22, 24]
+    assert run.reports == [1, 3, 13, 23, 25]
+    assert run.errors == []
+
+
 def test_report_that_cannot_be_published_keeps_the_socket() -> None:
     def publish(run: _Run) -> None:
         if len(run.reports) == 1:

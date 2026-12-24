@@ -695,29 +695,35 @@ class WeberCloudSession:
                 # Preserve a wake request that arrives while network I/O is in
                 # progress so the next attempt starts immediately.
                 self._wake.clear()
+                failure: Exception | None = None
                 try:
                     await self._async_use_socket(status_callback, error_callback)
-                    continue
                 except Exception as exc:
-                    connected = self._connection is not None
-                    reporting_since = self._reporting_since
-                    await self._async_close_connection()
-                    if reporting_since is not None:
-                        if asyncio.get_running_loop().time() - reporting_since >= STATUS_INTERVAL:
-                            delay_index = 0
-                            recovered = False
-                        if not recovered:
-                            # Replace a working socket at once. If the new one
-                            # fails before it has lasted, back off instead.
-                            recovered = True
-                            self._fast_recovery_pending = True
-                            continue
-                    self._fast_recovery_pending = False
-                    self._report_failure(exc, error_callback)
-                    delay = RECONNECT_DELAYS[min(delay_index, len(RECONNECT_DELAYS) - 1)]
-                    delay_index += 1
-                    if not connected and self.error_kind != "credentials":
-                        delay = min(delay, CONNECT_RETRY_LIMIT)
+                    failure = exc
+                connected = self._connection is not None
+                reporting_since = self._reporting_since
+                if (
+                    reporting_since is not None
+                    and asyncio.get_running_loop().time() - reporting_since >= STATUS_INTERVAL
+                ):
+                    # This socket worked, so earlier failures no longer count.
+                    delay_index = 0
+                    recovered = False
+                await self._async_close_connection()
+                if failure is None:
+                    continue
+                if reporting_since is not None and not recovered:
+                    # Replace a working socket at once. If the new one fails
+                    # before it has lasted, back off instead.
+                    recovered = True
+                    self._fast_recovery_pending = True
+                    continue
+                self._fast_recovery_pending = False
+                self._report_failure(failure, error_callback)
+                delay = RECONNECT_DELAYS[min(delay_index, len(RECONNECT_DELAYS) - 1)]
+                delay_index += 1
+                if not connected and self.error_kind != "credentials":
+                    delay = min(delay, CONNECT_RETRY_LIMIT)
                 try:
                     await asyncio.wait_for(self._wake.wait(), timeout=delay)
                 except TimeoutError:
@@ -760,7 +766,6 @@ class WeberCloudSession:
                     # Weber bearer tokens expire after roughly 5.8 hours. Rotate
                     # the socket so a long-lived session never relies on an
                     # expired upgrade credential.
-                    await self._async_close_connection()
                     return
                 next_read = loop.time() + STATUS_INTERVAL
                 await self._async_send_reads(self._async_send_status_read)
