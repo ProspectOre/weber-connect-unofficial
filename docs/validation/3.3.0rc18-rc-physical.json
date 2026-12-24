@@ -7,9 +7,8 @@
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Repeat pairing cancellation and power loss at the Hub on this build.",
-    "Pair at the Hub through Home Assistant's own Bluetooth adapter with debug logging off, starting with the first attempt after an idle period, and keep the service-list entries from the pairing report.",
     "View the device page on a physical phone and in a computer browser.",
+    "Repeat the Weber app comparison with tablet Bluetooth off, and the device page and Activity checks, on this build.",
     "Find why the Hub stops accepting data from Weber's server for about 17 minutes at a time.",
     "Complete remaining product-specific hardware trials."
   ],
@@ -41,6 +40,46 @@
       "sockets_opened_during_run": 0,
       "hub_ping_misses": "1 of 789",
       "note": "The one missed Hub ping coincided with misses to the router, Home Assistant and the internet, so it was on the recording computer's side."
+    },
+    "physical_reauth": {
+      "passed": true,
+      "attempts": 1,
+      "route": "Home Assistant's own Bluetooth adapter",
+      "debug_logging": false,
+      "same_entry": true,
+      "entity_ids_unchanged": true,
+      "fresh_probe_after_pairing": true,
+      "service_list": {
+        "services": 6,
+        "complete_at_first_reading": true,
+        "seconds": 0.25
+      },
+      "note": "First attempt, 100 minutes after a restart. The list was complete at once, so this does not show whether the late-list handling is needed or works on the Hub."
+    },
+    "pairing_cancellation": {
+      "passed": true,
+      "attempts": 2,
+      "route": "Home Assistant's own Bluetooth adapter",
+      "slot_released": true,
+      "entry_unmodified": true,
+      "note": "The first run did not count. The test script did not cancel in time, and the flow ended by itself after 34 seconds with nobody approving. The second was cancelled while connected."
+    },
+    "power_loss_recovery": {
+      "passed": true,
+      "probe_cleared_before_last_report": true,
+      "disconnect_seconds_after_last_report": 31.4,
+      "sampling_seconds": 3,
+      "minutes_without_reports": 62,
+      "recovered_without_reload": true,
+      "recovered_on_same_socket": true,
+      "note": "The Hub kept reporting for about five minutes after it was switched off, and stayed off for most of an hour. Readings returned with its first report."
+    },
+    "reading_gap": {
+      "release_evidence": false,
+      "readings_cleared_seconds": 107,
+      "recovered_without_reload": true,
+      "recovered_on_same_socket": true,
+      "note": "Found in history on the evening of December 23, outside the one-hour run and the trials. The Hub was charging. The cause was not recorded."
     }
   },
   "previous_build_trial": {

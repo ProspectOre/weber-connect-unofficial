@@ -137,6 +137,23 @@ async def test_cloud_status_reads_use_the_saved_controller_version(saved, expect
 
 
 @pytest.mark.asyncio
+async def test_ambiguous_program_rejection_preserves_the_status_version() -> None:
+    session = socket.WeberCloudSession(
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=11, subscribe_delay=0
+    )
+    session._connection = FakeConnection([routed_version(0x80, 11), routed(0x87), routed(0x87)])
+    await read_once(session)
+    with patch.object(session._probe_targets, "controller_error", return_value=True):
+        with pytest.raises(socket.WeberCloudRequestRejected):
+            await read_once(session)
+    assert session.message_version == 11
+
+    with pytest.raises(socket.WeberCloudRequestRejected):
+        await read_once(session)
+    assert session.message_version == 10
+
+
+@pytest.mark.asyncio
 async def test_both_unconfirmed_versions_retry_and_success_keeps_working_version() -> None:
     session = socket.WeberCloudSession(
         FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=9, subscribe_delay=0
