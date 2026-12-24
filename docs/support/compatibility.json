@@ -480,7 +480,7 @@
     },
     {
       "id": "searwood-lifecycle-validation",
-      "summary": "Searwood use with the Weber app open still needs a beta cook.",
+      "summary": "Searwood use with the Weber app open still needs a cook on 3.3.0.",
       "status": "unresolved",
       "product_families": [
         "searwood_smoque"

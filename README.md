@@ -91,7 +91,7 @@ that worked. For a reading gap, note the time and time zone, whether the Weber
 app still had fresh readings, and whether Home Assistant recovered on its own.
 Review diagnostics before sharing and remove private details.
 
-See [how to install or roll back the beta, what to check on your model, and where to post](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/support/hardware-trials.md).
+See [how to install or roll back a release, what to check on your model, and where to post](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/support/hardware-trials.md).
 
 ## Privacy and removal
 

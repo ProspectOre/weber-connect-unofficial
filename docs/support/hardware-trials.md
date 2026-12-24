@@ -15,10 +15,11 @@ down failures. A normal cook or probe session is enough to contribute. See the
   [GitHub Releases](https://github.com/ProspectOre/weber-connect-unofficial/releases).
 - Restart Home Assistant and confirm the installed `integration_version` in
   **Settings → Devices & services → Weber Connect → Download diagnostics**.
-- To roll back, return to **Redownload**, select the
-  [latest stable release](https://github.com/ProspectOre/weber-connect-unofficial/releases/latest),
-  and restart Home Assistant. Keep entries that already worked on stable.
-  If setup used beta-only support, the device may need the beta to load.
+- To roll back, return to **Redownload**, select the version you had before, and
+  restart Home Assistant. From stable 3.3.0, that is usually
+  [3.2.2](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.2.2).
+  Keep entries that already worked on it. A device set up with support added in
+  the newer version may need that version to load.
 
 If your controller is missing from the setup list, choose **Check a nearby
 Bluetooth device** and select your own controller. Home Assistant checks its
