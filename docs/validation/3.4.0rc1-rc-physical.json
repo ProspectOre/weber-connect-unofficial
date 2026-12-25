@@ -1,0 +1,17 @@
+{
+  "candidate": "3.4.0rc1",
+  "release_channel": "prerelease",
+  "evidence_date": "2026-12-24",
+  "runtime_sha256": "5d124e821e20f3c2d038870ba147315cfb2ded8a80346e6c0f7124701da69630",
+  "identifiers": "redacted",
+  "status": "pending_hardware_validation",
+  "verified": {},
+  "pending": [
+    "Run the Hub control test in the readiness page on this build.",
+    "Repeat the 3.3.0 release checks on this build before a stable 3.4.0.",
+    "Have a tester confirm shutdown on a grill before any product is cleared for it.",
+    "Complete remaining product-specific hardware trials."
+  ],
+  "instructions": "docs/validation/3.4.0rc1-readiness.md",
+  "product_matrix": "docs/product-compatibility.md"
+}

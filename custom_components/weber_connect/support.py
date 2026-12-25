@@ -74,6 +74,7 @@ def error_category(error: Exception | str | None) -> str:
         ("corrupted protocol", "invalid_protocol_envelope"),
         ("did not confirm pairing", "pairing_confirmation_timeout"),
         ("for pairing", "pairing_rejected"),
+        ("no longer recognizes this pairing", "pairing_forgotten"),
         ("credential", "credentials_rejected"),
         ("401", "cloud_unauthorized"),
         ("403", "cloud_forbidden"),
