@@ -109,18 +109,25 @@ def test_hardware_error_codes(payload: bytes, expected: list[int] | None) -> Non
     assert parse_appliance_status_payload(payload)["hardware_error_codes"] == expected
 
 
+def update_state(status: dict[str, Any]) -> dict[str, Any]:
+    return normalize_state(status, source="cloud", connected=True)
+
+
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [
         (b"", None),
         (tlv(5, b"\x01"), "up_to_date"),
         (tlv(5, b"\x63"), "unknown"),
-        (tlv(5, b"\x01") + tlv(24, b"\x00"), "up_to_date"),
         # The older status doesn't say when an update is being installed. Progress does.
+        (tlv(5, b"\x03") + tlv(24, b"\x00"), "downloaded"),
         (tlv(5, b"\x03") + tlv(24, b"\x32"), "installing"),
         (tlv(5, b"\x03") + tlv(24, b"\x64"), "awaiting_restart"),
-        (tlv(24, b"\x32"), "installing"),  # Progress can come on its own.
+        (tlv(24, b"\x32"), "installing"),
         (tlv(24, b"\x00"), None),
+        # Unless the update has ended.
+        (tlv(5, b"\x01") + tlv(24, b"\x64"), "up_to_date"),
+        (tlv(5, b"\x08") + tlv(24, b"\x32"), "failed"),
         # The newer status is used as it is.
         (tlv(5, b"\x01") + tlv(36, b"\x04") + tlv(24, b"\x32"), "downloading"),
         *((tlv(36, bytes([code])), "failed") for code in (5, 6, 7, 8, 9, 10, 11, 12)),
@@ -139,22 +146,16 @@ def test_hardware_error_codes(payload: bytes, expected: list[int] | None) -> Non
     ],
 )
 def test_firmware_update_status(payload: bytes, expected: str | None) -> None:
-    status = parse_appliance_status_payload(payload)["firmware_update_status"]
+    status = update_state(parse_appliance_status_payload(payload))["firmware_update_status"]
     assert status == expected
     assert status is None or status in FIRMWARE_UPDATE_OPTIONS
 
 
-@pytest.mark.asyncio
-async def test_partial_appliance_reports_keep_and_clear_grill_readings() -> None:
+async def read_states(*reports: bytes) -> list[dict[str, Any]]:
+    """Read the state after each of a series of device reports."""
+
     connection = FakeConnection(
-        [
-            routed(0x83, tlv(11, b"\x02\x00\x00\x00") + tlv(36, b"\x04") + tlv(25, b"2.1.0")),
-            routed(0x80),
-            routed(0x83, tlv(1, bytes([64]))),  # Says nothing about faults or updates.
-            routed(0x80),
-            routed(0x83, tlv(11, bytes(4)) + tlv(36, b"\x01")),
-            routed(0x80),
-        ]
+        [frame for report in reports for frame in (routed(0x83, report), routed(0x80))]
     )
     session = socket.WeberCloudSession(
         FakeHass(),  # type: ignore[arg-type]
@@ -164,10 +165,51 @@ async def test_partial_appliance_reports_keep_and_clear_grill_readings() -> None
         subscribe_delay=0,
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)):
-        states = [
-            normalize_state(await read_once(session), source="cloud", connected=True)
-            for _ in range(3)
-        ]
+        return [update_state(await read_once(session)) for _ in reports]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reports", "expected"),
+    [
+        # Progress on its own doesn't replace a newer device's status.
+        (
+            [tlv(36, b"\x04"), tlv(24, b"\x32"), tlv(24, b"\x64")],
+            [("downloading", None), ("downloading", 50), ("downloading", 100)],
+        ),
+        # An older device's status and progress count together, in either order.
+        (
+            [tlv(5, b"\x03"), tlv(24, b"\x32"), tlv(5, b"\x03"), tlv(24, b"\x64")],
+            [
+                ("downloaded", None),
+                ("installing", 50),
+                ("installing", 50),
+                ("awaiting_restart", None),
+            ],
+        ),
+        # A finished update's progress doesn't carry over to the next one.
+        (
+            [tlv(5, b"\x03") + tlv(24, b"\x64"), tlv(5, b"\x01"), tlv(5, b"\x02")],
+            [("awaiting_restart", None), ("up_to_date", None), ("available", None)],
+        ),
+    ],
+)
+async def test_firmware_update_across_partial_reports(
+    reports: list[bytes], expected: list[tuple[str, int | None]]
+) -> None:
+    assert [
+        (state["firmware_update_status"], state["firmware_update_progress"])
+        for state in await read_states(*reports)
+    ] == expected
+
+
+@pytest.mark.asyncio
+async def test_partial_appliance_reports_keep_and_clear_grill_readings() -> None:
+    states = await read_states(
+        tlv(11, b"\x02\x00\x00\x00") + tlv(36, b"\x04") + tlv(25, b"2.1.0"),
+        tlv(1, bytes([64])),  # Says nothing about faults or updates.
+        tlv(11, bytes(4)) + tlv(36, b"\x01"),
+    )
 
     assert [state["hardware_error_codes"] for state in states] == [[1], [1], []]
     assert [state["firmware_update_status"] for state in states] == [
@@ -179,31 +221,25 @@ async def test_partial_appliance_reports_keep_and_clear_grill_readings() -> None
 
 
 @pytest.mark.parametrize(
-    ("status", "progress", "version"),
+    ("code", "progress", "version"),
     [
-        ("downloading", 40, "2.1.0"),
-        ("installing", 40, "2.1.0"),
-        ("available", None, "2.1.0"),
-        ("awaiting_restart", None, "2.1.0"),
-        ("failed", None, "2.1.0"),
-        # The device can leave out both once it is done, so the old ones are still known.
-        ("up_to_date", None, None),
-        ("checking", None, None),
-        ("unknown", None, None),
-        (None, None, None),
+        (4, 40, "2.1.0"),  # Downloading.
+        (14, 40, "2.1.0"),  # Installing.
+        (2, None, "2.1.0"),  # Available.
+        (15, None, "2.1.0"),  # Waiting for a restart.
+        (5, None, "2.1.0"),  # Failed.
+        (1, None, None),  # Up to date.
+        (13, None, None),  # Checking.
+        (0, None, None),
     ],
 )
-def test_finished_update_drops_its_progress_and_version(
-    status: str | None, progress: int | None, version: str | None
+def test_progress_and_version_show_only_while_they_apply(
+    code: int, progress: int | None, version: str | None
 ) -> None:
-    state = normalize_state(
-        {
-            "firmware_update_status": status,
-            "firmware_update_progress": 40,
-            "firmware_update_version": "2.1.0",
-        },
-        source="cloud",
-        connected=True,
+    state = update_state(
+        parse_appliance_status_payload(
+            tlv(36, bytes([code])) + tlv(24, bytes([40])) + tlv(25, b"2.1.0")
+        )
     )
     assert state["firmware_update_progress"] == progress
     assert state["firmware_update_version"] == version

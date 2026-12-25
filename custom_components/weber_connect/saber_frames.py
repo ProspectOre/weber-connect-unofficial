@@ -357,6 +357,7 @@ FIRMWARE_UPDATE_STATES = {
     15: "awaiting_restart",
     16: "restarting",
 }
+FIRMWARE_UPDATE_NOT_RUNNING = {"up_to_date", "available", "checking", "failed"}
 
 PROBE_TYPES = {
     0: "UNKNOWN",
@@ -703,17 +704,28 @@ def parse_cook_session_status_payload(payload: bytes, *, strict: bool = False) -
     return parsed
 
 
-def _firmware_update_status(fields: dict[int, list[bytes]]) -> str | None:
-    """Read the update status, as the Weber app does for older and newer devices."""
+def firmware_update_status(status: dict[str, Any]) -> str | None:
+    """Name the update status from merged reports, for older and newer devices."""
 
-    newer = _u8(_last(fields, 36))
+    newer = status.get("firmware_update_code")
     if newer is not None:
         return _optional_lookup(FIRMWARE_UPDATE_STATES, newer)
-    older = _optional_lookup(FIRMWARE_UPDATE_STATES, _u8(_last(fields, 5)))
-    progress = _u8(_last(fields, 24))
-    if not progress:
+    older = _optional_lookup(FIRMWARE_UPDATE_STATES, status.get("older_firmware_update_code"))
+    progress = status.get("firmware_update_progress")
+    # An older device doesn't say that it is installing. Its progress does.
+    if not progress or older in FIRMWARE_UPDATE_NOT_RUNNING:
         return older
     return "awaiting_restart" if progress == 100 else "installing"
+
+
+def ends_firmware_progress(status: dict[str, Any]) -> bool:
+    """Return whether a report says that no update is running, without any progress."""
+
+    codes = (status["firmware_update_code"], status["older_firmware_update_code"])
+    return status["firmware_update_progress"] is None and any(
+        _optional_lookup(FIRMWARE_UPDATE_STATES, code) in FIRMWARE_UPDATE_NOT_RUNNING
+        for code in codes
+    )
 
 
 def _hardware_error_codes(fields: dict[int, list[bytes]]) -> list[int] | None:
@@ -748,7 +760,8 @@ def parse_appliance_status_payload(payload: bytes) -> dict[str, Any]:
         "fuel_percent": _u8(_last(fields, 27)),
         "hardware_version": _text(_last(fields, 14)),
         "hardware_error_codes": _hardware_error_codes(fields),
-        "firmware_update_status": _firmware_update_status(fields),
+        "firmware_update_code": _u8(_last(fields, 36)),
+        "older_firmware_update_code": _u8(_last(fields, 5)),
         "firmware_update_progress": _u8(_last(fields, 24)),
         "firmware_update_version": _text(_last(fields, 25)),
     }

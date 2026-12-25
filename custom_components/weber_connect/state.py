@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .const import MAX_PROBE_SLOTS, PROBE_TARGET_FIELDS
+from .saber_frames import firmware_update_status
 
 ACTIVE_SESSION_STATES = {"PRIMED", "READY", "ACTIVE", "PAUSED", "ACTIVE_FIXED", "PREHEAT"}
 ACTIVE_COOK_MODES = {
@@ -86,7 +87,7 @@ def normalize_state(
     )
     hardware_errors = raw.get("hardware_error_codes")
     # Reports are merged, so an earlier update's progress and version can still be here.
-    update_status = _text(raw.get("firmware_update_status"))
+    update_status = firmware_update_status(raw)
     update_moving = update_status in {"downloading", "installing"}
     update_pending = update_status not in {None, "unknown", "up_to_date", "checking"}
 
