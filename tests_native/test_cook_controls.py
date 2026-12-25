@@ -1666,9 +1666,21 @@ async def test_the_shutdown_switch_shows_while_a_shutdown_can_be_confirmed(hass)
         stop()
         assert hass.states.get(switch).state == "off"
         await refused()
+
+        # Once confirmed, it can't be taken back, even while the change waits its turn.
         await turn("on")
+        controls = entry.runtime_data.coordinator.cloud_session.controls
+        async with controls._lock:
+            press = hass.async_create_task(
+                hass.services.async_call("button", "press", {"entity_id": confirm}, blocking=True)
+            )
+            await asyncio.sleep(0.05)
+            assert not press.done()
+            assert hass.states.get(switch).state == "off"
+            assert hub.commands == []
+        await press
+        assert [command for command, _payload in hub.commands] == [0x0C]
         assert await hass.config_entries.async_unload(entry.entry_id)
-    assert hub.commands == []
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

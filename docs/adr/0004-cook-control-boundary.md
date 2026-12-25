@@ -41,8 +41,8 @@ What Home Assistant may change is the user's choice, made in the entry's setting
   and its result is not claimed.
 - Temperature, shutdown and burner changes take two steps: choose or prepare, then confirm
   within one minute. Each choice can be confirmed once. **This stops a slip, not an
-  automation.** An automation can press both buttons, and Home Assistant can't tell who
-  pressed them. The limits below apply either way.
+  automation.** An automation can do both steps, and Home Assistant can't tell who
+  did them. The limits below apply either way.
 - A temperature or burner change is sent only if the device's own clock shows that it made
   its report after the last one, and the report arrived less than two seconds ago. A
   device that reports no clock can't be sent one.
