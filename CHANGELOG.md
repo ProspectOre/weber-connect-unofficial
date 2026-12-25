@@ -15,7 +15,8 @@ and look under **Controls**. You can go back to read-only at any time.
   at the grill whenever you use it. Every change needs a second press to confirm.
 - Grill, burner and display content controls appear only if your device says it supports
   them. Nothing here can light a grill.
-- Home Assistant reports success only when the device shows the change. If it says a
+- Home Assistant reports success only when the device shows the change. The light is the
+  exception, because no device reports whether it is on. If it says a
   change was not confirmed, check the device before you try again.
 
 ## 3.3.0
