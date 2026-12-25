@@ -7,12 +7,17 @@ from collections.abc import Awaitable, Callable, Iterable
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN
+from .const import CONTROL_PLATFORMS, DOMAIN
 from .cook_controls import CookControlError, CookControls
 from .coordinator import WeberCoordinator
 from .entity import WeberEntity, known_probe_numbers
+from .options import ControlAccess, WeberOptions
+
+# How the unique IDs of the controls that only a grill has end.
+GRILL_CONTROLS = ("_toggle_light", "_prepare_shutdown", "_confirm_shutdown", "_set_grill_target")
 
 
 class WeberControlEntity(WeberEntity):
@@ -49,6 +54,25 @@ class WeberSlotControl(WeberControlEntity):
         self._number = number
         self._slot = number - 1
         self._attr_translation_placeholders = {"number": str(number)}
+
+
+def _is_allowed(unique_id: str, options: WeberOptions) -> bool:
+    if "burner" in unique_id:
+        return options.burner_override
+    if unique_id.endswith(GRILL_CONTROLS):
+        return options.control_access is ControlAccess.GRILL
+    return options.control_access is not ControlAccess.READ_ONLY
+
+
+def async_remove_disallowed_controls(
+    hass: HomeAssistant, entry: ConfigEntry, options: WeberOptions
+) -> None:
+    """Remove the controls that the user has switched off again."""
+
+    registry = er.async_get(hass)
+    for item in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if item.domain in CONTROL_PLATFORMS and not _is_allowed(item.unique_id, options):
+            registry.async_remove(item.entity_id)
 
 
 def async_add_when_reported[Key](

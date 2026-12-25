@@ -25,6 +25,7 @@ What Home Assistant may change is the user's choice, made in the entry's setting
 | Controls and grill | Light, grill temperature and shutdown, after a warning |
 | Extreme override | The level of a lit burner, and turning one off, after a second warning about fire and gas |
 
+- Choosing less removes the controls that are no longer allowed.
 - The device decides the rest. A control beyond probe targets, timers, name and unit
   appears only if the device reports that it supports it. An entry's name or model
   number never grants a control.
@@ -49,17 +50,18 @@ What Home Assistant may change is the user's choice, made in the entry's setting
 
 A burner command carries the level of every main burner, so all of them must be clear.
 
-- Choosing a level sends nothing. A separate button confirms it within one minute,
-  once.
+- Choosing a level sends nothing, and shows that level as waiting. A separate button
+  confirms it within one minute, once.
 - It is sent only if a report less than two seconds old shows the grill cooking in
   manual mode and gives the type, state, level and lock of every main burner. Each lit
-  burner must also report a flame.
+  burner must also report a flame, and a burner that is off must not.
 - It changes exactly one burner, which must be lit and unlocked. It never opens a
   closed burner, and it always leaves one lit. Use shutdown to turn off the last one.
 - A lit infrared broiler blocks the change, and it has no control.
-- **Remaining risk:** if someone turns a knob in the moment between the grill's report
-  and the command, the command can ask that burner to return to its reported level.
-  The warning tells people to stand at the grill and leave the knobs alone meanwhile.
+- **Remaining risk:** if someone turns a knob between the grill's report and the command,
+  which is the delay through Weber's cloud plus up to two seconds, the command can ask
+  that burner to return to its reported level. The warning tells people to stand at the
+  grill and leave the knobs alone meanwhile.
 
 ### Every change
 
@@ -87,6 +89,8 @@ A burner command carries the level of every main burner, so all of them must be 
   retry it, because the first attempt may have worked.
 - Home Assistant cannot set a target if the controller refuses to return target
   details, because the change could not be confirmed.
+- Probe targets, timers, name and display have a test plan for the Connect Hub only. On
+  a grill they are untested too.
 - Grill controls and burner controls ship without a hardware result. Their warnings
   and the release notes say so until a tester confirms them on a named grill.
 - Any further control needs its own typed command, limits and confirmation, and a

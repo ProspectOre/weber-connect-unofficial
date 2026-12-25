@@ -992,6 +992,8 @@ def test_a_lit_burner_can_be_changed_and_turned_off_once_confirmed():
         (0, 6, {0: burner(0, locked=None)}),
         (0, 6, {1: burner(1, flame=0)}),
         (0, 6, {1: burner(1, state=3)}),
+        (0, 6, {2: burner(2, state=1, flame=1, intensity=0)}),  # Off, with a flame.
+        (0, 6, {2: burner(2, kind=BROILER, state=1, flame=1)}),
         (0, 6, {1: burner(1, intensity=None)}),
         (0, 6, {1: burner(2)}),
         (0, 6, {1: burner(1, kind=3)}),
@@ -1058,7 +1060,7 @@ def test_a_burner_change_needs_a_recent_choice_and_the_override():
 
 def test_the_connection_itself_refuses_a_stale_or_unsafe_burner_command():
     hub = simulated_grill(mode=MANUAL_MODE)
-    lit = BurnerSetting(0, True, 141, False)
+    now, lit = BurnerSetting(0, True, 113, False), BurnerSetting(0, True, 141, False)
     sear, closed = BurnerSetting(1, True, 113, False), BurnerSetting(2, False, 0, False)
 
     async def scenario(session):
@@ -1067,10 +1069,12 @@ def test_the_connection_itself_refuses_a_stale_or_unsafe_burner_command():
         assert permits(SetBurners((lit, sear, closed)))
         for unsafe in (
             (lit, sear),
-            (lit, sear, BurnerSetting(2, True, 0, False)),
-            (lit, BurnerSetting(1, True, 0, False), closed),
-            (BurnerSetting(0, True, 141, True), sear, closed),
-            (BurnerSetting(1, True, 141, False), sear, closed),
+            (now, sear, closed),  # Changes nothing.
+            (lit, BurnerSetting(1, True, 141, False), closed),  # Changes two.
+            (now, sear, BurnerSetting(2, True, 113, False)),  # Opens one.
+            (now, sear, BurnerSetting(2, False, 1, False)),
+            (BurnerSetting(0, True, 141, True), sear, closed),  # Locks it.
+            (BurnerSetting(1, True, 141, False), sear, closed),  # Names another.
         ):
             assert not permits(SetBurners(unsafe))
         await asyncio.sleep(3)
@@ -1103,7 +1107,7 @@ def test_an_older_grill_is_never_sent_a_burner_command():
     hub = simulated_grill(10, mode=MANUAL_MODE)
 
     async def scenario(session):
-        await refused(change_burner(session, 0, 6), "burner_not_confirmed")
+        await refused(change_burner(session, 0, 6), "burner_not_supported")
 
     simulate(hub, scenario, **OVERRIDE)
     assert hub.commands == []
@@ -1263,6 +1267,45 @@ async def test_entities_follow_the_choice_and_the_reports_not_the_name(
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
+async def test_switching_down_removes_the_controls_and_keeps_the_readings(hass):
+    entry = controlled_entry(hass, ControlAccess.GRILL, override=True)
+    hub = simulated_grill(mode=MANUAL_MODE)
+    registry = er.async_get(hass)
+
+    def present():
+        return {
+            (item.domain in {"button", "number", "select", "text"}, item.unique_id)
+            for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+        }
+
+    def keys():
+        return {key.removeprefix(f"{ADDRESS}_") for control, key in present() if control}
+
+    with connected_to(hub):
+        await set_up(hass, entry)
+        readings = {key for control, key in present() if not control}
+        assert keys() >= GRILL_KEYS | BURNER_KEYS
+        for access, expected in (
+            (ControlAccess.GRILL, GRILL_KEYS),
+            (ControlAccess.CONTROLS, set()),
+            (ControlAccess.READ_ONLY, None),
+        ):
+            hass.config_entries.async_update_entry(
+                entry, options=WeberOptions(control_access=access).as_dict()
+            )
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            await set_up(hass, entry)
+            if expected is None:
+                assert keys() == set()
+            else:
+                assert keys() & (GRILL_KEYS | BURNER_KEYS) == expected
+                assert "timer_1_start" in keys()
+            assert {key for control, key in present() if not control} == readings
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    assert hub.commands == []
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
 async def test_home_assistant_entities_control_the_simulated_grill(hass):
     entry = controlled_entry(hass, ControlAccess.GRILL, override=True)
     hub = simulated_grill()
@@ -1300,6 +1343,20 @@ async def test_home_assistant_entities_control_the_simulated_grill(hass):
         sent = len(hub.commands)
         await call("number", "set_value", "burner_1_set_level", value=6)
         assert (len(hub.commands), state("number", "burner_1_set_level")) == (sent, "5")
+
+        def to_confirm():
+            return [
+                hass.states.get(entity_id("number", f"burner_{number}_set_level")).attributes.get(
+                    "level_to_confirm"
+                )
+                for number in (1, 2)
+            ]
+
+        assert to_confirm() == [6, None]
+        await call("number", "set_value", "burner_2_set_level", value=0)
+        assert to_confirm() == [None, 0]
+        await call("number", "set_value", "burner_1_set_level", value=6)
+        assert (to_confirm(), len(hub.commands)) == ([6, None], sent)
         await call("button", "press", "confirm_burner")
         assert state("number", "burner_1_set_level") == "6"
         hub.burners[0][3] = 3

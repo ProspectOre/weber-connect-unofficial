@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.number import NumberEntity, NumberMode, RestoreNumber
 from homeassistant.config_entries import ConfigEntry
@@ -179,6 +179,15 @@ class WeberBurnerLevel(WeberSlotControl, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         self._controls.prepare_burner_level(self._slot, int(value))
+        # Choosing one burner drops the choice made for another.
+        self.coordinator.async_update_listeners()
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Show what the confirm button would send."""
+
+        level = self._controls.prepared_burner_level(self._slot)
+        return {} if level is None else {"level_to_confirm": level}
 
 
 class WeberTimerDuration(WeberSlotControl, RestoreNumber):

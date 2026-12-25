@@ -78,7 +78,8 @@ Through 3.3.0 the integration only reads. From 3.4.0 it still only reads until y
 more under **Controls** in its settings:
 
 - **Read-only** is the default, and stays on after an upgrade. Nothing is sent.
-- **Controls** adds probe targets, timers, the device's own name and its display.
+- **Controls** adds probe targets, timers, the device's own name and its display. Not
+  yet tested on grills.
 - **Controls and grill** adds the light, the temperature during a cook, and shutdown.
 - **Extreme override** changes or turns off a burner that is already lit.
 

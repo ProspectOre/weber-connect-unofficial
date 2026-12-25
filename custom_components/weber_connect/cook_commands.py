@@ -54,6 +54,7 @@ _GRILL_MODE = 1
 _MANUAL_MODE = 7
 _BURNER_OFF = 1
 _BURNER_ON = 2
+BURNER_MESSAGE_VERSION = 11
 MAX_BURNER_LEVEL = 10
 MAX_BURNERS = 16
 
@@ -273,7 +274,9 @@ def encode_cook_command(command: CookCommand, version: int) -> tuple[int, bytes]
             if version >= 11:
                 return COOK_MODE_COMMAND, struct.pack("<BBBBBh", 1, 1, _GRILL_MODE, 2, 2, target_dc)
             return COOK_MODE_COMMAND, struct.pack("<Bh", _GRILL_MODE, target_dc)
-        case SetBurners(burners) if version >= 11 and 0 < len(burners) <= MAX_BURNERS:
+        case SetBurners(burners) if (
+            version >= BURNER_MESSAGE_VERSION and 0 < len(burners) <= MAX_BURNERS
+        ):
             # No temperature and no ignition request.
             return COOK_MODE_COMMAND, bytes([1, 1, _MANUAL_MODE]) + b"".join(
                 _burner_payload(burner) for burner in burners

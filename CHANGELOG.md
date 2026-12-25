@@ -7,7 +7,7 @@ and look under **Controls**. You can go back to read-only at any time.
 
 - **Controls:** set or clear a probe target, start or cancel a timer, and change the
   device's own name, display unit and what its display shows. Only timer 1 is turned
-  on by default.
+  on by default. Not yet tested on grills.
 - **Controls and grill:** switch the light, change the temperature during a cook, and
   shut the grill down. **Never tested on a real grill.**
 - **Extreme override:** change the level of a burner that is already lit, or turn one

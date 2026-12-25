@@ -16,6 +16,7 @@ from typing import Any, Protocol
 from .capabilities import ReportedControls, TemperatureLimits
 from .const import CLOUD_READING_MAX_AGE
 from .cook_commands import (
+    BURNER_MESSAGE_VERSION,
     MAX_GRILL_DC,
     MAX_SIMPLE_PLAN_ID,
     MAX_TARGET_DC,
@@ -90,6 +91,8 @@ class CookControlError(RuntimeError):
 class CookCommandLink(Protocol):
     """The open connection that carries cook commands."""
 
+    message_version: int
+
     @property
     def cook_commands_ready(self) -> bool: ...
 
@@ -126,6 +129,10 @@ def _is_lit(burner: dict[str, Any]) -> bool:
     return burner["state"] == "on" and burner["flame_sensed"] is True
 
 
+def _is_off(burner: dict[str, Any]) -> bool:
+    return burner["state"] == "off" and burner["flame_sensed"] is not True
+
+
 def main_burners(report: CookReport) -> list[dict[str, Any]] | None:
     """Return every main burner, or None unless the report is clear about all of them.
 
@@ -140,12 +147,10 @@ def main_burners(report: CookReport) -> list[dict[str, Any]] | None:
         bool(burners)
         and len(burners) + len(broilers) == len(rows)
         and [row["index"] for row in burners] == list(range(len(burners)))
-        and all(row["state"] == "off" for row in broilers)
+        and all(_is_off(row) for row in broilers)
         and all(
             type(row["locked"]) is bool
-            and (
-                row["state"] == "off" or (_is_lit(row) and type(row["target_intensity_raw"]) is int)
-            )
+            and (_is_off(row) or (_is_lit(row) and type(row["target_intensity_raw"]) is int))
             for row in burners
         )
     )
@@ -287,6 +292,7 @@ class CookControls:
             self.access is ControlAccess.GRILL
             and self.burner_override
             and self.reported.smart_valves
+            and self._link.message_version >= BURNER_MESSAGE_VERSION
         )
 
     def _changes_one_lit_burner(self, wanted: tuple[BurnerSetting, ...]) -> bool:
@@ -486,6 +492,14 @@ class CookControls:
             level,
             asyncio.get_running_loop().time() + BURNER_WINDOW,
         )
+
+    def prepared_burner_level(self, index: int) -> int | None:
+        """Return the level that confirming now would set for this burner."""
+
+        change = self._burner_change
+        if change is None or change[0] != index or asyncio.get_running_loop().time() >= change[2]:
+            return None
+        return change[1]
 
     async def async_confirm_burner_level(self) -> None:
         """Send the prepared burner change, if every main burner's state is clear."""

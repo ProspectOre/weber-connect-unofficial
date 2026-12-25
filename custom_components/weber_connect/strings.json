@@ -463,7 +463,7 @@
       "message": "This grill did not say that its burners can be controlled, so nothing was sent. Use the grill's own controls."
     },
     "burner_not_prepared": {
-      "message": "Choose a burner level first, then confirm within one minute. Nothing was sent."
+      "message": "Choose a burner level first, then confirm within one minute. The level you chose is shown in that burner's details. Nothing was sent."
     },
     "burner_unclear": {
       "message": "Nothing was sent. The grill must be in manual mode, that burner must be lit and unlocked, every other burner must report clearly, and one burner must stay on. Use the grill's own controls."
@@ -476,7 +476,7 @@
     "control_access": {
       "options": {
         "read_only": "Read-only (default)",
-        "controls": "Timers, probe targets, name and display",
+        "controls": "Timers, probe targets, name and display (not yet tested on grills)",
         "grill": "All of those, plus grill light, temperature and shutdown (never tested on a real grill)"
       }
     }

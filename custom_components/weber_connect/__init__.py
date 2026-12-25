@@ -6,6 +6,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from .const import CONF_PAIRING_KEY_REF, PLATFORMS
+from .control_entity import async_remove_disallowed_controls
 from .coordinator import WeberCoordinator
 from .models import WeberRuntimeData
 from .pairing_storage import PairingKeyStore
@@ -21,6 +22,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # the entity platforms are ready.
     coordinator.async_set_updated_data(coordinator.initial_state())
     entry.runtime_data = WeberRuntimeData(coordinator=coordinator)
+    async_remove_disallowed_controls(hass, entry, coordinator.options)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     coordinator.async_start()
     return True

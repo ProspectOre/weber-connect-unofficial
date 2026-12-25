@@ -349,6 +349,7 @@ async def test_options_flow_saves_and_reloads_through_home_assistant(hass: objec
     entry.add_to_hass(hass)
     coordinator = SimpleNamespace(
         initial_state=lambda: {"source": "cloud", "connected": False},
+        options=WeberOptions(),
         async_set_updated_data=Mock(),
         async_start=lambda: None,
         data={},
