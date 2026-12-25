@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INTEGRATION = ROOT / "custom_components" / "weber_connect"
-VERSION = "3.4.0b2"
+VERSION = "3.4.0b3"
 # A presentation-only release may reuse evidence for an unchanged runtime. Keep
 # each exception keyed to the exact release so changing VERSION automatically
 # requires matching fresh evidence unless a new exception is deliberately added.
@@ -331,7 +331,7 @@ def check_privacy_and_scope() -> None:
             if line.startswith("PLATFORMS:")
         )
     )
-    if platforms != ("binary_sensor", "button", "number", "select", "sensor", "text"):
+    if platforms != ("binary_sensor", "button", "number", "select", "sensor", "switch", "text"):
         fail("the integration must expose its sensor, connection and control platforms")
     evidence = load_json(
         ROOT / "docs" / "validation" / f"{RUNTIME_EVIDENCE_VERSION}-rc-physical.json"

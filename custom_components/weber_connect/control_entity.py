@@ -62,6 +62,20 @@ class WeberSlotControl(WeberControlEntity):
         self._attr_translation_placeholders = {"number": str(number)}
 
 
+class WeberProbeControl(WeberSlotControl):
+    """A control for one probe, named after the food if the user gave it a nickname."""
+
+    _attr_translation_key: str
+
+    def __init__(
+        self, coordinator: WeberCoordinator, entry: ConfigEntry, key: str, number: int
+    ) -> None:
+        super().__init__(coordinator, entry, key, number)
+        if nickname := coordinator.options.probe_name(number):
+            self._attr_translation_key = f"{self._attr_translation_key}_named"
+            self._attr_translation_placeholders = {"nickname": nickname, "number": str(number)}
+
+
 def _is_allowed(unique_id: str, options: WeberOptions) -> bool:
     if "burner" in unique_id:
         return options.burner_override
@@ -73,11 +87,15 @@ def _is_allowed(unique_id: str, options: WeberOptions) -> bool:
 def async_remove_disallowed_controls(
     hass: HomeAssistant, entry: ConfigEntry, options: WeberOptions
 ) -> None:
-    """Remove the controls that the user has switched off again."""
+    """Remove the controls that the user has switched off, and one that was replaced."""
 
     registry = er.async_get(hass)
     for item in er.async_entries_for_config_entry(registry, entry.entry_id):
-        if item.domain in CONTROL_PLATFORMS and not _is_allowed(item.unique_id, options):
+        # Preparing a shutdown was a button until 3.4.0b2. It is a switch now.
+        replaced = item.domain == "button" and item.unique_id.endswith("_prepare_shutdown")
+        if item.domain in CONTROL_PLATFORMS and (
+            replaced or not _is_allowed(item.unique_id, options)
+        ):
             registry.async_remove(item.entity_id)
 
 

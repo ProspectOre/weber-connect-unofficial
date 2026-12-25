@@ -11,6 +11,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .control_entity import (
     WeberControlEntity,
+    WeberProbeControl,
     WeberSlotControl,
     async_add_probe_controls,
     async_add_when_reported,
@@ -42,7 +43,6 @@ async def async_setup_entry(
             if controls.reported.light:
                 yield WeberToggleLightButton
             if controls.reported.shutdown:
-                yield WeberPrepareShutdownButton
                 yield WeberConfirmShutdownButton
             if controls.grill_limits() is not None:
                 yield WeberConfirmGrillTemperatureButton
@@ -68,7 +68,7 @@ async def async_setup_entry(
     async_add_probe_controls(hass, entry, coordinator, async_add_entities, probe_controls)
 
 
-class WeberClearTargetButton(WeberSlotControl, ButtonEntity):
+class WeberClearTargetButton(WeberProbeControl, ButtonEntity):
     """Remove one probe's target."""
 
     _attr_translation_key = "clear_probe_target"
@@ -133,11 +133,11 @@ class WeberConfirmButton(WeberGrillButton):
     """Send the change that was chosen a moment ago."""
 
     async def _async_confirm(self, change: Awaitable[None]) -> None:
-        try:
-            await self._async_control(change)
-        finally:
-            # The choice is used up, so clear its field now and not at the next report.
-            self.coordinator.async_update_listeners()
+        # This runs until the change first has to wait, and by then the choice is used up.
+        sending = self.hass.async_create_task(self._async_control(change), eager_start=True)
+        # Clear it now, because it can no longer be taken back.
+        self.coordinator.async_update_listeners()
+        await sending
 
 
 class WeberConfirmGrillTemperatureButton(WeberConfirmButton):
@@ -160,21 +160,11 @@ class WeberConfirmBurnerButton(WeberConfirmButton):
         await self._async_confirm(self._controls.async_confirm_burner_level())
 
 
-class WeberPrepareShutdownButton(WeberGrillButton):
-    """Allow one shutdown for a short time. This sends nothing."""
-
-    _attr_translation_key = "prepare_shutdown"
-    _attr_icon = "mdi:power-settings"
-
-    async def async_press(self) -> None:
-        self._controls.prepare_shutdown()
-
-
-class WeberConfirmShutdownButton(WeberGrillButton):
+class WeberConfirmShutdownButton(WeberConfirmButton):
     """Shut the grill down, if that was prepared a moment ago."""
 
     _attr_translation_key = "confirm_shutdown"
     _attr_icon = "mdi:power"
 
     async def async_press(self) -> None:
-        await self._async_control(self._controls.async_shut_down())
+        await self._async_confirm(self._controls.async_shut_down())

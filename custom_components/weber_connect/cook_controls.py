@@ -616,6 +616,17 @@ class CookControls:
 
         self._prepare(ShutDown)
 
+    @property
+    def shutdown_prepared(self) -> bool:
+        """Return whether confirming now would shut the grill down."""
+
+        return self._is_prepared(ShutDown)
+
+    def discard_shutdown(self) -> None:
+        """Take back a prepared shutdown."""
+
+        self._take_prepared(ShutDown)
+
     async def async_shut_down(self) -> None:
         """End the cook, if this was prepared and the grill says it is cooking."""
 

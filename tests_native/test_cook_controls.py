@@ -11,9 +11,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.components.number import NumberExtraStoredData
-from homeassistant.core import State
+from homeassistant.core import State, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_state_change_event
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     mock_restore_cache_with_extra_data,
@@ -26,6 +27,7 @@ from custom_components.weber_connect.const import (
     CONF_COMPANION_ID,
     CONF_MESSAGE_VERSION,
     CONF_MODEL_ID,
+    CONTROL_PLATFORMS,
     DOMAIN,
 )
 from custom_components.weber_connect.cook_commands import (
@@ -1567,7 +1569,7 @@ async def test_entities_follow_the_choice_and_the_reports_not_the_name(
         controls = {
             item.unique_id.removeprefix(f"{ADDRESS}_")
             for item in items
-            if item.domain in {"button", "number", "select", "text"}
+            if item.domain in {"button", "number", "select", "switch", "text"}
         }
         if expected is None:
             assert controls == set()
@@ -1577,6 +1579,108 @@ async def test_entities_follow_the_choice_and_the_reports_not_the_name(
         assert "sensor" in {item.domain for item in items}
         assert await hass.config_entries.async_unload(entry.entry_id)
     assert hub.commands == []
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_control_names_tell_the_controls_apart_and_sort_in_order(hass):
+    entry = controlled_entry(hass, ControlAccess.GRILL, override=True)
+    options = WeberOptions(
+        control_access=ControlAccess.GRILL,
+        burner_override=True,
+        probe_names=("Brisket", "", "", ""),
+    )
+    hass.config_entries.async_update_entry(entry, options=options.as_dict())
+    with connected_to(simulated_grill(mode=MANUAL_MODE)):
+        await set_up(hass, entry)
+        names = sorted(
+            item.original_name
+            for item in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+            if item.domain in CONTROL_PLATFORMS
+        )
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+    def starting(*words):
+        return [name for name in names if name.startswith(words)]
+
+    # A phone cuts long names off, so what tells two controls apart comes first.
+    assert starting("Burner") == [
+        "Burner 1: choose level",
+        "Burner 2: choose level",
+        "Burner 3: choose level",
+        "Burner change: confirm",
+    ]
+    assert starting("Grill target", "Shutdown") == [
+        "Grill target 1: choose",
+        "Grill target 2: confirm",
+        "Shutdown 1: prepare",
+        "Shutdown 2: confirm",
+    ]
+    assert starting("Timer 1") == ["Timer 1: length", "Timer 1: start", "Timer 1: stop"]
+    assert starting("Probe 1") == [
+        "Probe 1 target · Brisket",
+        "Probe 1 target: clear · Brisket",
+    ]
+    assert starting("Probe 2") == ["Probe 2 target", "Probe 2 target: clear"]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_the_shutdown_switch_shows_while_a_shutdown_can_be_confirmed(hass):
+    entry = controlled_entry(hass, ControlAccess.GRILL)
+    hub = simulated_grill()
+    registry = er.async_get(hass)
+    old = registry.async_get_or_create(
+        "button", DOMAIN, f"{ADDRESS}_prepare_shutdown", config_entry=entry
+    ).entity_id
+
+    with connected_to(hub):
+        await set_up(hass, entry)
+        assert registry.async_get(old) is None
+        switch = registry.async_get_entity_id("switch", DOMAIN, f"{ADDRESS}_prepare_shutdown")
+        confirm = registry.async_get_entity_id("button", DOMAIN, f"{ADDRESS}_confirm_shutdown")
+
+        async def turn(state):
+            await hass.services.async_call(
+                "switch", f"turn_{state}", {"entity_id": switch}, blocking=True
+            )
+            assert hass.states.get(switch).state == state
+
+        async def refused():
+            with pytest.raises(HomeAssistantError, match="Shutdown 1: prepare"):
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": confirm}, blocking=True
+                )
+
+        assert hass.states.get(switch).state == "off"
+        await turn("on")
+        await turn("off")
+        await refused()
+        with (
+            patch("custom_components.weber_connect.switch.PREPARED_WINDOW", 0.05),
+            patch("custom_components.weber_connect.cook_controls.PREPARED_WINDOW", 0.05),
+        ):
+            await turn("on")
+        changed = asyncio.Event()
+        stop = async_track_state_change_event(hass, switch, callback(lambda _event: changed.set()))
+        async with asyncio.timeout(5):
+            await changed.wait()
+        stop()
+        assert hass.states.get(switch).state == "off"
+        await refused()
+
+        # Once confirmed, it can't be taken back, even while the change waits its turn.
+        await turn("on")
+        controls = entry.runtime_data.coordinator.cloud_session.controls
+        async with controls._lock:
+            press = hass.async_create_task(
+                hass.services.async_call("button", "press", {"entity_id": confirm}, blocking=True)
+            )
+            await asyncio.sleep(0.05)
+            assert not press.done()
+            assert hass.states.get(switch).state == "off"
+            assert hub.commands == []
+        await press
+        assert [command for command, _payload in hub.commands] == [0x0C]
+        assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
@@ -1600,7 +1704,7 @@ async def test_switching_down_removes_the_controls_and_keeps_the_readings(hass):
 
     def present():
         return {
-            (item.domain in {"button", "number", "select", "text"}, item.unique_id)
+            (item.domain in {"button", "number", "select", "switch", "text"}, item.unique_id)
             for item in er.async_entries_for_config_entry(registry, entry.entry_id)
         }
 
@@ -1690,10 +1794,12 @@ async def test_home_assistant_entities_control_the_simulated_grill(hass):
 
         with pytest.raises(HomeAssistantError, match="Shutdown 1: prepare"):
             await call("button", "press", "confirm_shutdown")
-        await call("button", "press", "prepare_shutdown")
+        await call("switch", "turn_on", "prepare_shutdown")
+        assert state("switch", "prepare_shutdown") == "on"
         sent = len(hub.commands)
         await call("button", "press", "confirm_shutdown")
         assert hub.commands[sent:] == [(0x0C, b"\x01\x01\x00")]
+        assert state("switch", "prepare_shutdown") == "off"
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
