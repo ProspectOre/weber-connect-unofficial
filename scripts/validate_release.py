@@ -324,15 +324,24 @@ def check_privacy_and_scope() -> None:
     cloud_client = (INTEGRATION / "weber_cloud.py").read_text(encoding="utf-8")
     if "def associate(" in cloud_client:
         fail("obsolete manual cloud-association endpoint must not ship")
-    platforms = ast.literal_eval(
-        next(
-            line.split("=", 1)[1].strip()
-            for line in (INTEGRATION / "const.py").read_text(encoding="utf-8").splitlines()
-            if line.startswith("PLATFORMS:")
-        )
+    platforms = next(
+        ast.literal_eval(node.value)
+        for node in ast.parse((INTEGRATION / "const.py").read_text(encoding="utf-8")).body
+        if isinstance(node, ast.AnnAssign)
+        and ast.unparse(node.target) == "PLATFORMS"
+        and node.value
     )
-    if platforms != ("binary_sensor", "button", "number", "select", "sensor", "switch", "text"):
-        fail("the integration must expose its sensor, connection and control platforms")
+    if platforms != (
+        "binary_sensor",
+        "button",
+        "event",
+        "number",
+        "select",
+        "sensor",
+        "switch",
+        "text",
+    ):
+        fail("the integration must expose its sensor, connection, alert and control platforms")
     evidence = load_json(
         ROOT / "docs" / "validation" / f"{RUNTIME_EVIDENCE_VERSION}-rc-physical.json"
     )

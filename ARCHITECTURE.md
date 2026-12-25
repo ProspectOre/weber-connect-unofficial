@@ -13,6 +13,7 @@ Home Assistant config entry
 coordinator ──► two baseline native probe temperature sensors
             ├─► one connection binary sensor
             ├─► one last-successful-update timestamp sensor
+            ├─► one alert event, fed directly by the socket when an alert arrives
             └─► capability-driven sensors and binary sensors when reported
                  (grill, target, battery, charging, cooking, connectivity,
                   fuel, wireless probes, sessions, timers, and burners)

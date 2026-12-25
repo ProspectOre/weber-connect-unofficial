@@ -370,6 +370,9 @@ def test_sensor_surface_supports_bounded_probe_slots_and_last_update() -> None:
         "fuel_level",
         "cook_mode",
         "cook_intensity",
+        "heating_status",
+        "cleaning_time_remaining",
+        "firmware_update_status",
         "grill_temperature",
         "last_successful_update",
     }

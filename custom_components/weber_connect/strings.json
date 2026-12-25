@@ -175,6 +175,25 @@
     }
   },
   "entity": {
+    "event": {
+      "alert": {
+        "name": "Alert",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "probe_disconnected": "Probe disconnected",
+              "cook_finished": "Cook finished",
+              "timer_finished": "Timer finished",
+              "grill_temperature_reached": "Grill temperature reached",
+              "device_error": "Device error"
+            }
+          },
+          "probe_number": { "name": "Probe" },
+          "timer_number": { "name": "Timer" },
+          "error_code": { "name": "Error code" }
+        }
+      }
+    },
     "binary_sensor": {
       "connection": {
         "name": "Connection"
@@ -184,6 +203,12 @@
       },
       "cooking": {
         "name": "Cooking"
+      },
+      "hardware_problem": {
+        "name": "Hardware problem",
+        "state_attributes": {
+          "error_codes": { "name": "Error codes" }
+        }
       }
     },
     "sensor": {
@@ -262,6 +287,36 @@
           "warm": "Warm",
           "pizza": "Pizza",
           "clean": "Cleaning"
+        }
+      },
+      "heating_status": {
+        "name": "Heating status",
+        "state": {
+          "heating": "Heating",
+          "cooling": "Cooling",
+          "at_temperature": "At temperature"
+        }
+      },
+      "cleaning_time_remaining": {
+        "name": "Cleaning time remaining"
+      },
+      "firmware_update_status": {
+        "name": "Firmware update",
+        "state": {
+          "unknown": "Unknown",
+          "up_to_date": "Up to date",
+          "checking": "Checking",
+          "available": "Available",
+          "downloading": "Downloading",
+          "downloaded": "Downloaded",
+          "installing": "Installing",
+          "awaiting_restart": "Waiting for restart",
+          "restarting": "Restarting",
+          "failed": "Failed"
+        },
+        "state_attributes": {
+          "progress": { "name": "Progress" },
+          "new_version": { "name": "New version" }
         }
       },
       "cook_intensity": {

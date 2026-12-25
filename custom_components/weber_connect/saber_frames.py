@@ -338,6 +338,27 @@ FUEL_LEVELS = {
     5: "low",
 }
 
+HEATING_STATES: dict[int | None, str] = {
+    0: "at_temperature",
+    1: "heating",
+    2: "cooling",
+}
+
+FIRMWARE_UPDATE_STATES = {
+    0: "unknown",
+    1: "up_to_date",
+    2: "available",
+    3: "downloaded",
+    4: "downloading",
+    # The device names its reason for failing. None of them can be acted on here.
+    **dict.fromkeys(range(5, 13), "failed"),
+    13: "checking",
+    14: "installing",
+    15: "awaiting_restart",
+    16: "restarting",
+}
+FIRMWARE_UPDATE_NOT_RUNNING = {"up_to_date", "available", "checking", "failed"}
+
 PROBE_TYPES = {
     0: "UNKNOWN",
     1: "WIRED",
@@ -667,7 +688,10 @@ def parse_cook_session_status_payload(payload: bytes, *, strict: bool = False) -
         "time_since_boot_raw": _u64(_last(fields, 10)),
         "simple_intensity_raw": _u8(_last(fields, 11)),
         "simple_intensity": _idealized_level(_u8(_last(fields, 11)), 10),
-        "cavity_temp_status": _u8(_last(fields, 12)),
+        "heating_status": HEATING_STATES.get(_u8(_last(fields, 12))),
+        # The grill's own session, which times a cleaning. Damage to it must not
+        # reject the rest of the report.
+        "grill_session": parse_timed_session_status_tlv(_last(fields, 16) or b""),
     }
     parsed.update(_temperature_fields(target_cavity_temp_dc, "target_cavity_temp"))
     parsed.update(_temperature_fields(display_cavity_temp_dc, "display_cavity_temp"))
@@ -678,6 +702,41 @@ def parse_cook_session_status_payload(payload: bytes, *, strict: bool = False) -
     if -1 in fields:
         parsed["unparsed_tail_hex"] = bytes_to_hex(fields[-1][-1])
     return parsed
+
+
+def firmware_update_status(status: dict[str, Any]) -> str | None:
+    """Name the update status from merged reports, for older and newer devices."""
+
+    newer = status.get("firmware_update_code")
+    if newer is not None:
+        return _optional_lookup(FIRMWARE_UPDATE_STATES, newer)
+    older = _optional_lookup(FIRMWARE_UPDATE_STATES, status.get("older_firmware_update_code"))
+    progress = status.get("firmware_update_progress")
+    # An older device doesn't say that it is installing. Its progress does.
+    if not progress or older in FIRMWARE_UPDATE_NOT_RUNNING:
+        return older
+    return "awaiting_restart" if progress == 100 else "installing"
+
+
+def ends_firmware_progress(status: dict[str, Any]) -> bool:
+    """Return whether a report says that no update is running, without any progress."""
+
+    codes = (status["firmware_update_code"], status["older_firmware_update_code"])
+    return status["firmware_update_progress"] is None and any(
+        _optional_lookup(FIRMWARE_UPDATE_STATES, code) in FIRMWARE_UPDATE_NOT_RUNNING
+        for code in codes
+    )
+
+
+def _hardware_error_codes(fields: dict[int, list[bytes]]) -> list[int] | None:
+    """List the numbers of the faults that are set, or None if none were reported."""
+
+    faults = _u64(_last(fields, 33))
+    if faults is None:
+        faults = _u32(_last(fields, 11))
+    if faults is None:
+        return None
+    return [bit for bit in range(64) if faults >> bit & 1]
 
 
 def parse_appliance_status_payload(payload: bytes) -> dict[str, Any]:
@@ -700,6 +759,11 @@ def parse_appliance_status_payload(payload: bytes) -> dict[str, Any]:
         "fuel_level": _optional_lookup(FUEL_LEVELS, _u8(_last(fields, 20))),
         "fuel_percent": _u8(_last(fields, 27)),
         "hardware_version": _text(_last(fields, 14)),
+        "hardware_error_codes": _hardware_error_codes(fields),
+        "firmware_update_code": _u8(_last(fields, 36)),
+        "older_firmware_update_code": _u8(_last(fields, 5)),
+        "firmware_update_progress": _u8(_last(fields, 24)),
+        "firmware_update_version": _text(_last(fields, 25)),
     }
     if -1 in fields:
         parsed["unparsed_tail_hex"] = bytes_to_hex(fields[-1][-1])
