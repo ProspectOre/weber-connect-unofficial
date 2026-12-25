@@ -461,7 +461,7 @@
       "message": "This device is set to read-only, so nothing was sent. You can allow controls in the integration's settings."
     },
     "light_not_supported": {
-      "message": "This grill did not say that it has knob lights to control, so nothing was sent."
+      "message": "This grill did not say that it has knob lights to control, so nothing was sent. Use the switch on the grill if it has one."
     },
     "grill_temperature_not_supported": {
       "message": "This grill did not report a temperature range, so nothing was sent. Set the temperature at the grill."
@@ -479,7 +479,7 @@
       "message": "This grill did not say that its burners can be controlled, so nothing was sent. Use the grill's own controls."
     },
     "burner_already_set": {
-      "message": "Burner {number} is already at that level. Nothing was sent."
+      "message": "Burner {number} is already at that level. Choose another level to change it. Nothing was sent."
     },
     "burner_level_not_whole": {
       "message": "Choose a whole number from 0 to 10. Nothing was sent."

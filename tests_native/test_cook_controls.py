@@ -815,6 +815,31 @@ def test_a_slow_hub_confirms_every_change_and_loses_no_message():
     simulate(hub, scenario)
 
 
+def test_a_late_report_that_the_old_target_is_gone_does_not_lose_the_new_one():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        controls = session.controls
+        await controls.async_set_probe_target(0, 60)
+        original = hub.report
+
+        def late() -> None:
+            asyncio.get_running_loop().call_later(16, original)
+
+        def removes(kind, payload):
+            SimulatedHub.apply(hub, kind, payload)
+            # Only the report after the removal is late.
+            hub.report = late if kind == 0x01 and hub.probes[0]["state"] == PROBED else original
+
+        hub.apply = removes
+        await controls.async_set_probe_target(0, 70)
+        assert hub.probes[0]["state"] == ACTIVE
+        assert len(session.receive_timeouts) == 1
+        assert (controls.confirmed_changes, controls.unconfirmed_changes) == (3, 0)
+
+    simulate(hub, scenario)
+
+
 def test_a_target_is_kept_when_its_slot_can_no_longer_be_read():
     hub = SimulatedHub()
 

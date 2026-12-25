@@ -200,8 +200,10 @@ class WeberCloudSession:
         self._reads_rejected = False
         self.capabilities_received = False
         self._capabilities_asked_again = False
-        # True after silence or a report that the hub is not connected.
+        # True after a report that the hub is not connected.
         self._hub_away = False
+        # True after silence, until the hub sends any report.
+        self._hub_silent = False
         self.last_failure_phase: str | None = None
         self.receive_timeouts: list[dict[str, Any]] = []
         self._receive_window_types: list[int] = []
@@ -254,6 +256,7 @@ class WeberCloudSession:
             and self._reporting_since is not None
             and self._confirmed_status_version == self.message_version
             and not self._hub_away
+            and not self._hub_silent
             and self._appliance_status.get("device_state") != "off"
         )
 
@@ -367,6 +370,7 @@ class WeberCloudSession:
         self.capabilities_received = False
         self._capabilities_asked_again = False
         self._hub_away = False
+        self._hub_silent = False
         self._unanswered.clear()
         self.controls.connection_closed()
         self._probe_targets.clear()
@@ -568,7 +572,7 @@ class WeberCloudSession:
             },
         ]
         # A hub that still answers status reads has not gone away.
-        self._hub_away = self._hub_away or not self._receive_window_connections
+        self._hub_silent = self._hub_silent or not self._receive_window_connections
         self._start_receive_window()
 
     def _start_receive_window(self) -> None:
@@ -718,9 +722,9 @@ class WeberCloudSession:
                 )
                 if connections["cloud"] in ("connecting", "disconnected"):
                     self._hub_away = True
-                elif self._hub_away and connections["cloud"] == "connected":
+                elif (self._hub_away or self._hub_silent) and connections["cloud"] == "connected":
                     # The hub is back. Ask now instead of at the next read.
-                    self._hub_away = False
+                    self._hub_away = self._hub_silent = False
                     self.cook_only_retries += 1
                     await self._async_send(0x05, message_version=self.message_version)
                 continue
@@ -772,6 +776,7 @@ class WeberCloudSession:
                     self._fast_recovery_pending = False
                     self.fast_recoveries += 1
                 self._start_receive_window()
+                self._hub_silent = False
                 self.controls.receive_report(cook_status)
                 return {
                     **cook_status,
