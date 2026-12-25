@@ -158,10 +158,15 @@ class SiLabsExchange:
         self.state = ExchangeState.AWAITING_CONFIRMATION
         return result
 
-    def retry_lower_version(self, sequence: int) -> bytes:
-        if self.state is not ExchangeState.AWAITING_CONFIRMATION or self.message_version <= 5:
-            raise SiLabsSecurityError("SiLabs message version cannot be lowered for this request.")
-        self.message_version -= 1
+    def retry_version(self, version: int, sequence: int) -> bytes:
+        """Ask again in the older version the controller reported."""
+
+        if (
+            self.state is not ExchangeState.AWAITING_CONFIRMATION
+            or not 5 <= version < self.message_version
+        ):
+            raise SiLabsSecurityError("The controller reported no usable SiLabs message version.")
+        self.message_version = version
         self.state = ExchangeState.NEW
         return self.pairing_request(sequence)
 
@@ -170,7 +175,7 @@ class SiLabsExchange:
             raise SiLabsSecurityError("No SiLabs pairing request is awaiting a response.")
         frame = parse_incoming_frame(raw_frame)
         body = frame.plaintext_body()
-        if len(body) != 83 or body[1] != PAIRING_RESPONSE or not 5 <= body[0] <= MESSAGE_VERSION:
+        if len(body) < 83 or body[1] != PAIRING_RESPONSE or not 5 <= body[0] <= MESSAGE_VERSION:
             raise SiLabsSecurityError("SiLabs pairing response has an invalid envelope.")
         status = body[82]
         if status == 1:

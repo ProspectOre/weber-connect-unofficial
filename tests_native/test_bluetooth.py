@@ -1213,6 +1213,34 @@ async def test_pairing_uses_negotiated_version_for_later_commands(pairing_clock)
     ]
 
 
+async def test_pairing_request_is_sent_again_in_the_version_the_hub_reports(pairing_clock):
+    refusal = build_command_frame(2, 9, 0x87, b"\x00\x01\x00")
+    client = FakeClient([_pairing_required()])
+    original_write = client.write_gatt_char
+
+    async def write(uuid, data, response=True):
+        await original_write(uuid, data, response)
+        requests = [d for u, d, _ in client.writes if u == transport.COMMAND_UUID and d[13] == 0x0A]
+        if uuid == transport.COMMAND_UUID and data[13] == 0x0A:
+            client.responses.append(refusal if len(requests) == 1 else _pairing_confirmed())
+
+    client.write_gatt_char = write
+    with patch.object(transport, "_connect", AsyncMock(return_value=client)):
+        result = await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert result.message_version == 9
+    bodies = [
+        transport._decoded(data)["envelope"]["body_plain_candidate"]
+        for uuid, data, _ in client.writes
+        if uuid == transport.COMMAND_UUID
+    ]
+    assert [(body["type_value"], body["message_version"]) for body in bodies] == [
+        (0x70, 11),
+        (0x0A, 11),
+        (0x0A, 9),
+        (0x70, 9),
+    ]
+
+
 async def test_pairing_continues_after_unrecognized_handshake_responses(pairing_clock):
     client = FakeClient(
         [

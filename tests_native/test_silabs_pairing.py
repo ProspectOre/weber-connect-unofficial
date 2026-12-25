@@ -155,57 +155,86 @@ async def test_pairing_timeout_and_cancellation_clear_unconfirmed_session() -> N
     assert exchange.state is ExchangeState.CANCELLED
 
 
-async def test_pairing_retries_one_lower_version_within_the_same_confirmation_budget() -> None:
-    peer = Peer()
-    original = peer.async_write
-    first = True
+def _refuse(peer: Peer, *replies: bytes, then_version: int | None = None):
+    """Answer the next pairing requests with these bodies, then normally."""
+
+    original, pending = peer.async_write, list(replies)
 
     async def write(raw: bytes) -> None:
-        nonlocal first
-        frame = parse_incoming_frame(raw)
-        if first:
-            first = False
-            assert frame.body[0] == 11
-            peer.version = 10
-            await peer.replies.put(build_outgoing_frame(frame.sequence, b"\x0a\x87\x00\x01\x00"))
-        else:
+        if not pending:
             await original(raw)
+            return
+        peer.writes.append(raw)
+        if then_version is not None:
+            peer.version = then_version
+        await peer.replies.put(
+            build_outgoing_frame(parse_incoming_frame(raw).sequence, pending.pop(0))
+        )
+
+    return patch.object(peer, "async_write", side_effect=write)
+
+
+@pytest.mark.parametrize("version", [10, 9, 5])
+async def test_pairing_adopts_the_version_the_controller_reports(version: int) -> None:
+    peer = Peer()
+    refusal = bytes((version, 0x87)) + b"\x00\x01\x00"
+    with _refuse(peer, refusal, then_version=version):
+        result = await pairing.async_pair_exchange(
+            peer, SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+        )
+    assert result.message_version == result.credentials.message_version == version
+    assert [parse_incoming_frame(raw).body[0] for raw in peer.writes[:2]] == [11, version]
+
+
+@pytest.mark.parametrize("version", [4, 11, 12])
+async def test_pairing_stops_when_no_shared_version_is_reported(version: int) -> None:
+    peer = Peer()
+    with _refuse(peer, bytes((version, 0x87)) + b"\x00\x01\x00"):
+        with pytest.raises(SiLabsSecurityError, match="version"):
+            await pairing.async_pair_exchange(
+                peer, SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+            )
+    assert len(peer.writes) == 1
+
+
+@pytest.mark.parametrize("payload", [b"\x00\x01\x01", b"\x00\x02\x00", b""])
+async def test_other_errors_do_not_end_the_wait_for_approval(payload: bytes) -> None:
+    peer = Peer()
+    original = peer.async_write
+
+    async def write(raw: bytes) -> None:
+        if not peer.writes:
+            await peer.replies.put(build_outgoing_frame(1, b"\x0b\x87" + payload))
+        await original(raw)
 
     with patch.object(peer, "async_write", side_effect=write):
         result = await pairing.async_pair_exchange(
             peer, SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
         )
-    assert result.message_version == result.credentials.message_version == 10
-    assert parse_incoming_frame(peer.writes[0]).body[:2] == b"\x0a\x0a"
+    assert result.message_version == 11
 
 
-@pytest.mark.parametrize("payload", [b"\x00\x01\x01", b"\x00\x02\x00", b"\x00\x01\x00"])
-async def test_invalid_or_repeated_version_errors_do_not_loop(payload: bytes) -> None:
+async def test_pairing_accepts_an_approval_with_more_than_it_needs() -> None:
     peer = Peer()
-    calls = 0
+    original = peer.replies.put
 
-    async def write(raw: bytes) -> None:
-        nonlocal calls
-        calls += 1
-        sequence = parse_incoming_frame(raw).sequence
-        await peer.replies.put(build_outgoing_frame(sequence, b"\x0a\x87" + payload))
+    async def put(raw: bytes) -> None:
+        frame = parse_incoming_frame(raw)
+        if not frame.encrypted:
+            raw = build_outgoing_frame(frame.sequence, frame.body + b"later field") + b"padding"
+        await original(raw)
 
-    with patch.object(peer, "async_write", side_effect=write):
-        with pytest.raises(SiLabsSecurityError):
-            await pairing.async_pair_exchange(
-                peer, SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
-            )
-    assert calls <= 2
+    with patch.object(peer.replies, "put", side_effect=put):
+        result = await pairing.async_pair_exchange(
+            peer, SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+        )
+    assert result.appliance_id == APPLIANCE_ID.hex()
 
 
-def test_message_version_retry_requires_an_awaiting_supported_request() -> None:
+def test_adopting_a_version_requires_an_awaiting_request() -> None:
     exchange = SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
     with pytest.raises(SiLabsSecurityError):
-        exchange.retry_lower_version(2)
-    exchange.message_version = 5
-    exchange.pairing_request(1)
-    with pytest.raises(SiLabsSecurityError):
-        exchange.retry_lower_version(2)
+        exchange.retry_version(10, 2)
 
 
 async def test_receive_budget_is_bounded_and_unrelated_messages_cannot_advance_pairing() -> None:

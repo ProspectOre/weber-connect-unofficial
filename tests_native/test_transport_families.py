@@ -196,12 +196,13 @@ def test_silabs_incoming_frame_validates_plaintext_without_guessing_encryption()
     assert build_outgoing_frame(0x12345, b"\x0b\xf1") == (b"\x45\x23\x01\x00\x02\x00\x00\x0b\xf1")
     for malformed in (
         plain[:6],
-        plain + b"extra",
         plain[:4] + b"\x03\x00" + plain[6:],
-        plain[:6] + b"\x02" + plain[7:],
     ):
         with pytest.raises(SiLabsFrameError):
             parse_incoming_frame(malformed)
+    # Only a flag of one means encrypted, and bytes after the stated length are ignored.
+    for tolerated in (plain + b"extra", plain[:6] + b"\x02" + plain[7:]):
+        assert parse_incoming_frame(tolerated).plaintext_body() == b"\x0b\xf1"
     encrypted = parse_incoming_frame(plain[:4] + b"\x0c\x00\x01" + plain[7:] + b"opaque-tag")
     with pytest.raises(SiLabsEncryptedFrame):
         encrypted.plaintext_body()
