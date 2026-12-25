@@ -1,6 +1,6 @@
 # Product compatibility and hardware observations
 
-Unpublished candidate **3.4.0b4**. Full hardware qualification is pending.
+Published beta [3.4.0b4](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.4.0b4). Full hardware qualification is pending.
 
 Use the [latest stable release](https://github.com/ProspectOre/weber-connect-unofficial/releases/latest) for everyday use. See the [hardware trial guide](support/hardware-trials.md) to share a result.
 
