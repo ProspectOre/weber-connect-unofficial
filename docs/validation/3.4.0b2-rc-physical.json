@@ -1,5 +1,5 @@
 {
-  "candidate": "3.4.0rc2",
+  "candidate": "3.4.0b2",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-25",
   "runtime_sha256": "300a92fea233466372f58a4fa3f724940655f6302f59e596269924b782529f3e",
@@ -13,6 +13,6 @@
     "Have owners standing at a grill confirm the light, grill temperature, shutdown and burner controls. None has been tested on a real grill.",
     "Complete remaining product-specific hardware trials."
   ],
-  "instructions": "docs/validation/3.4.0rc2-readiness.md",
+  "instructions": "docs/validation/3.4.0b2-readiness.md",
   "product_matrix": "docs/product-compatibility.md"
 }

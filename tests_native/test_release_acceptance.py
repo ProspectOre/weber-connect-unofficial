@@ -39,25 +39,26 @@ def test_complete_evidence_accepts_current_runtime() -> None:
     release.check_runtime_acceptance(*evidence())
 
 
-def rc_evidence() -> tuple[dict, dict]:
+def rc_evidence(version: str = "3.2.2rc1") -> tuple[dict, dict]:
     binding = {
-        "candidate": "3.2.2rc1",
+        "candidate": version,
         "release_channel": "prerelease",
         "runtime_sha256": release.runtime_fingerprint(),
     }
     return {**binding, "status": "pending_hardware_validation"}, dict(binding)
 
 
-def test_rc_permits_pending_hardware_only_on_bound_prerelease(monkeypatch) -> None:
-    monkeypatch.setattr(release, "VERSION", "3.2.2rc1")
-    release.check_candidate_acceptance(*rc_evidence())
+@pytest.mark.parametrize("version", ["3.2.2rc1", "3.2.2b1"])
+def test_prerelease_permits_pending_hardware_when_bound(monkeypatch, version: str) -> None:
+    monkeypatch.setattr(release, "VERSION", version)
+    release.check_candidate_acceptance(*rc_evidence(version))
 
 
-@pytest.mark.parametrize("version", ["3.2.2", "3.2.2rc0", "3.2.2-unknown"])
-def test_pending_rc_evidence_cannot_authorize_a_stable_or_unknown_version(monkeypatch, version):
+@pytest.mark.parametrize("version", ["3.2.2", "3.2.2rc0", "3.2.2b0", "3.2.2-unknown"])
+def test_pending_evidence_cannot_authorize_a_stable_or_unknown_version(monkeypatch, version):
     monkeypatch.setattr(release, "VERSION", version)
     with pytest.raises(SystemExit):
-        release.check_candidate_acceptance(*rc_evidence())
+        release.check_candidate_acceptance(*rc_evidence(version))
 
 
 @pytest.mark.parametrize("which", [0, 1])

@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INTEGRATION = ROOT / "custom_components" / "weber_connect"
-VERSION = "3.4.0rc2"
+VERSION = "3.4.0b2"
 # A presentation-only release may reuse evidence for an unchanged runtime. Keep
 # each exception keyed to the exact release so changing VERSION automatically
 # requires matching fresh evidence unless a new exception is deliberately added.
@@ -84,9 +84,9 @@ def runtime_fingerprint() -> str:
 
 
 def check_candidate_acceptance(physical: dict[str, object], automated: dict[str, object]) -> None:
-    """Permit explicitly labelled RC hardware trials; stable keeps its full matrix."""
+    """Permit explicitly labelled beta or RC hardware trials; stable keeps its full matrix."""
 
-    if re.fullmatch(r"\d+\.\d+\.\d+rc[1-9]\d*", VERSION) is None:
+    if re.fullmatch(r"\d+\.\d+\.\d+(?:b|rc)[1-9]\d*", VERSION) is None:
         check_runtime_acceptance(physical, automated)
         return
     if any(
@@ -95,11 +95,11 @@ def check_candidate_acceptance(physical: dict[str, object], automated: dict[str,
         or record.get("runtime_sha256") != runtime_fingerprint()
         for record in (physical, automated)
     ):
-        fail("RC evidence must bind the exact prerelease version and runtime")
+        fail("Prerelease evidence must bind the exact prerelease version and runtime")
     if physical.get("status") != "pending_hardware_validation":
-        fail("RC evidence must explicitly disclose pending hardware validation")
+        fail("Prerelease evidence must explicitly disclose pending hardware validation")
     if "runtime_amendment" in physical:
-        fail("RC hardware trials cannot inherit a stable physical receipt")
+        fail("Prerelease hardware trials cannot inherit a stable physical receipt")
 
 
 def check_runtime_acceptance(physical: dict[str, object], automated: dict[str, object]) -> None:

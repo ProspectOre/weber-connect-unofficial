@@ -151,18 +151,22 @@ def validate_registry(registry: dict[str, Any], root: Path = ROOT) -> None:
         "current_candidate",
     )
     version = candidate["version"]
-    if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:rc\d+)?", version):
+    if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:(?:b|rc)\d+)?", version):
         raise SupportError("current_candidate.version must be an exact version")
     publication = candidate["publication_status"]
     if publication not in ("unpublished", "published_beta", "published_stable"):
         raise SupportError(
             "Candidate publication status must be unpublished, published_beta or published_stable"
         )
-    if publication == "published_beta" and not re.fullmatch(r"\d+\.\d+\.\d+rc[1-9]\d*", version):
-        raise SupportError("A published beta must use an exact release-candidate version")
-    stable = "rc" not in version
+    if publication == "published_beta" and not re.fullmatch(
+        r"\d+\.\d+\.\d+(?:b|rc)[1-9]\d*", version
+    ):
+        raise SupportError("A published beta must use an exact beta or release-candidate version")
+    stable = re.fullmatch(r"\d+\.\d+\.\d+", version) is not None
     if publication == "published_stable" and not stable:
-        raise SupportError("A published stable release must not use a release-candidate version")
+        raise SupportError(
+            "A published stable release must not use a beta or release-candidate version"
+        )
     expected_status = ACCEPTED if stable else PENDING
     if candidate["hardware_status"] != expected_status:
         raise SupportError(f"Current candidate hardware status must be {expected_status}")

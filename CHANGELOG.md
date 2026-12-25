@@ -1,9 +1,12 @@
 # Changelog
 
-## 3.4.0rc2 — Steadier pairing
+## 3.4.0b2 — Steadier pairing
 
 3.4.0rc1 plus a fix for pairing when the Bluetooth connection drops. Normal pairing
 passed on a real Connect Hub. A dropped connection has only been tested in simulation.
+
+If you installed 3.4.0rc1, HACS won't offer you this version, because it sorts "b" below
+"rc". Choose 3.4.0b2 by hand in HACS once.
 
 - If the connection drops before the device is asked for approval, setup reconnects
   by itself.
