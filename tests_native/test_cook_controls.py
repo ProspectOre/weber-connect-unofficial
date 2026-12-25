@@ -1087,19 +1087,20 @@ def test_the_connection_itself_refuses_a_stale_or_unsafe_burner_command():
     assert hub.commands == []
 
 
-def test_a_burner_that_still_shows_a_flame_is_not_confirmed_as_off():
+@pytest.mark.parametrize(("level", "flame"), [(0, 1), (1, 0)])
+def test_a_burner_whose_flame_does_not_match_is_not_confirmed(level, flame):
     hub = simulated_grill(mode=MANUAL_MODE)
 
     async def scenario(session):
         original = hub.set_mode
 
-        def stuck_valve(payload):
+        def wrong_flame(payload):
             original(payload)
-            hub.burners[0][6] = 1
+            hub.burners[0][6] = flame
 
-        with patch.object(hub, "set_mode", stuck_valve):
-            await refused(change_burner(session, 0, 0), "burner_not_confirmed")
-        assert hub.burners[0][3] == 1
+        with patch.object(hub, "set_mode", wrong_flame):
+            await refused(change_burner(session, 0, level), "burner_not_confirmed")
+        assert hub.burners[0][3] == (2 if level else 1)
 
     simulate(hub, scenario, **OVERRIDE)
     assert kinds(hub) == [0x0C]

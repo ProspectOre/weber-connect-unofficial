@@ -52,7 +52,7 @@ current-status requests to Weber. Version 3.3.0 can also read program details fo
 reported probe targets.
 
 From 3.4.0 the owner can allow changes in the integration's settings. The default is
-read-only, including after an upgrade, and then the connection refuses every command.
+read-only, also when upgrading from 3.3.0 or earlier, and then the connection refuses every command.
 The choices are cook controls (probe targets, timers, name and display), grill controls
 (light, temperature during a cook, and shutdown) and an extreme override for burners
 that are already lit. Grill controls and the override each need a warning to be accepted.

@@ -20,7 +20,7 @@ What Home Assistant may change is the user's choice, made in the entry's setting
 
 | Choice | What it adds |
 | --- | --- |
-| Read-only (default, and after every upgrade) | Nothing. No control entity exists, and the connection refuses every command. |
+| Read-only (default, including after an upgrade from 3.3.0 or earlier) | Nothing. No control entity exists, and the connection refuses every command. |
 | Controls | Probe targets, timers, the device's own name, the display unit and what the display shows |
 | Controls and grill | Light, grill temperature and shutdown, after a warning |
 | Extreme override | The level of a lit burner, and turning one off, after a second warning about fire and gas |
@@ -57,6 +57,8 @@ A burner command carries the level of every main burner, so all of them must be 
   burner must also report a flame, and a burner that is off must not.
 - It changes exactly one burner, which must be lit and unlocked. It never opens a
   closed burner, and it always leaves one lit. Use shutdown to turn off the last one.
+- A new level counts as done only while the burner still reports a flame, and off only
+  when the flame is gone.
 - A lit infrared broiler blocks the change, and it has no control.
 - **Remaining risk:** if someone turns a knob between the grill's report and the command,
   which is the delay through Weber's cloud plus up to two seconds, the command can ask

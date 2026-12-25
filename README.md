@@ -77,7 +77,7 @@ show unknown readings. Local telemetry without authenticated peer setup is disab
 Through 3.3.0 the integration only reads. From 3.4.0 it still only reads until you allow
 more under **Controls** in its settings:
 
-- **Read-only** is the default, and stays on after an upgrade. Nothing is sent.
+- **Read-only** is the default, also when you upgrade from 3.3.0 or earlier. Nothing is sent.
 - **Controls** adds probe targets, timers, the device's own name and its display. Not
   yet tested on grills.
 - **Controls and grill** adds the light, the temperature during a cook, and shutdown.

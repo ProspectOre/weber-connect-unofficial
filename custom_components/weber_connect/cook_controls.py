@@ -532,7 +532,8 @@ class CookControls:
                 if level == 0:
                     # A flame that is still there must not count as off.
                     return _is_off(burner)
-                return burner["state"] == "on" and burner["target_intensity"] == level
+                # Without a flame, gas may be flowing unlit.
+                return _is_lit(burner) and bool(burner["target_intensity"] == level)
 
             await self._async_change(burner_is_set, command, failure="burner_not_confirmed")
 
