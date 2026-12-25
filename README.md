@@ -86,8 +86,8 @@ more under **Controls** in its settings:
 
 Grill and burner controls have never been tested on a real grill. Read the warnings, stay
 at the grill, and don't use them in automations. Temperature, shutdown and burner changes
-need a second press to confirm. That stops a slip, but not an automation, which can press
-both buttons. Grill, burner and
+need a second press to confirm. That stops a slip, but not an automation, which can do
+both steps. Grill, burner and
 display content controls appear only if your device says it supports them.
 Home Assistant reports success only when the device shows the change. The light is the
 exception, because no device reports whether it is on. If it says a change

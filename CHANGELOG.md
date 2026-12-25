@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.4.0b3 — Clearer controls
+
+3.4.0b2 with controls that are easier to read and tell apart. What is sent to your device
+has not changed. **No control has been tested on a real grill.**
+
+- Burner controls now start with the burner's number, such as "Burner 1: choose level".
+  Before, a phone cut the name off before the number, so the burners looked alike.
+- "Shutdown 1: prepare" is now a switch. It is on while you can confirm the shutdown, and
+  turns off after one minute. You can also turn it off to change your mind.
+- Setting and starting now come before clearing and stopping. "Cancel timer 1" is now
+  "Timer 1: stop".
+- A probe's nickname now shows on its target controls too.
+- The button on each warning now says what it allows.
+
+Entity IDs you already have stay the same, except that "Shutdown 1: prepare" changes from a
+button to a switch. If a dashboard uses it, choose the new one there.
+
 ## 3.4.0b2 — Steadier pairing
 
 3.4.0rc1 plus a fix for pairing when the Bluetooth connection drops. Normal pairing

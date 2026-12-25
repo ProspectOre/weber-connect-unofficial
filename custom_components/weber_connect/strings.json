@@ -142,17 +142,19 @@
       },
       "grill_warning": {
         "title": "Before you turn on grill controls",
-        "description": "These controls have never been tested on a real grill. The grill may do nothing, or something you did not expect.\n\n- Changing the temperature or shutting down affects a live fire.\n- Stay close enough to see the grill and to use its own controls.\n- If the cook ends just as you confirm a new temperature, we don't know what the grill will do. It might heat again. Watch it until the new target shows.\n- Don't use these controls in automations. Confirming protects you from a slip, but an automation can press both buttons.\n- Home Assistant has no command to light a grill.",
+        "description": "These controls have never been tested on a real grill. The grill may do nothing, or something you did not expect.\n\n- Changing the temperature or shutting down affects a live fire.\n- Stay close enough to see the grill and to use its own controls.\n- If the cook ends just as you confirm a new temperature, we don't know what the grill will do. It might heat again. Watch it until the new target shows.\n- Don't use these controls in automations. Confirming protects you from a slip, but an automation can do both steps.\n- Home Assistant has no command to light a grill.",
         "data": {
           "warning_read": "I understand, and I will stay near the grill"
-        }
+        },
+        "submit": "Allow grill controls"
       },
       "burner_warning": {
         "title": "Warning: fire and gas",
         "description": "Burner controls change the flow of gas. They have never been tested on a real grill. A wrong level could cause a fire, burns, a gas leak or an explosion.\n\n- Stand at the grill with the lid open and watch the flames whenever you use them.\n- Don't turn the grill's knobs while a change is being sent.\n- Never use them in automations, or when you are away. Home Assistant can't tell whether a person or an automation confirmed a change.\n- If a flame goes out or you smell gas, turn the burners and the gas supply off at the grill.\n\nHome Assistant can change or turn off a burner that is already lit. It can't light one, and it leaves at least one burner on. Every change has to be confirmed.",
         "data": {
           "warning_read": "I accept the risk, and I will stand at the grill"
-        }
+        },
+        "submit": "Allow burner controls"
       }
     },
     "error": {
@@ -338,16 +340,16 @@
     },
     "button": {
       "clear_probe_target": {
-        "name": "Clear probe {number} target"
+        "name": "Probe {number} target: clear"
+      },
+      "clear_probe_target_named": {
+        "name": "Probe {number} target: clear · {nickname}"
       },
       "start_timer": {
-        "name": "Start timer {number}"
+        "name": "Timer {number}: start"
       },
       "cancel_timer": {
-        "name": "Cancel timer {number}"
-      },
-      "prepare_shutdown": {
-        "name": "Shutdown 1: prepare"
+        "name": "Timer {number}: stop"
       },
       "confirm_shutdown": {
         "name": "Shutdown 2: confirm"
@@ -356,7 +358,7 @@
         "name": "Toggle knob lights"
       },
       "confirm_burner": {
-        "name": "Burner change 2: confirm"
+        "name": "Burner change: confirm"
       },
       "confirm_grill_target": {
         "name": "Grill target 2: confirm"
@@ -364,16 +366,19 @@
     },
     "number": {
       "probe_target": {
-        "name": "Set probe {number} target"
+        "name": "Probe {number} target"
+      },
+      "probe_target_named": {
+        "name": "Probe {number} target · {nickname}"
       },
       "timer_duration": {
-        "name": "Timer {number} length"
+        "name": "Timer {number}: length"
       },
       "grill_target": {
         "name": "Grill target 1: choose"
       },
       "burner_level": {
-        "name": "Burner change 1: choose burner {number} level"
+        "name": "Burner {number}: choose level"
       }
     },
     "select": {
@@ -391,6 +396,11 @@
           "probe_temperature": "Probe temperature",
           "both": "Both"
         }
+      }
+    },
+    "switch": {
+      "prepare_shutdown": {
+        "name": "Shutdown 1: prepare"
       }
     },
     "text": {
@@ -425,7 +435,7 @@
       "message": "Probe {number} is in a guided cook. Change or end it in the Weber app. Nothing was sent."
     },
     "timer_running": {
-      "message": "Timer {number} is already running. Cancel it first. Nothing was sent."
+      "message": "Timer {number} is already running. Stop it first. Nothing was sent."
     },
     "timer_length_not_whole": {
       "message": "Choose a whole number of minutes. Nothing was sent."
@@ -446,7 +456,7 @@
       "message": "This grill can't be shut down from Home Assistant. If the grill is lit or hot, shut it down at the grill. Nothing was sent."
     },
     "shutdown_not_prepared": {
-      "message": "Press \"Shutdown 1: prepare\" first, then confirm within one minute. Nothing was sent."
+      "message": "Turn on \"Shutdown 1: prepare\" first, then confirm within one minute. Nothing was sent."
     },
     "shutdown_not_sent": {
       "message": "The grill did not report what it is doing, so nothing was sent. If the grill is lit or hot, shut it down at the grill."

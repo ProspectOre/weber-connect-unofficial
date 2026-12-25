@@ -4,5 +4,5 @@ requires-python = ">=3.14"
 
 [[package]]
 name = "weber-connect-unofficial"
-version = "3.4.0b2"
+version = "3.4.0b3"
 source = { virtual = "." }

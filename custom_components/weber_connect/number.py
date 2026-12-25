@@ -16,6 +16,7 @@ from .capabilities import TemperatureLimits
 from .const import DOMAIN
 from .control_entity import (
     WeberControlEntity,
+    WeberProbeControl,
     WeberSlotControl,
     async_add_probe_controls,
     async_add_when_reported,
@@ -82,7 +83,7 @@ async def async_setup_entry(
     async_add_probe_controls(hass, entry, coordinator, async_add_entities, probe_controls)
 
 
-class WeberProbeTarget(WeberSlotControl, NumberEntity):
+class WeberProbeTarget(WeberProbeControl, NumberEntity):
     """The temperature at which the Hub alerts for one probe."""
 
     _attr_translation_key = "probe_target"
