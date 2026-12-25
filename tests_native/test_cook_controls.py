@@ -1018,6 +1018,19 @@ def test_display_content_needs_the_device_to_support_it():
     assert hub.commands == [(0x09, b"\x16\x01\x03")]
 
 
+def test_a_refused_light_is_reported_while_a_target_read_is_open():
+    hub = simulated_grill()
+    hub.probes[0].update(state=ACTIVE, plan=1)
+    hub.ignored = {0x0B}
+    hub.refused = {0x09}
+
+    async def scenario(session):
+        assert session._probe_targets._reading is not None
+        await refused(session.controls.async_toggle_light(), "not_confirmed")
+
+    simulate(hub, scenario, **GRILL)
+
+
 @pytest.mark.parametrize("refuse", [False, True])
 def test_the_light_is_switched_once(refuse):
     hub = simulated_grill()

@@ -634,12 +634,11 @@ class WeberCloudSession:
                 read_refused = self._probe_targets.refused(time.monotonic())
                 if read_refused:
                     self.program_read_error = parse_error_payload(message.payload)["error_type"]
-                if read_refused and not self._read_for_change:
-                    # The read was sent before any command that is still waiting. If a
-                    # status read was refused instead, the next one is refused too.
-                    continue
-                if self.controls.receive_error() or read_refused:
-                    # Report it to whoever sent the command.
+                # A read that no change asked for was sent before any waiting command.
+                earlier_read = read_refused and not self._read_for_change
+                if self.controls.receive_error(may_answer_read=earlier_read) or read_refused:
+                    # Whoever sent the command was told. If a status read was refused
+                    # instead of the target read, the next one is refused too.
                     continue
                 if self._reads_rejected:
                     # Each read in a round can be refused. One refusal is enough.

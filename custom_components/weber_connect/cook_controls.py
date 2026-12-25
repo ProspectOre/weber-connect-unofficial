@@ -224,6 +224,7 @@ class CookControls:
         self._report: CookReport | None = None
         self._report_at = 0.0
         self._waiting: tuple[Source, Match, asyncio.Future[bool]] | None = None
+        self._report_shows_change = True
         self._answered = asyncio.Event()
         self._next_report: tuple[Source, Match, asyncio.Future[CookReport | None]] | None = None
         self._errors_expected_until = 0.0
@@ -270,14 +271,17 @@ class CookControls:
                 if matches(report):
                     self._finish(True)
 
-    def receive_error(self) -> bool:
+    def receive_error(self, *, may_answer_read: bool = False) -> bool:
         """End a waiting change. Return False if the error answers a read.
 
         The controller's errors name no request, so this can only say that the
-        change was not confirmed.
+        change was not confirmed. If the error may answer an earlier read, a change
+        that a report will show goes on waiting for that report.
         """
 
         if asyncio.get_running_loop().time() >= self._errors_expected_until:
+            return False
+        if may_answer_read and self._report_shows_change:
             return False
         self._finish(False)
         return True
@@ -504,7 +508,10 @@ class CookControls:
             loop = asyncio.get_running_loop()
             refused_by = loop.time() + LIGHT_REFUSAL_WAIT
             await self._async_change(
-                lambda _report: loop.time() >= refused_by, ToggleLight(), source=Source.SETTINGS
+                lambda _report: loop.time() >= refused_by,
+                ToggleLight(),
+                source=Source.SETTINGS,
+                report_shows_change=False,
             )
 
     def _prepare(self, command: type[CookCommand], value: Any = None) -> None:
@@ -746,12 +753,14 @@ class CookControls:
         failure: str = "not_confirmed",
         unsent: str = "not_connected",
         source: Source = Source.COOK,
+        report_shows_change: bool = True,
     ) -> None:
         """Send the commands once, then read reports until one shows the change."""
 
         loop = asyncio.get_running_loop()
         finished: asyncio.Future[bool] = loop.create_future()
         self._waiting = (source, matches, finished)
+        self._report_shows_change = report_shows_change
         confirmed = nothing_sent = False
         try:
             async with asyncio.timeout(self._confirm_timeout):
