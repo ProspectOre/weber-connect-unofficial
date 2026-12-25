@@ -99,8 +99,10 @@ Home Assistant retains no credential after the flow is discarded.
   target or a range. As a safeguard it is read again every five minutes.
   Only one of these reads is open at a time, because neither replies nor errors
   name the request they answer. An open read ends with its reply, an error or its
-  30-second window. Its slot stays reserved if the session ends first, so a reply
-  is never used for the next session.
+  30-second window. Its slot stays reserved for that window if the session ends first, so
+  its reply isn't used for the next session. A reply that comes even later can only be
+  mistaken if the next session has the same program and plan IDs, and the next read
+  corrects it.
   Every failure (refused, unreadable, mismatched or unanswered) is handled the same
   way: known targets stay, and the slot is read again after 30 seconds, doubling to
   at most five minutes. An error while a target read is open never counts against
