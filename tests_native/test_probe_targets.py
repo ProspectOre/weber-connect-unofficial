@@ -1,6 +1,7 @@
 """OEM-derived program fixtures and stale-target regression tests."""
 
 import struct
+from itertools import pairwise
 
 import pytest
 
@@ -356,17 +357,59 @@ def test_retired_session_reply_is_drained_before_requesting_replacement(transiti
     assert replacement["target_temperature_c"] == 60
 
 
-def test_expired_pending_read_never_overlaps_a_retry():
+@pytest.mark.parametrize("reply", [None, b"unreadable"])
+def test_a_missed_reply_is_read_again_without_reconnecting(reply):
     cache = ProbeTargets()
     row = probe()
-    cache.sync([row], 10, 0)
+    assert cache.sync([row], 10, 0) == [2]
     cache.requested(2, 0)
-    cache.receive(b"malformed unidentifiable reply", 10, 31)
-    assert cache.sync([row], 10, 31) == []
-    assert row["target_temperature_c"] is None
-    cache.receive(program_frame(), 10, 32)
-    assert cache.sync([row], 10, 33) == [2]
-    assert row["target_temperature_c"] is None
+    if reply is not None:
+        cache.receive(reply, 10, 1)
+    assert cache.sync([row], 10, 29) == []
+    assert cache.unreadable(2, 30)
+    assert cache.sync([row], 10, 30) == [2]
+    assert cache.unreadable(2, 30)
+    cache.receive(program_frame(), 10, 30)  # Too late, and nothing is in flight.
+    cache.requested(2, 30)
+    assert cache.unreadable(2, 31)
+    cache.receive(program_frame(), 10, 31)
+    cache.sync([row], 10, 32)
+    assert row["target_temperature_c"] == 50
+    assert not cache.unreadable(2, 32)
+    assert cache.read_counts == {
+        "requested": 2,
+        "matched": 1,
+        "mismatched": 1,
+        "unreadable": int(reply is not None),
+        "unanswered": int(reply is None),
+    }
+
+
+def test_an_unreadable_reply_after_the_window_counts_as_no_answer():
+    cache = ProbeTargets()
+    cache.sync([probe()], 10, 0)
+    cache.requested(2, 0)
+    cache.receive(b"unreadable", 10, 31)
+    assert cache.sync([probe()], 10, 32) == [2]
+    assert (cache.read_counts["unreadable"], cache.read_counts["unanswered"]) == (1, 1)
+
+
+def test_reads_slow_down_while_replies_stay_missing_and_recover():
+    cache = ProbeTargets()
+    asked = []
+    for now in range(0, 2000, 5):
+        if cache.sync([probe()], 10, now):
+            asked.append(now)
+            cache.requested(2, now)
+    gaps = [later - earlier for earlier, later in pairwise(asked)]
+    assert gaps[:7] == [30, 60, 90, 150, 270, 330, 330]
+    # A target set meanwhile starts a new session, which is read without that wait.
+    cache = ProbeTargets()
+    for now in (0, 30):
+        assert cache.sync([probe()], 10, now) == [2]
+        cache.requested(2, now)
+    assert cache.sync([probe()], 10, 60) == []
+    assert cache.sync([probe(session_id=8)], 10, 61) == [2]
 
 
 def test_controller_error_recognizes_pending_read_for_disappeared_session():

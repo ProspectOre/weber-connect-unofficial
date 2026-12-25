@@ -242,6 +242,10 @@ class WeberCloudSession:
         return self._probe_targets.requests_suspended
 
     @property
+    def program_read_counts(self) -> dict[str, int]:
+        return dict(self._probe_targets.read_counts)
+
+    @property
     def reports_carry_uptime(self) -> bool:
         """Whether the last cook report shows when the device made it."""
 

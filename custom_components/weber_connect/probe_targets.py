@@ -17,6 +17,7 @@ from .state import ACTIVE_SESSION_STATES
 
 PROGRAM_REFRESH_SECONDS = 30.0
 PROGRAM_MAX_AGE_SECONDS = 60.0
+PROGRAM_MAX_RETRY_SECONDS = 300.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,16 +45,43 @@ class ProbeTargets:
         # The record object is a local session generation. Retain outstanding
         # owners even when an active session disappears or reuses its wire IDs.
         self._pending: dict[int, _Record] = {}
+        # Reads in a row, by slot, that brought no usable reply.
+        self._misses: dict[int, int] = {}
         self.requests_suspended = False
         self._refused_once = False
+        self.read_counts = dict.fromkeys(
+            ("requested", "matched", "mismatched", "unreadable", "unanswered"), 0
+        )
 
     def clear(self) -> None:
         self._records.clear()
         self._pending.clear()
+        self._misses.clear()
+
+    def _release_missed(self, now: float) -> None:
+        """Let a slot be read again after a lost or unreadable reply.
+
+        Ask again when the reply window ends, as the Weber app does. Wait longer
+        after each further miss, up to PROGRAM_MAX_RETRY_SECONDS.
+        """
+        for slot, record in list(self._pending.items()):
+            if record.pending_until is not None:
+                if now < record.pending_until:
+                    continue
+                self.read_counts["unanswered"] += 1
+            del self._pending[slot]
+            record.pending_until = None
+            misses = self._misses[slot] = self._misses.get(slot, 0) + 1
+            if misses > 1:
+                delay = PROGRAM_REFRESH_SECONDS * 2 ** min(misses - 2, 8)
+                record.request_after = max(
+                    record.request_after, now + min(delay, PROGRAM_MAX_RETRY_SECONDS)
+                )
 
     def sync(self, probes: list[dict[str, Any]], version: int, now: float) -> list[int]:
         """Apply only current step targets and return bounded probe slots to read."""
 
+        self._release_missed(now)
         active: dict[int, _Record] = {}
         due: list[int] = []
         for probe in probes:
@@ -109,13 +137,18 @@ class ProbeTargets:
         record.request_after = now + PROGRAM_REFRESH_SECONDS
         record.pending_until = record.request_after
         self._pending[slot] = record
+        self.read_counts["requested"] += 1
 
     def unreadable(self, slot: int, now: float) -> bool:
-        """Whether this slot's target can't be read until the next connection."""
+        """Whether the latest finished read of this slot brought no usable reply."""
 
         record = self._pending.get(slot)
-        return self.requests_suspended or (
-            record is not None and (record.pending_until is None or now >= record.pending_until)
+        return (
+            self.requests_suspended
+            or slot in self._misses
+            or (
+                record is not None and (record.pending_until is None or now >= record.pending_until)
+            )
         )
 
     def controller_error(self, now: float) -> bool:
@@ -166,6 +199,7 @@ class ProbeTargets:
         try:
             program = parse_probe_program(payload, version)
         except ProgramDecodeError:
+            self.read_counts["unreadable"] += 1
             # A malformed response cannot identify which pending read failed.
             for pending_record in self._pending.values():
                 if pending_record.pending_until is not None and now < pending_record.pending_until:
@@ -175,14 +209,18 @@ class ProbeTargets:
         record = self._records.get(program.slot)
         pending = self._pending.get(program.slot)
         if pending is None or pending.key.message_version != version:
+            self.read_counts["mismatched"] += 1
             return
         del self._pending[program.slot]
+        self._misses.pop(program.slot, None)
         pending_until, pending.pending_until = pending.pending_until, None
         if record is not pending or pending_until is None or now >= pending_until:
             return
         if program.program_id != record.key.program_id or program.plan_id != record.key.plan_id:
             record.program = None
+            self.read_counts["mismatched"] += 1
             return
+        self.read_counts["matched"] += 1
         self._refused_once = False
         record.program = program
         record.expires_at = now + PROGRAM_MAX_AGE_SECONDS

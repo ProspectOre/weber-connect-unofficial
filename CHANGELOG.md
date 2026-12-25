@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.4.0b4 — Probe targets come back
+
+3.4.0b3 plus a fix for probe targets that stayed empty. **It has only been tested in
+simulation.**
+
+- If the device's answer about a probe target is lost or can't be read, the integration
+  asks again within a minute or so. Before, that target stayed empty until the next
+  reconnection, and Home Assistant refused to set a new one.
+- Diagnostics now count how many target requests were answered, lost or unreadable.
+
+A Searwood owner saw no probe targets on 3.3.0rc13. This may be why, but it isn't confirmed.
+
 ## 3.4.0b3 — Clearer controls
 
 3.4.0b2 with controls that are easier to read and tell apart. What is sent to your device

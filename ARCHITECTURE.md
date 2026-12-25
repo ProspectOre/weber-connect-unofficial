@@ -97,9 +97,10 @@ Home Assistant retains no credential after the flow is discarded.
   controller and match the current in-flight probe, program, plan and version.
   The controller assigns independent response sequences; it does not echo
   request or session IDs. Session changes discard targets but retain the original
-  outstanding read owner until its reply is consumed or the connection resets.
-  Undecodable replies retain that owner because their slot cannot be trusted;
-  optional targets remain unknown until an attributable reply or reconnect.
+  outstanding read owner until its reply is consumed, its 30-second window ends
+  or the connection resets. A lost or undecodable reply leaves the target
+  unknown until the slot is read again: first when the window ends, then after
+  30 seconds, doubling to at most five minutes until a reply can be used.
   The current step selects a single
   target or a range. Program data refreshes at most every 30 seconds per active
   probe and expires after 60 seconds; session changes and reconnects discard it.
