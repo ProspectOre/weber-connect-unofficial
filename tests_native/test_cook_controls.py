@@ -197,7 +197,8 @@ class SimulatedHub:
             rows = [payload[at : at + 14] for at in range(3, len(payload), 14)]
             for row in rows:
                 assert (row[0], row[1], row[2::3]) == (4, 12, b"\x01\x02\x03\x04")
-                self.burners[row[4]].update({3: row[7], 4: row[10], 7: row[13]})
+                flame = int(row[7] == 2)
+                self.burners[row[4]].update({3: row[7], 4: row[10], 6: flame, 7: row[13]})
 
     def session(self, action: int, slot: int, program: bytes, plan: int) -> None:
         probe = self.probes[slot]
@@ -1086,6 +1087,44 @@ def test_the_connection_itself_refuses_a_stale_or_unsafe_burner_command():
     assert hub.commands == []
 
 
+def test_a_burner_that_still_shows_a_flame_is_not_confirmed_as_off():
+    hub = simulated_grill(mode=MANUAL_MODE)
+
+    async def scenario(session):
+        original = hub.set_mode
+
+        def stuck_valve(payload):
+            original(payload)
+            hub.burners[0][6] = 1
+
+        with patch.object(hub, "set_mode", stuck_valve):
+            await refused(change_burner(session, 0, 0), "burner_not_confirmed")
+        assert hub.burners[0][3] == 1
+
+    simulate(hub, scenario, **OVERRIDE)
+    assert kinds(hub) == [0x0C]
+
+
+def test_a_confirmation_that_waited_too_long_is_not_sent():
+    hub = simulated_grill(mode=MANUAL_MODE)
+
+    async def scenario(session):
+        controls = session.controls
+        controls.prepare_burner_level(0, 6)
+        controls.prepare_shutdown()
+        async with controls._lock:
+            waiting = [
+                asyncio.create_task(controls.async_confirm_burner_level()),
+                asyncio.create_task(controls.async_shut_down()),
+            ]
+            await asyncio.sleep(60)
+        await refused(waiting[0], "burner_not_prepared")
+        await refused(waiting[1], "shutdown_not_prepared")
+
+    simulate(hub, scenario, **OVERRIDE)
+    assert hub.commands == []
+
+
 @pytest.mark.parametrize("answer", ["ignored", "refused", "vanished"])
 def test_an_unconfirmed_burner_change_says_so_and_is_never_resent(answer):
     hub = simulated_grill(mode=MANUAL_MODE)
@@ -1352,6 +1391,8 @@ async def test_home_assistant_entities_control_the_simulated_grill(hass):
                 for number in (1, 2)
             ]
 
+        with pytest.raises(ServiceValidationError, match="whole number"):
+            await call("number", "set_value", "burner_1_set_level", value=0.5)
         assert to_confirm() == [6, None]
         await call("number", "set_value", "burner_2_set_level", value=0)
         assert to_confirm() == [None, 0]

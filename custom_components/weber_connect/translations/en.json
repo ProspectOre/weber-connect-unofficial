@@ -135,7 +135,7 @@
               "burner_override": "Extreme override: change burners (never tested on a real grill)"
             },
             "data_description": {
-              "access": "Only controls your device says it supports are added.",
+              "access": "Light, temperature, shutdown, burner and display content controls are added only if your device says it supports them.",
               "burner_override": "Needs grill controls. You will see a warning about fire and gas before this turns on."
             }
           }
@@ -461,6 +461,9 @@
     },
     "burner_not_supported": {
       "message": "This grill did not say that its burners can be controlled, so nothing was sent. Use the grill's own controls."
+    },
+    "burner_level_not_whole": {
+      "message": "Choose a whole number from 0 to 10. Nothing was sent."
     },
     "burner_not_prepared": {
       "message": "Choose a burner level first, then confirm within one minute. The level you chose is shown in that burner's details. Nothing was sent."

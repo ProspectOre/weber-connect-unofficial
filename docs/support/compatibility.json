@@ -422,7 +422,7 @@
         "custom_components/weber_connect/weber_cloud_socket.py",
         "tests_native/test_cloud_socket.py"
       ],
-      "disposition": "RC3 continues to reject settings writes and empty program-detail requests. It permits only empty status/capability reads plus an exact two-byte active-probe program read. Requests and responses are bounded and correlated; no cooking or target controls are enabled in 3.3.0. From 3.4.0, typed controls use a separate path on the Connect Hub only, and telemetry requests stay read-only."
+      "disposition": "RC3 continues to reject settings writes and empty program-detail requests. It permits only empty status/capability reads plus an exact two-byte active-probe program read. Requests and responses are bounded and correlated; no cooking or target controls are enabled in 3.3.0. From 3.4.0, typed controls use a separate path, and telemetry requests stay read-only. No control works until the owner allows it in the settings. Grill, burner and display content controls also need the device to report support. No control has been tested on a grill."
     },
     {
       "id": "searwood-pairing-retries",

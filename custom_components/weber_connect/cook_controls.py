@@ -16,7 +16,6 @@ from typing import Any, Protocol
 from .capabilities import ReportedControls, TemperatureLimits
 from .const import CLOUD_READING_MAX_AGE
 from .cook_commands import (
-    BURNER_MESSAGE_VERSION,
     MAX_GRILL_DC,
     MAX_SIMPLE_PLAN_ID,
     MAX_TARGET_DC,
@@ -90,8 +89,6 @@ class CookControlError(RuntimeError):
 
 class CookCommandLink(Protocol):
     """The open connection that carries cook commands."""
-
-    message_version: int
 
     @property
     def cook_commands_ready(self) -> bool: ...
@@ -292,7 +289,6 @@ class CookControls:
             self.access is ControlAccess.GRILL
             and self.burner_override
             and self.reported.smart_valves
-            and self._link.message_version >= BURNER_MESSAGE_VERSION
         )
 
     def _changes_one_lit_burner(self, wanted: tuple[BurnerSetting, ...]) -> bool:
@@ -507,10 +503,13 @@ class CookControls:
         prepared, self._burner_change = self._burner_change, None
         if not self.burners_supported:
             raise CookControlError("burner_not_supported")
-        if prepared is None or asyncio.get_running_loop().time() >= prepared[2]:
+        if prepared is None:
             raise CookControlError("burner_not_prepared")
-        index, level, _expires = prepared
+        index, level, expires = prepared
         async with self._lock:
+            # Another change may have held this one up.
+            if asyncio.get_running_loop().time() >= expires:
+                raise CookControlError("burner_not_prepared")
             status = await self._async_current_report(
                 Source.SETTINGS, lambda report: report["device_state"] is not None
             )
@@ -531,7 +530,8 @@ class CookControls:
                     {"state": None, "target_intensity": None},
                 )
                 if level == 0:
-                    return bool(burner["state"] == "off")
+                    # A flame that is still there must not count as off.
+                    return _is_off(burner)
                 return burner["state"] == "on" and burner["target_intensity"] == level
 
             await self._async_change(burner_is_set, command, failure="burner_not_confirmed")
@@ -544,13 +544,13 @@ class CookControls:
     async def async_shut_down(self) -> None:
         """End the cook, if this was prepared and the grill says it is cooking."""
 
-        ready = asyncio.get_running_loop().time() < self._shutdown_ready_until
-        self._shutdown_ready_until = 0.0
+        ready_until, self._shutdown_ready_until = self._shutdown_ready_until, 0.0
         if self.access is not ControlAccess.GRILL or not self.reported.shutdown:
             raise CookControlError("shutdown_not_supported")
-        if not ready:
-            raise CookControlError("shutdown_not_prepared")
         async with self._lock:
+            # Another change may have held this one up.
+            if asyncio.get_running_loop().time() >= ready_until:
+                raise CookControlError("shutdown_not_prepared")
             status = await self._async_current_report(
                 Source.SETTINGS,
                 lambda report: report["device_state"] is not None,

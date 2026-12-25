@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .cook_commands import BURNER_VERSION, COOK_MODE_VERSION, DISPLAY_CONTENT_VERSION
 from .saber_frames import parse_tlv
 
 _CONTROL_INTERFACES = 8
@@ -90,8 +91,11 @@ def _limits(records: list[bytes]) -> tuple[TemperatureLimits, ...]:
     return tuple(limits)
 
 
-def parse_reported_controls(payload: bytes) -> ReportedControls:
-    """Return the optional controls in one complete capability report."""
+def parse_reported_controls(payload: bytes, version: int) -> ReportedControls:
+    """Return the optional controls in one complete capability report.
+
+    A control that this message version can't carry counts as missing.
+    """
 
     fields = parse_tlv(payload)
     if -1 in fields:
@@ -105,8 +109,9 @@ def parse_reported_controls(payload: bytes) -> ReportedControls:
     capabilities, interfaces = bits(_CAPABILITY_BITS), bits(_CONTROL_INTERFACES)
     return ReportedControls(
         light=bool(interfaces & _LIGHT_INTERFACE_BIT),
-        smart_valves=bool(interfaces & _SMART_VALVE_INTERFACE_BIT),
-        shutdown=bool(capabilities & _SHUTDOWN_BIT),
-        display_content=bool(capabilities & _DISPLAY_CONTENT_BIT),
-        grill_limits=_limits(fields.get(_GRILL_LIMITS, [])),
+        smart_valves=version >= BURNER_VERSION and bool(interfaces & _SMART_VALVE_INTERFACE_BIT),
+        shutdown=version >= COOK_MODE_VERSION and bool(capabilities & _SHUTDOWN_BIT),
+        display_content=version >= DISPLAY_CONTENT_VERSION
+        and bool(capabilities & _DISPLAY_CONTENT_BIT),
+        grill_limits=_limits(fields.get(_GRILL_LIMITS, []) if version >= COOK_MODE_VERSION else []),
     )

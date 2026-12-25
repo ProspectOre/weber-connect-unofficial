@@ -13,7 +13,8 @@ and look under **Controls**. You can go back to read-only at any time.
 - **Extreme override:** change the level of a burner that is already lit, or turn one
   off. This changes the flow of gas and has **never been tested on a real grill**. Stand
   at the grill whenever you use it. Every change needs a second press to confirm.
-- Only controls your device says it supports appear. Nothing here can light a grill.
+- Grill, burner and display content controls appear only if your device says it supports
+  them. Nothing here can light a grill.
 - Home Assistant reports success only when the device shows the change. If it says a
   change was not confirmed, check the device before you try again.
 

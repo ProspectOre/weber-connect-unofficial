@@ -216,4 +216,22 @@ def bits(tag, value):
     ],
 )
 def test_optional_controls_need_a_clear_capability(payload, expected):
-    assert parse_reported_controls(payload) == expected
+    assert parse_reported_controls(payload, 11) == expected
+
+
+def test_a_control_the_message_version_cannot_carry_counts_as_missing():
+    payload = bits(8, 0b110) + bits(21, 1 << 2 | 1 << 15) + limit(900, 3000, tag=14)
+
+    def reported(version):
+        controls = parse_reported_controls(payload, version)
+        assert controls.light
+        assert controls.shutdown is bool(controls.grill_limits)
+        return controls.shutdown, controls.display_content, controls.smart_valves
+
+    assert [reported(version) for version in (6, 7, 9, 10, 11)] == [
+        (False, False, False),
+        (True, False, False),
+        (True, False, False),
+        (True, True, False),
+        (True, True, True),
+    ]

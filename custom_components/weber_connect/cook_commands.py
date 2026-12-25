@@ -54,7 +54,10 @@ _GRILL_MODE = 1
 _MANUAL_MODE = 7
 _BURNER_OFF = 1
 _BURNER_ON = 2
-BURNER_MESSAGE_VERSION = 11
+# The first message version that can carry each kind of command.
+COOK_MODE_VERSION = 7
+DISPLAY_CONTENT_VERSION = 10
+BURNER_VERSION = 11
 MAX_BURNER_LEVEL = 10
 MAX_BURNERS = 16
 
@@ -263,25 +266,23 @@ def encode_cook_command(command: CookCommand, version: int) -> tuple[int, bytes]
             return SETTINGS_COMMAND, bytes([_NAME_SETTING, len(encoded)]) + encoded
         case SetTemperatureUnit(fahrenheit) if type(fahrenheit) is bool:
             return SETTINGS_COMMAND, bytes([_UNIT_SETTING, 1, fahrenheit])
-        case SetDisplayContent(content) if version >= 10:
+        case SetDisplayContent(content) if version >= DISPLAY_CONTENT_VERSION:
             _within(content, 1, 3)
             return SETTINGS_COMMAND, bytes([_DISPLAY_CONTENT_SETTING, 1, content])
         case ToggleLight():
             return SETTINGS_COMMAND, bytes([_LIGHT_SETTING, 1, 1])
         # Older messages carry no mode, so they can't ask for either of these.
-        case SetGrillTemperature(target_dc) if version >= 7:
+        case SetGrillTemperature(target_dc) if version >= COOK_MODE_VERSION:
             _within(target_dc, MIN_GRILL_DC, MAX_GRILL_DC)
             if version >= 11:
                 return COOK_MODE_COMMAND, struct.pack("<BBBBBh", 1, 1, _GRILL_MODE, 2, 2, target_dc)
             return COOK_MODE_COMMAND, struct.pack("<Bh", _GRILL_MODE, target_dc)
-        case SetBurners(burners) if (
-            version >= BURNER_MESSAGE_VERSION and 0 < len(burners) <= MAX_BURNERS
-        ):
+        case SetBurners(burners) if version >= BURNER_VERSION and 0 < len(burners) <= MAX_BURNERS:
             # No temperature and no ignition request.
             return COOK_MODE_COMMAND, bytes([1, 1, _MANUAL_MODE]) + b"".join(
                 _burner_payload(burner) for burner in burners
             )
-        case ShutDown() if version >= 7:
+        case ShutDown() if version >= COOK_MODE_VERSION:
             # Mode zero, with no temperature, burner or ignition request.
             if version >= 11:
                 return COOK_MODE_COMMAND, bytes([1, 1, 0])

@@ -9,9 +9,11 @@ from homeassistant.components.number import NumberEntity, NumberMode, RestoreNum
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .capabilities import TemperatureLimits
+from .const import DOMAIN
 from .control_entity import (
     WeberControlEntity,
     WeberSlotControl,
@@ -178,6 +180,10 @@ class WeberBurnerLevel(WeberSlotControl, NumberEntity):
         return level if state == "on" else None
 
     async def async_set_native_value(self, value: float) -> None:
+        if not value.is_integer():
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="burner_level_not_whole"
+            )
         self._controls.prepare_burner_level(self._slot, int(value))
         # Choosing one burner drops the choice made for another.
         self.coordinator.async_update_listeners()

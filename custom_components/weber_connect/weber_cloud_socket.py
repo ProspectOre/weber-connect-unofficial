@@ -599,7 +599,9 @@ class WeberCloudSession:
                 self.controls.reported_limits = (
                     parse_probe_limits(message.payload) or self.controls.reported_limits
                 )
-                self.controls.reported = parse_reported_controls(message.payload)
+                self.controls.reported = parse_reported_controls(
+                    message.payload, self.message_version
+                )
                 continue
             if message.type_value == 0x83:
                 fields = parse_tlv(message.payload)

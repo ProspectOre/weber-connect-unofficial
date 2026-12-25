@@ -1,4 +1,4 @@
-"""Which product is paired, and which controls it has been cleared for."""
+"""Which product is paired. This is a label and never grants a control."""
 
 from __future__ import annotations
 

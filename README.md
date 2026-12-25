@@ -84,7 +84,8 @@ more under **Controls** in its settings:
 - **Extreme override** changes or turns off a burner that is already lit.
 
 Grill and burner controls have never been tested on a real grill. Read the warnings, stay
-at the grill, and don't use them in automations. Only controls your device reports appear.
+at the grill, and don't use them in automations. Grill, burner and
+display content controls appear only if your device says it supports them.
 Home Assistant reports success only when the device shows the change. If it says a change
 was not confirmed, check the device before you try again. The integration can't light a
 grill, start a cook, change its mode or set up Wi-Fi.
