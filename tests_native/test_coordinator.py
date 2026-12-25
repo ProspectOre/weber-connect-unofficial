@@ -60,6 +60,8 @@ class FakeTransport:
         self.program_reads_suspended = False
         self.controls = CookControls(self)  # type: ignore[arg-type]
         self.sent_cook_commands = 0
+        self.capabilities_received = True
+        self.reports_carry_uptime = True
         self.error_kind = "connection"
         self.socket_connections = 2
         self.fast_recoveries = 1
@@ -502,6 +504,9 @@ async def test_diagnostics_are_minimal_and_redact_legacy_and_current_secrets(
         "commands_sent": 0,
         "confirmed_changes": 0,
         "unconfirmed_changes": 0,
+        "unsent_changes": 0,
+        "capabilities_received": True,
+        "reports_carry_uptime": True,
         "access": "read_only",
         "burner_override": False,
         "reports_light": False,

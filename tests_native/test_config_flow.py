@@ -499,14 +499,17 @@ async def test_options_use_registered_slots_and_preserve_hidden_names(hass: Any)
     result = await hass.config_entries.options.async_init(entry.entry_id)
     schema = result["data_schema"]
     validated = schema({CONF_PROBES: {}, "controls": {}})
-    assert set(validated[CONF_PROBES]) == {"probe_name_1", "probe_name_2", "probe_name_4"}
+    fields = schema.schema[CONF_PROBES].schema.schema
+    suggested = {str(field): field.description["suggested_value"] for field in fields}
+    assert suggested == {"probe_name_1": "", "probe_name_2": "", "probe_name_4": "Spare"}
+    assert validated[CONF_PROBES] == {}
     with patch.object(hass.config_entries, "async_reload", new=AsyncMock(return_value=True)):
         result = await hass.config_entries.options.async_configure(
             result["flow_id"], {CONF_PROBES: {"probe_name_1": "Brisket"}, "controls": {}}
         )
         await hass.async_block_till_done()
     saved = WeberOptions.from_mapping(entry.options)
-    assert saved.probe_names == ("Brisket", "", "Hidden", "Spare")
+    assert saved.probe_names == ("Brisket", "", "Hidden", "")
 
 
 @pytest.mark.parametrize(
@@ -538,10 +541,8 @@ async def test_risky_controls_need_each_warning_to_be_accepted(hass: Any) -> Non
 
     with patch.object(hass.config_entries, "async_reload", new=AsyncMock(return_value=True)):
         result = await choose("controls", override=True)
-        assert (result["step_id"], result["errors"]) == ("init", {"base": "burner_needs_grill"})
-        flow.async_abort(result["flow_id"])
-        result = await choose("controls", override=False)
         assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert not WeberOptions.from_mapping(entry.options).burner_override
 
         result = await choose("grill", override=True)
         for step in ("grill_warning", "burner_warning"):
@@ -557,7 +558,7 @@ async def test_risky_controls_need_each_warning_to_be_accepted(hass: Any) -> Non
         assert (saved.control_access, saved.burner_override) == (ControlAccess.GRILL, True)
 
         # Already accepted, so saving again or turning things off asks nothing.
-        for access, override in (("grill", True), ("grill", False), ("read_only", False)):
+        for access, override in (("grill", True), ("read_only", True)):
             result = await choose(access, override=override)
             assert result["type"] is FlowResultType.CREATE_ENTRY
         assert WeberOptions.from_mapping(entry.options) == WeberOptions()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from types import SimpleNamespace
@@ -29,6 +30,7 @@ from custom_components.weber_connect.const import (
 )
 from custom_components.weber_connect.cook_commands import (
     BurnerSetting,
+    RemoveProbeTarget,
     SetBurners,
     SetDisplayContent,
     SetGrillTemperature,
@@ -36,7 +38,7 @@ from custom_components.weber_connect.cook_commands import (
     StartTimer,
     ToggleLight,
 )
-from custom_components.weber_connect.cook_controls import CookControlError
+from custom_components.weber_connect.cook_controls import CommandNotSentError, CookControlError
 from custom_components.weber_connect.options import ControlAccess, WeberOptions
 from tests_native.test_cloud_recovery_e2e import _ScriptedCloudClient
 from tests_native.test_cloud_socket import (
@@ -198,7 +200,9 @@ class SimulatedHub:
             for row in rows:
                 assert (row[0], row[1], row[2::3]) == (4, 12, b"\x01\x02\x03\x04")
                 flame = int(row[7] == 2)
-                self.burners[row[4]].update({3: row[7], 4: row[10], 6: flame, 7: row[13]})
+                self.burners[row[4]].update(
+                    {3: row[7], 4: row[10], 5: row[10], 6: flame, 7: row[13]}
+                )
 
     def session(self, action: int, slot: int, program: bytes, plan: int) -> None:
         probe = self.probes[slot]
@@ -311,6 +315,8 @@ def test_target_needs_a_usable_probe_and_temperature():
                 "target_out_of_range",
                 minimum="10",
                 maximum="90",
+                minimum_f="50",
+                maximum_f="194",
             )
         await refused(controls.async_set_probe_target(1, 60), "probe_missing", number="2")
         await refused(controls.async_set_probe_target(9, 60), "probe_missing", number="10")
@@ -319,6 +325,82 @@ def test_target_needs_a_usable_probe_and_temperature():
 
     simulate(hub, scenario)
     assert hub.commands == []
+
+
+def test_a_target_the_probe_has_reached_is_refused_and_the_old_one_kept():
+    """A real Hub accepted a target like this and dropped it at once."""
+
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        controls = session.controls
+        await controls.async_set_probe_target(0, 60)
+        hub.probes[0]["temperature"] = 500
+        for value in (20, 50):
+            await refused(
+                controls.async_set_probe_target(0, value), "target_already_reached", number="1"
+            )
+        assert hub.probes[0]["state"] == ACTIVE
+        assert len(hub.commands) == 2
+        await controls.async_set_probe_target(0, 50.1)
+
+    simulate(hub, scenario)
+
+
+@pytest.mark.parametrize("state", [3, 4])  # Primed and ready.
+def test_a_target_that_is_stored_but_not_started_is_not_confirmed(state):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        original = hub.session
+
+        def stored_only(action, slot, *rest):
+            original(action, slot, *rest)
+            hub.probes[slot]["state"] = state
+
+        with patch.object(hub, "session", stored_only):
+            await refused(session.controls.async_set_probe_target(0, 60), "not_confirmed")
+
+    simulate(hub, scenario)
+
+
+@pytest.mark.parametrize("replacing", [False, True])
+def test_a_change_that_was_never_sent_says_so_and_is_counted_apart(replacing):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        controls = session.controls
+        if replacing:
+            await controls.async_set_probe_target(0, 60)
+        send, sent = session.async_send_cook_command, len(hub.commands)
+
+        async def goes_away(command):
+            if not isinstance(command, RemoveProbeTarget):
+                session._hub_away = True
+            await send(command)
+
+        with patch.object(session, "async_send_cook_command", goes_away):
+            reason = "target_not_replaced" if replacing else "not_connected"
+            await refused(controls.async_set_probe_target(0, 70), reason)
+        assert len(hub.commands) == sent + replacing
+        assert (controls.unsent_changes, controls.unconfirmed_changes) == (1, 0)
+
+    simulate(hub, scenario)
+
+
+@pytest.mark.parametrize("access", [ControlAccess.READ_ONLY, ControlAccess.CONTROLS])
+def test_lost_capabilities_are_asked_for_once_more_unless_read_only(access):
+    hub = SimulatedHub()
+    hub.ignored = {0x0E}
+
+    async def scenario(session):
+        first = hub.reads.count(0x0E)
+        await asyncio.sleep(120)
+        again = access is not ControlAccess.READ_ONLY
+        assert hub.reads.count(0x0E) == first + again
+        assert not session.capabilities_received
+
+    simulate(hub, scenario, access=access)
 
 
 @pytest.mark.parametrize(
@@ -430,7 +512,7 @@ def test_an_ignored_command_is_unconfirmed_and_never_resent():
     async def scenario(session):
         started = asyncio.get_running_loop().time()
         await refused(session.controls.async_start_timer(0, 5), "not_confirmed")
-        assert asyncio.get_running_loop().time() - started == pytest.approx(15)
+        assert asyncio.get_running_loop().time() - started == pytest.approx(30)
         assert session.controls.unconfirmed_changes == 1
         await asyncio.sleep(60)
 
@@ -502,7 +584,7 @@ def test_two_late_errors_for_one_change_never_count_as_failed_reads():
         assert kinds(hub) == [0x04, 0x01]
         assert session.message_version == 9
         assert not session.program_reads_suspended
-        await asyncio.sleep(18)
+        await asyncio.sleep(30)
         hub.push(0x87)
         await asyncio.sleep(1)
 
@@ -515,7 +597,7 @@ def test_an_error_long_after_a_change_is_a_reading_failure_again():
 
     async def scenario(session):
         await session.controls.async_start_timer(0, 5)
-        await asyncio.sleep(21)
+        await asyncio.sleep(36)
         hub.push(0x87)
         await asyncio.sleep(0.1)
 
@@ -594,7 +676,7 @@ def test_a_closed_socket_ends_the_change_and_is_never_reopened_for_it():
         hub.frames.put_nowait(ConnectionResetError())
         await refused(change, "not_confirmed")
         await refused(session.controls.async_start_timer(0, 5), "not_connected")
-        with pytest.raises(socket.WeberCloudSocketError):
+        with pytest.raises(CommandNotSentError):
             await session.async_send_cook_command(StartTimer(0, 5))
         with pytest.raises(socket.WeberCloudSocketError):
             await session.async_request_cook_report()
@@ -734,7 +816,7 @@ def test_a_hub_that_refuses_target_reads_is_found_out_and_left_alone():
         await refused(controls.async_set_probe_target(0, 60), "not_confirmed")
         assert not session.program_reads_suspended
         # The read is tried again once an error can no longer belong to the change.
-        await asyncio.sleep(40)
+        await asyncio.sleep(60)
         assert session.program_reads_suspended
         sent = len(hub.commands)
         await refused(controls.async_set_probe_target(0, 70), "target_unreadable")
@@ -788,13 +870,13 @@ def test_read_only_sends_nothing_whatever_the_device_supports():
             (controls.async_set_temperature_unit("fahrenheit"), "controls_off"),
             (controls.async_set_display_content("both"), "controls_off"),
             (controls.async_toggle_light(), "controls_off"),
-            (controls.async_set_grill_temperature(150), "grill_temperature_not_supported"),
+            (change_grill(session, 150), "grill_temperature_not_supported"),
             (controls.async_confirm_burner_level(), "burner_not_supported"),
             (controls.async_shut_down(), "shutdown_not_supported"),
         ):
             await refused(change, reason)
         for command in COMMANDS:
-            with pytest.raises(socket.WeberCloudSocketError, match="not allowed"):
+            with pytest.raises(CommandNotSentError, match="not allowed"):
                 await session.async_send_cook_command(command)
 
     simulate(hub, scenario, access=ControlAccess.READ_ONLY, override=True)
@@ -814,14 +896,14 @@ def test_a_connect_hub_can_never_be_sent_a_grill_command(access, override):
         controls.prepare_burner_level(0, 0)
         for change in (
             controls.async_toggle_light(),
-            controls.async_set_grill_temperature(150),
+            change_grill(session, 150),
             controls.async_confirm_burner_level(),
             controls.async_shut_down(),
         ):
             with pytest.raises(CookControlError):
                 await change
         for command in COMMANDS[1:]:
-            with pytest.raises(socket.WeberCloudSocketError, match="not allowed"):
+            with pytest.raises(CommandNotSentError, match="not allowed"):
                 await session.async_send_cook_command(command)
 
     simulate(hub, scenario, access=access, override=override)
@@ -854,7 +936,9 @@ def test_display_content_needs_the_device_to_support_it():
         await session.controls.async_set_display_content("both")
         await session.controls.async_set_display_content("both")
         session.controls.reported = replace(session.controls.reported, display_content=False)
-        await refused(session.controls.async_set_display_content("time_remaining"), "not_confirmed")
+        await refused(
+            session.controls.async_set_display_content("time_remaining"), "setting_unreadable"
+        )
 
     simulate(hub, scenario)
     assert hub.commands == [(0x09, b"\x16\x01\x03")]
@@ -880,9 +964,9 @@ def test_grill_temperature_changes_only_the_target_of_a_cooking_grill(version):
     hub = simulated_grill(version)
 
     async def scenario(session):
-        await session.controls.async_set_grill_temperature(150)
+        await change_grill(session, 150)
         assert hub.grill_target == 1500
-        await session.controls.async_set_grill_temperature(150)
+        await change_grill(session, 150)
 
     simulate(hub, scenario, **GRILL)
     assert kinds(hub) == [0x0C]
@@ -906,7 +990,7 @@ def test_grill_temperature_is_never_sent_unless_the_grill_is_cooking_in_grill_mo
     async def scenario(session):
         for key, value in state.items():
             setattr(hub, key, value)
-        await refused(session.controls.async_set_grill_temperature(150), "grill_not_cooking")
+        await refused(change_grill(session, 150), "grill_not_cooking")
 
     simulate(hub, scenario, **GRILL)
     assert hub.commands == []
@@ -931,20 +1015,68 @@ def test_grill_limits_are_the_range_every_report_agrees_on(reported, expected):
         limits = controls.grill_limits()
         assert (limits and (limits.minimum_dc, limits.maximum_dc)) == expected
         if expected is None:
-            await refused(
-                controls.async_set_grill_temperature(150), "grill_temperature_not_supported"
-            )
+            await refused(change_grill(session, 150), "grill_temperature_not_supported")
             return
         low, high = (f"{value / 10:g}" for value in expected)
         for value in (expected[0] / 10 - 1, expected[1] / 10 + 1, float("nan")):
             await refused(
-                controls.async_set_grill_temperature(value),
+                change_grill(session, value),
                 "target_out_of_range",
                 minimum=low,
                 maximum=high,
+                minimum_f=str(math.ceil(expected[0] * 0.18 + 32)),
+                maximum_f=str(math.floor(expected[1] * 0.18 + 32)),
             )
 
     simulate(hub, scenario, **GRILL)
+    assert hub.commands == []
+
+
+def test_a_grill_temperature_needs_a_recent_choice_each_time():
+    hub = simulated_grill()
+
+    async def scenario(session):
+        controls = session.controls
+        await refused(controls.async_confirm_grill_temperature(), "grill_temperature_not_prepared")
+        assert controls.prepared_grill_temperature() is None
+        controls.prepare_grill_temperature(150)
+        assert controls.prepared_grill_temperature() == 150
+        await asyncio.sleep(60)
+        assert controls.prepared_grill_temperature() is None
+        await refused(controls.async_confirm_grill_temperature(), "grill_temperature_not_prepared")
+        await change_grill(session, 150)
+        await refused(controls.async_confirm_grill_temperature(), "grill_temperature_not_prepared")
+        assert session.controls.permits(SetGrillTemperature(1600))
+        await asyncio.sleep(3)
+        assert not session.controls.permits(SetGrillTemperature(1600))
+
+    simulate(hub, scenario, **GRILL)
+    assert kinds(hub) == [0x0C]
+
+
+@pytest.mark.parametrize("clock", ["repeated", "missing"])
+def test_heat_is_never_changed_on_a_report_that_may_be_old(clock):
+    """The grill's own clock must show that it made the report after the last one."""
+
+    hub = simulated_grill(mode=MANUAL_MODE)
+
+    async def scenario(session):
+        original = hub.push
+
+        def push(kind, payload=b""):
+            if kind == 0x80:
+                start = len(tlv(9, b"\x01\0\0\0"))
+                end = start + len(tlv(10, bytes(8)))
+                old = tlv(10, (1).to_bytes(8, "little")) if clock == "repeated" else b""
+                payload = payload[:start] + old + payload[end:]
+            original(kind, payload)
+
+        with patch.object(hub, "push", push):
+            await refused(change_burner(session, 0, 6), "not_connected")
+            hub.mode, hub.grill_target = GRILL_MODE, 1200
+            await refused(change_grill(session, 150), "not_connected")
+
+    simulate(hub, scenario, **OVERRIDE)
     assert hub.commands == []
 
 
@@ -953,11 +1085,16 @@ def test_an_ignored_grill_temperature_is_unconfirmed_and_never_resent():
     hub.ignored = {0x0C}
 
     async def scenario(session):
-        await refused(session.controls.async_set_grill_temperature(150), "not_confirmed")
+        await refused(change_grill(session, 150), "not_confirmed")
         await asyncio.sleep(60)
 
     simulate(hub, scenario, **GRILL)
     assert kinds(hub) == [0x0C]
+
+
+async def change_grill(session, celsius):
+    session.controls.prepare_grill_temperature(celsius)
+    await session.controls.async_confirm_grill_temperature()
 
 
 async def change_burner(session, index, level):
@@ -998,8 +1135,6 @@ def test_a_lit_burner_can_be_changed_and_turned_off_once_confirmed():
     ("index", "level", "change"),
     [
         (2, 5, {}),  # Off, so this would open it.
-        (2, 0, {}),
-        (0, 5, {}),  # Already there.
         (3, 5, {}),
         (0, 0, {1: burner(1, state=1, flame=0, intensity=0)}),  # The last one lit.
         (0, 6, {0: burner(0, flame=0)}),
@@ -1029,6 +1164,35 @@ def test_no_burner_is_changed_unless_every_one_is_clear(index, level, change):
 
     simulate(hub, scenario, **OVERRIDE)
     assert hub.commands == []
+
+
+@pytest.mark.parametrize(("index", "level"), [(0, 5), (2, 0)])
+def test_a_burner_already_at_that_level_says_so(index, level):
+    hub = simulated_grill(mode=MANUAL_MODE)
+
+    async def scenario(session):
+        await refused(
+            change_burner(session, index, level), "burner_already_set", number=str(index + 1)
+        )
+
+    simulate(hub, scenario, **OVERRIDE)
+    assert hub.commands == []
+
+
+def test_a_burner_change_is_not_confirmed_if_another_level_moved():
+    hub = simulated_grill(mode=MANUAL_MODE)
+
+    async def scenario(session):
+        original = hub.set_mode
+
+        def another_moves(payload):
+            original(payload)
+            hub.burners[1][4] = 141
+
+        with patch.object(hub, "set_mode", another_moves):
+            await refused(change_burner(session, 0, 6), "burner_not_confirmed")
+
+    simulate(hub, scenario, **OVERRIDE)
 
 
 def test_a_broiler_that_is_off_is_left_out():
@@ -1312,7 +1476,13 @@ async def set_up(hass, entry):
     await hass.async_block_till_done()
 
 
-GRILL_KEYS = {"toggle_light", "prepare_shutdown", "confirm_shutdown", "set_grill_target"}
+GRILL_KEYS = {
+    "toggle_light",
+    "prepare_shutdown",
+    "confirm_shutdown",
+    "set_grill_target",
+    "confirm_grill_target",
+}
 BURNER_KEYS = {"confirm_burner", *(f"burner_{number}_set_level" for number in (1, 2, 3))}
 
 
@@ -1349,6 +1519,19 @@ async def test_entities_follow_the_choice_and_the_reports_not_the_name(
         assert "sensor" in {item.domain for item in items}
         assert await hass.config_entries.async_unload(entry.entry_id)
     assert hub.commands == []
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_a_grill_with_an_unfamiliar_burner_gets_no_burner_controls(hass):
+    entry = controlled_entry(hass, ControlAccess.GRILL, override=True)
+    hub = simulated_grill(mode=MANUAL_MODE)
+    hub.burners[2] = burner(2, kind=5, state=1, flame=0, intensity=0)
+    with connected_to(hub):
+        await set_up(hass, entry)
+        items = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        keys = {item.unique_id.removeprefix(f"{ADDRESS}_") for item in items}
+        assert keys & (GRILL_KEYS | BURNER_KEYS) == GRILL_KEYS
+        assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
@@ -1421,37 +1604,33 @@ async def test_home_assistant_entities_control_the_simulated_grill(hass):
         assert (limits["min"], limits["max"]) == (90, 300)
         await call("number", "set_value", "set_grill_target", value=150)
         assert state("number", "set_grill_target") == "150.0"
+        assert (hub.grill_target, state("sensor", "target_grill_temperature")) == (1200, "120.0")
+        await call("button", "press", "confirm_grill_target")
+        assert (hub.grill_target, state("sensor", "target_grill_temperature")) == (1500, "150.0")
+        assert state("number", "set_grill_target") == "unknown"
 
-        levels = [state("number", f"burner_{number}_set_level") for number in (1, 2, 3)]
-        assert levels == ["5", "5", "0"]
+        def to_confirm():
+            return [state("number", f"burner_{number}_set_level") for number in (1, 2, 3)]
+
+        def levels():
+            return [state("sensor", f"burner_{number}_target_intensity") for number in (1, 2)]
+
+        assert (to_confirm(), levels()) == (["unknown"] * 3, ["5", "5"])
         hub.mode = MANUAL_MODE
         sent = len(hub.commands)
         await call("number", "set_value", "burner_1_set_level", value=6)
-        assert (len(hub.commands), state("number", "burner_1_set_level")) == (sent, "5")
-
-        def to_confirm():
-            return [
-                hass.states.get(entity_id("number", f"burner_{number}_set_level")).attributes.get(
-                    "level_to_confirm"
-                )
-                for number in (1, 2)
-            ]
-
+        assert (len(hub.commands), levels()) == (sent, ["5", "5"])
         with pytest.raises(ServiceValidationError, match="whole number"):
             await call("number", "set_value", "burner_1_set_level", value=0.5)
-        assert to_confirm() == [6, None]
+        assert to_confirm() == ["6", "unknown", "unknown"]
         await call("number", "set_value", "burner_2_set_level", value=0)
-        assert to_confirm() == [None, 0]
+        assert to_confirm() == ["unknown", "0", "unknown"]
         await call("number", "set_value", "burner_1_set_level", value=6)
-        assert (to_confirm(), len(hub.commands)) == ([6, None], sent)
+        assert (to_confirm(), len(hub.commands)) == (["6", "unknown", "unknown"], sent)
         await call("button", "press", "confirm_burner")
-        assert state("number", "burner_1_set_level") == "6"
-        hub.burners[0][3] = 3
-        hub.report()
-        await asyncio.sleep(0.05)
-        assert state("number", "burner_1_set_level") == "unknown"
+        assert (to_confirm(), levels()) == (["unknown"] * 3, ["6", "5"])
 
-        with pytest.raises(HomeAssistantError, match="Press Prepare to shut down first"):
+        with pytest.raises(HomeAssistantError, match="Shutdown 1: prepare"):
             await call("button", "press", "confirm_shutdown")
         await call("button", "press", "prepare_shutdown")
         sent = len(hub.commands)

@@ -966,32 +966,33 @@ class OptionsFlow(config_entries.OptionsFlowWithReload):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         current = WeberOptions.from_mapping(self.config_entry.options).as_dict()
         probes = current[CONF_PROBES]
-        errors: dict[str, str] = {}
+        numbers = known_probe_numbers(self.hass, self.config_entry)
         if user_input is not None:
-            # Preserve names for temporarily absent or previously discovered slots.
-            probes.update(user_input.get(CONF_PROBES, {}))
+            # A cleared field is left out of the answer. Keep the names of probes that
+            # the form did not show.
+            named = user_input.get(CONF_PROBES, {})
+            for number in numbers:
+                probes[f"{CONF_PROBE_NAME_PREFIX}{number}"] = named.get(
+                    f"{CONF_PROBE_NAME_PREFIX}{number}", ""
+                )
             before = dict(current[CONF_CONTROLS])
             current[CONF_CONTROLS].update(user_input.get(CONF_CONTROLS, {}))
             # Read the choice back the way it will be used, so the two can't differ.
             self._settings = WeberOptions.from_mapping(current).as_dict()
+            # Choosing less than grill controls also turns the burner override off.
             controls = self._settings[CONF_CONTROLS]
-            if controls != current[CONF_CONTROLS]:
-                errors["base"] = "burner_needs_grill"
-            else:
-                newly_on = {
-                    "grill_warning": ControlAccess.GRILL
-                    == controls[CONF_CONTROL_ACCESS]
-                    != before[CONF_CONTROL_ACCESS],
-                    "burner_warning": controls[CONF_BURNER_OVERRIDE]
-                    and not before[CONF_BURNER_OVERRIDE],
-                }
-                self._warnings = [step for step, applies in newly_on.items() if applies]
-                return self._show_warning_or_save()
+            newly_on = {
+                "grill_warning": ControlAccess.GRILL
+                == controls[CONF_CONTROL_ACCESS]
+                != before[CONF_CONTROL_ACCESS],
+                "burner_warning": controls[CONF_BURNER_OVERRIDE]
+                and not before[CONF_BURNER_OVERRIDE],
+            }
+            self._warnings = [step for step, applies in newly_on.items() if applies]
+            return self._show_warning_or_save()
 
-        numbers = known_probe_numbers(self.hass, self.config_entry)
         return self.async_show_form(
             step_id="init",
-            errors=errors,
             description_placeholders=report_placeholders(
                 support_report(stage="device_settings", entry=self.config_entry)
             ),
@@ -1006,9 +1007,11 @@ class OptionsFlow(config_entries.OptionsFlowWithReload):
                                     {
                                         vol.Optional(
                                             f"{CONF_PROBE_NAME_PREFIX}{number}",
-                                            default=probes.get(
-                                                f"{CONF_PROBE_NAME_PREFIX}{number}", ""
-                                            ),
+                                            description={
+                                                "suggested_value": probes.get(
+                                                    f"{CONF_PROBE_NAME_PREFIX}{number}", ""
+                                                )
+                                            },
                                         ): vol.All(str, vol.Length(max=40))
                                         for number in sorted(numbers)
                                     }

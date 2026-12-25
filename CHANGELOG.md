@@ -7,9 +7,10 @@ and look under **Controls**. You can go back to read-only at any time.
 
 - **Controls:** set or clear a probe target, start or cancel a timer, and change the
   device's own name, display unit and what its display shows. Only timer 1 is turned
-  on by default. Not yet tested on grills.
+  on by default. Never tested on a real grill.
 - **Controls and grill:** switch the light, change the temperature during a cook, and
-  shut the grill down. **Never tested on a real grill.**
+  shut the grill down. A new temperature and a shutdown need a second press to confirm.
+  **Never tested on a real grill.**
 - **Extreme override:** change the level of a burner that is already lit, or turn one
   off. This changes the flow of gas and has **never been tested on a real grill**. Stand
   at the grill whenever you use it. Every change needs a second press to confirm.
@@ -18,6 +19,9 @@ and look under **Controls**. You can go back to read-only at any time.
 - Home Assistant reports success only when the device shows the change. The light is the
   exception, because no device reports whether it is on. If it says a
   change was not confirmed, check the device before you try again.
+- A probe target must be above the probe's temperature, because a Hub drops a lower one.
+- New sensors show the level of each burner that reports one.
+- You can clear a probe nickname again.
 
 ## 3.3.0
 

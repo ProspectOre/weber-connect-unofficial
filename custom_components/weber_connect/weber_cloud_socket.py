@@ -19,7 +19,8 @@ from websockets.exceptions import InvalidStatus
 from .capabilities import parse_probe_limits, parse_reported_controls
 from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE_SLOTS
 from .cook_commands import CookCommand, encode_cook_command
-from .cook_controls import COMMAND_ERROR_WINDOW, CookControls
+from .cook_controls import COMMAND_ERROR_WINDOW, CommandNotSentError, CookControls
+from .options import ControlAccess
 from .probe_targets import ProbeTargets
 from .programs import (
     PROBE_SESSION,
@@ -190,6 +191,8 @@ class WeberCloudSession:
         self._cook_activity_at = 0.0
         self._last_report_at: float | None = None
         self._reads_rejected = False
+        self.capabilities_received = False
+        self._capabilities_asked_again = False
         # True after silence or a report that the hub is not connected.
         self._hub_away = False
         self.last_failure_phase: str | None = None
@@ -228,6 +231,12 @@ class WeberCloudSession:
     @property
     def program_reads_suspended(self) -> bool:
         return self._probe_targets.requests_suspended
+
+    @property
+    def reports_carry_uptime(self) -> bool:
+        """Whether the last cook report shows when the device made it."""
+
+        return self._last_clocked_cook_report is not None
 
     @property
     def cook_commands_ready(self) -> bool:
@@ -348,6 +357,8 @@ class WeberCloudSession:
         self._subscribed = False
         self._reporting_since = None
         self._reads_rejected = False
+        self.capabilities_received = False
+        self._capabilities_asked_again = False
         self._hub_away = False
         self.controls.connection_closed()
         self._probe_targets.clear()
@@ -418,11 +429,11 @@ class WeberCloudSession:
         """Send one command over the socket that is already open, or refuse."""
 
         if not self.controls.permits(command):
-            raise WeberCloudSocketError("This change is not allowed for this device.")
+            raise CommandNotSentError("This change is not allowed for this device.")
         type_value, payload = encode_cook_command(command, self.message_version)
         connection = self._connection
         if connection is None or not self.cook_commands_ready:
-            raise WeberCloudSocketError("The Hub is not connected.")
+            raise CommandNotSentError("The Hub is not connected.")
         await self._async_write(connection, type_value, payload, self.message_version)
         self.sent_cook_commands += 1
 
@@ -490,6 +501,14 @@ class WeberCloudSession:
             return
         self._reads_rejected = False
         await self._async_send(0x07, message_version=self.message_version)
+        if (
+            self.controls.access is not ControlAccess.READ_ONLY
+            and not self.capabilities_received
+            and not self._capabilities_asked_again
+        ):
+            # Optional controls stay missing without this answer, so ask once more.
+            self._capabilities_asked_again = True
+            await self._async_send(0x0E, message_version=self.message_version)
 
     async def _async_send_cook_read(self) -> None:
         await self._async_send(0x05, message_version=self.message_version)
@@ -601,6 +620,7 @@ class WeberCloudSession:
                 )
                 continue
             if message.type_value == CAPABILITIES_RESPONSE:
+                self.capabilities_received = True
                 self.controls.reported_limits = (
                     parse_probe_limits(message.payload) or self.controls.reported_limits
                 )

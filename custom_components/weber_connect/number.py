@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from homeassistant.components.number import NumberEntity, NumberMode, RestoreNumber
 from homeassistant.config_entries import ConfigEntry
@@ -19,6 +19,7 @@ from .control_entity import (
     WeberSlotControl,
     async_add_probe_controls,
     async_add_when_reported,
+    controllable_burners,
 )
 from .cook_commands import (
     MAX_BURNER_LEVEL,
@@ -28,11 +29,9 @@ from .cook_commands import (
     MIN_TIMER_MINUTES,
     TIMER_COUNT,
 )
-from .cook_controls import MAIN_BURNER_TYPES
 from .coordinator import WeberCoordinator
 from .models import WeberRuntimeData
 from .options import ControlAccess
-from .saber_frames import BURNER_TYPES
 
 if TYPE_CHECKING:
     from homeassistant.components.number.const import NumberDeviceClass
@@ -40,7 +39,6 @@ else:
     from homeassistant.components.number import NumberDeviceClass
 
 PARALLEL_UPDATES = 0
-MAIN_BURNERS = frozenset(BURNER_TYPES[value] for value in MAIN_BURNER_TYPES)
 
 
 async def async_setup_entry(
@@ -61,12 +59,7 @@ async def async_setup_entry(
             # Zero stands for the grill itself, and the rest for its main burners.
             if controls.grill_limits() is not None:
                 yield 0
-            if controls.burners_supported:
-                yield from (
-                    number
-                    for number in coordinator.data["reported_burner_numbers"]
-                    if coordinator.data[f"burner_{number}_type"] in MAIN_BURNERS
-                )
+            yield from controllable_burners(coordinator)
 
         async_add_when_reported(
             entry,
@@ -122,7 +115,7 @@ class WeberProbeTarget(WeberSlotControl, NumberEntity):
 
 
 class WeberGrillTemperature(WeberControlEntity, NumberEntity):
-    """The target of a grill that is already cooking."""
+    """A new target for a grill that is cooking. Nothing is sent until it is confirmed."""
 
     _attr_translation_key = "grill_target"
     _attr_device_class = NumberDeviceClass.TEMPERATURE
@@ -139,10 +132,9 @@ class WeberGrillTemperature(WeberControlEntity, NumberEntity):
 
     @property
     def native_value(self) -> float | None:
-        """Return only a target the grill reports, never the last one requested."""
+        """Return the temperature waiting to be confirmed. A sensor shows the reported one."""
 
-        value: float | None = self.coordinator.data.get("target_grill_temperature")
-        return value
+        return self._controls.prepared_grill_temperature()
 
     @property
     def native_min_value(self) -> float:
@@ -153,11 +145,12 @@ class WeberGrillTemperature(WeberControlEntity, NumberEntity):
         return (self._controls.grill_limits() or self._limits).maximum_dc / 10
 
     async def async_set_native_value(self, value: float) -> None:
-        await self._async_control(self._controls.async_set_grill_temperature(value))
+        self._controls.prepare_grill_temperature(value)
+        self.async_write_ha_state()
 
 
 class WeberBurnerLevel(WeberSlotControl, NumberEntity):
-    """The level of one burner. Choosing one sends nothing until it is confirmed."""
+    """A new level for one lit burner. Nothing is sent until it is confirmed."""
 
     _attr_translation_key = "burner_level"
     _attr_native_min_value = 0
@@ -171,13 +164,9 @@ class WeberBurnerLevel(WeberSlotControl, NumberEntity):
 
     @property
     def native_value(self) -> int | None:
-        """Return only what the grill reports, with zero for a burner that is off."""
+        """Return the level waiting to be confirmed. A sensor shows the reported one."""
 
-        state = self.coordinator.data.get(f"burner_{self._number}_state")
-        if state == "off":
-            return 0
-        level: int | None = self.coordinator.data.get(f"burner_{self._number}_target_intensity")
-        return level if state == "on" else None
+        return self._controls.prepared_burner_level(self._slot)
 
     async def async_set_native_value(self, value: float) -> None:
         if not value.is_integer():
@@ -187,13 +176,6 @@ class WeberBurnerLevel(WeberSlotControl, NumberEntity):
         self._controls.prepare_burner_level(self._slot, int(value))
         # Choosing one burner drops the choice made for another.
         self.coordinator.async_update_listeners()
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Show what the confirm button would send."""
-
-        level = self._controls.prepared_burner_level(self._slot)
-        return {} if level is None else {"level_to_confirm": level}
 
 
 class WeberTimerDuration(WeberSlotControl, RestoreNumber):

@@ -565,6 +565,7 @@ async def test_sensor_platform_adds_all_reported_dynamic_telemetry(hass: object)
         "timed_session_2_time_remaining",
         "timer_3_time_remaining",
         "burner_1_state",
+        "burner_1_target_intensity",
     }
     for suffix, expected in (
         ("temperature", 50.0),

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Awaitable, Iterable
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
@@ -14,6 +14,7 @@ from .control_entity import (
     WeberSlotControl,
     async_add_probe_controls,
     async_add_when_reported,
+    controllable_burners,
 )
 from .cook_commands import TIMER_COUNT
 from .coordinator import WeberCoordinator
@@ -43,7 +44,9 @@ async def async_setup_entry(
             if controls.reported.shutdown:
                 yield WeberPrepareShutdownButton
                 yield WeberConfirmShutdownButton
-            if controls.burners_supported:
+            if controls.grill_limits() is not None:
+                yield WeberConfirmGrillTemperatureButton
+            if controllable_burners(coordinator):
                 yield WeberConfirmBurnerButton
 
         async_add_when_reported(
@@ -126,14 +129,35 @@ class WeberToggleLightButton(WeberGrillButton):
         await self._async_control(self._controls.async_toggle_light())
 
 
-class WeberConfirmBurnerButton(WeberGrillButton):
+class WeberConfirmButton(WeberGrillButton):
+    """Send the change that was chosen a moment ago."""
+
+    async def _async_confirm(self, change: Awaitable[None]) -> None:
+        try:
+            await self._async_control(change)
+        finally:
+            # The choice is used up, so clear its field now and not at the next report.
+            self.coordinator.async_update_listeners()
+
+
+class WeberConfirmGrillTemperatureButton(WeberConfirmButton):
+    """Send the grill temperature that was chosen a moment ago."""
+
+    _attr_translation_key = "confirm_grill_target"
+    _attr_icon = "mdi:grill"
+
+    async def async_press(self) -> None:
+        await self._async_confirm(self._controls.async_confirm_grill_temperature())
+
+
+class WeberConfirmBurnerButton(WeberConfirmButton):
     """Send the burner level that was chosen a moment ago."""
 
     _attr_translation_key = "confirm_burner"
     _attr_icon = "mdi:fire-alert"
 
     async def async_press(self) -> None:
-        await self._async_control(self._controls.async_confirm_burner_level())
+        await self._async_confirm(self._controls.async_confirm_burner_level())
 
 
 class WeberPrepareShutdownButton(WeberGrillButton):

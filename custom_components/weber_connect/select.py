@@ -51,6 +51,12 @@ class WeberDisplayContent(WeberControlEntity, SelectEntity):
         self._attr_options = list(DISPLAY_CONTENT.values())
 
     @property
+    def available(self) -> bool:
+        """A device can stop reporting this control, for example after an update."""
+
+        return super().available and self._controls.reported.display_content
+
+    @property
     def current_option(self) -> str | None:
         value: str | None = self.coordinator.data.get("display_content")
         return value if value in self.options else None

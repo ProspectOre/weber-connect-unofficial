@@ -78,13 +78,15 @@ Through 3.3.0 the integration only reads. From 3.4.0 it still only reads until y
 more under **Controls** in its settings:
 
 - **Read-only** is the default, also when you upgrade from 3.3.0 or earlier. Nothing is sent.
-- **Controls** adds probe targets, timers, the device's own name and its display. Not
-  yet tested on grills.
+- **Controls** adds probe targets, timers, the device's own name and its display. Never
+  tested on a real grill.
 - **Controls and grill** adds the light, the temperature during a cook, and shutdown.
 - **Extreme override** changes or turns off a burner that is already lit.
 
 Grill and burner controls have never been tested on a real grill. Read the warnings, stay
-at the grill, and don't use them in automations. Grill, burner and
+at the grill, and don't use them in automations. Temperature, shutdown and burner changes
+need a second press to confirm. That stops a slip, but not an automation, which can press
+both buttons. Grill, burner and
 display content controls appear only if your device says it supports them.
 Home Assistant reports success only when the device shows the change. The light is the
 exception, because no device reports whether it is on. If it says a change

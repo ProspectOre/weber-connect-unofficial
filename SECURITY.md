@@ -59,7 +59,8 @@ that are already lit. Grill controls and the override each need a warning to be 
 
 **Anyone who can control entities in Home Assistant, and any automation, can use the
 controls you allow.** Grill and burner controls act on a live fire and have never been
-tested on a real grill. See the [cook control boundary](docs/adr/0004-cook-control-boundary.md)
+tested on a real grill. The second press that some of them need stops a slip, not an
+automation. See the [cook control boundary](docs/adr/0004-cook-control-boundary.md)
 for the limits on each one.
 
 The integration does not configure Wi-Fi, install or start recipes, ignite
