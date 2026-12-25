@@ -181,6 +181,19 @@ FUEL_LEVEL_OPTIONS = [
     "quarter_to_low",
     "low",
 ]
+HEATING_STATUS_OPTIONS = ["heating", "cooling", "at_temperature"]
+FIRMWARE_UPDATE_OPTIONS = [
+    "unknown",
+    "up_to_date",
+    "checking",
+    "available",
+    "downloading",
+    "downloaded",
+    "installing",
+    "awaiting_restart",
+    "restarting",
+    "failed",
+]
 BURNER_STATE_OPTIONS = ["unknown", "off", "on", "ignition_requested"]
 
 
@@ -233,6 +246,27 @@ FUEL_LEVEL_SENSOR = _enum_sensor(
     FUEL_LEVEL_OPTIONS,
     icon="mdi:propane-tank-outline",
 )
+HEATING_STATUS_SENSOR = _enum_sensor(
+    "heating_status", "heating_status", HEATING_STATUS_OPTIONS, icon="mdi:thermometer-lines"
+)
+CLEANING_TIME_SENSOR = WeberSensorDescription(
+    key="cleaning_time_remaining",
+    translation_key="cleaning_time_remaining",
+    native_unit_of_measurement=UnitOfTime.SECONDS,
+    device_class=SensorDeviceClass.DURATION,
+    icon="mdi:timer-outline",
+    value_fn=_value("cleaning_time_remaining"),
+)
+FIRMWARE_UPDATE_SENSOR = _enum_sensor(
+    "firmware_update_status",
+    "firmware_update_status",
+    FIRMWARE_UPDATE_OPTIONS,
+    entity_category=EntityCategory.DIAGNOSTIC,
+    icon="mdi:update",
+    attributes_fn=_attributes(
+        progress="firmware_update_progress", new_version="firmware_update_version"
+    ),
+)
 
 DYNAMIC_HUB_SENSORS = (
     BATTERY_LEVEL_SENSOR,
@@ -246,6 +280,9 @@ DYNAMIC_HUB_SENSORS = (
     FUEL_LEVEL_SENSOR,
     COOK_MODE_SENSOR,
     COOK_INTENSITY_SENSOR,
+    HEATING_STATUS_SENSOR,
+    CLEANING_TIME_SENSOR,
+    FIRMWARE_UPDATE_SENSOR,
 )
 
 SENSORS: tuple[WeberSensorDescription, ...] = (

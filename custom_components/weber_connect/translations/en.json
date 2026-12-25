@@ -203,6 +203,12 @@
       },
       "cooking": {
         "name": "Cooking"
+      },
+      "hardware_problem": {
+        "name": "Hardware problem",
+        "state_attributes": {
+          "error_codes": { "name": "Error codes" }
+        }
       }
     },
     "sensor": {
@@ -281,6 +287,36 @@
           "warm": "Warm",
           "pizza": "Pizza",
           "clean": "Cleaning"
+        }
+      },
+      "heating_status": {
+        "name": "Heating status",
+        "state": {
+          "heating": "Heating",
+          "cooling": "Cooling",
+          "at_temperature": "At temperature"
+        }
+      },
+      "cleaning_time_remaining": {
+        "name": "Cleaning time remaining"
+      },
+      "firmware_update_status": {
+        "name": "Firmware update",
+        "state": {
+          "unknown": "Unknown",
+          "up_to_date": "Up to date",
+          "checking": "Checking",
+          "available": "Available",
+          "downloading": "Downloading",
+          "downloaded": "Downloaded",
+          "installing": "Installing",
+          "awaiting_restart": "Waiting for restart",
+          "restarting": "Restarting",
+          "failed": "Failed"
+        },
+        "state_attributes": {
+          "progress": { "name": "Progress" },
+          "new_version": { "name": "New version" }
         }
       },
       "cook_intensity": {

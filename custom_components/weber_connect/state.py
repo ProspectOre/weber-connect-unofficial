@@ -75,6 +75,17 @@ def normalize_state(
         None,
     )
 
+    # Only a cleaning that is counting down has a time. Preheating for one doesn't.
+    grill_session = raw.get("grill_session")
+    cleaning_time = (
+        grill_session.get("time_remaining_s")
+        if raw.get("cook_mode") == "clean"
+        and isinstance(grill_session, dict)
+        and grill_session.get("state") in {"ACTIVE", "ACTIVE_FIXED"}
+        else None
+    )
+    hardware_errors = raw.get("hardware_error_codes")
+
     state: dict[str, Any] = {
         "updated_at": _utc_now(),
         "connected": connected,
@@ -88,6 +99,10 @@ def normalize_state(
         "target_grill_temperature": (
             _number(raw.get("target_cavity_temp_c")) if raw.get("cook_mode_value") != 0 else None
         ),
+        "heating_status": (
+            _text(raw.get("heating_status")) if raw.get("cook_mode_value") else None
+        ),
+        "cleaning_time_remaining": cleaning_time,
         "cook_mode": _text(raw.get("cook_mode")),
         "cook_intensity": _intensity(raw.get("simple_intensity")),
         "battery_level": _percent(raw.get("battery_level")),
@@ -108,6 +123,10 @@ def normalize_state(
         "display_content": _text(raw.get("display_content")),
         "software_version": _text(raw.get("software_version")),
         "hardware_version": _text(raw.get("hardware_version")),
+        "hardware_error_codes": hardware_errors if isinstance(hardware_errors, list) else None,
+        "firmware_update_status": _text(raw.get("firmware_update_status")),
+        "firmware_update_progress": _percent(raw.get("firmware_update_progress")),
+        "firmware_update_version": _text(raw.get("firmware_update_version")),
     }
     probes = raw.get("probes")
     if not isinstance(probes, list):

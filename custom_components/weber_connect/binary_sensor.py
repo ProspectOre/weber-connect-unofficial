@@ -42,6 +42,11 @@ async def async_setup_entry(
         if "cooking" not in added_keys and type(coordinator.data.get("cooking")) is bool:
             entities.append(WeberCookingBinarySensor(coordinator, entry))
             added_keys.add("cooking")
+        if "hardware_problem" not in added_keys and isinstance(
+            coordinator.data.get("hardware_error_codes"), list
+        ):
+            entities.append(WeberHardwareProblemBinarySensor(coordinator, entry))
+            added_keys.add("hardware_problem")
         if entities:
             async_add_entities(entities)
 
@@ -126,3 +131,23 @@ class WeberCookingBinarySensor(WeberEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {"cook_mode": self.coordinator.data.get("cook_mode")}
+
+
+class WeberHardwareProblemBinarySensor(WeberEntity, BinarySensorEntity):
+    """Report whether the device says something in it is faulty."""
+
+    _attr_translation_key = "hardware_problem"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: WeberCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "hardware_problem")
+
+    @property
+    def is_on(self) -> bool | None:
+        codes = self.coordinator.data.get("hardware_error_codes")
+        return bool(codes) if isinstance(codes, list) else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"error_codes": self.coordinator.data.get("hardware_error_codes")}
