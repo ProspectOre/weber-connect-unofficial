@@ -199,7 +199,7 @@ class WeberCloudSession:
         self.duplicate_cook_statuses = 0
         self._last_clocked_cook_report: RoutedMessage | None = None
         self.alert_callback: AlertCallback | None = None
-        self._last_alert: tuple[RoutedMessage, float] | None = None
+        self._recent_alerts: dict[RoutedMessage, float] = {}
         self.sent_requests = 0
         # When a cook report last arrived or was last asked for.
         self._cook_activity_at = 0.0
@@ -835,8 +835,12 @@ class WeberCloudSession:
         """Pass on an alert the device pushed, once."""
 
         now = time.monotonic()
-        last, self._last_alert = self._last_alert, (message, now)
-        if last is not None and last[0] == message and now - last[1] < ALERT_REPEAT_SECONDS:
+        self._recent_alerts = {
+            seen: at for seen, at in self._recent_alerts.items() if now - at < ALERT_REPEAT_SECONDS
+        }
+        repeated = message in self._recent_alerts
+        self._recent_alerts[message] = now
+        if repeated:
             return
         alert = parse_alert(message.payload, message.message_version)
         if alert is None:

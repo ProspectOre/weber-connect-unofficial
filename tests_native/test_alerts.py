@@ -136,8 +136,10 @@ async def test_alerts_become_events_once_each(hass) -> None:
         relay.frames.put_nowait(removed)
         relay.frames.put_nowait(routed_version(0x81, 10, tlv(4, b"")))
         relay.frames.put_nowait(routed_version(0x81, 10, tlv(5, session(PROBE, 1))))
+        relay.frames.put_nowait(removed)
+        relay.frames.put_nowait(routed_version(0x81, 10, tlv(1, b"\x02")))
         async with asyncio.timeout(5):
-            while len(seen) < 2:
+            while len(seen) < 3:
                 await changed.wait()
                 changed.clear()
         # The same message again much later is a new alert.
@@ -145,7 +147,12 @@ async def test_alerts_become_events_once_each(hass) -> None:
             relay.frames.put_nowait(routed_version(0x81, 10, tlv(5, session(PROBE, 1))))
             async with asyncio.timeout(5):
                 await changed.wait()
-        assert seen == [("probe_disconnected", 1), ("cook_finished", 2), ("cook_finished", 2)]
+        assert seen == [
+            ("probe_disconnected", 1),
+            ("cook_finished", 2),
+            ("device_error", None),
+            ("cook_finished", 2),
+        ]
         session_in_use = entry.runtime_data.coordinator.cloud_session
         assert session_in_use.alert_callback is not None
         assert await hass.config_entries.async_unload(entry.entry_id)
