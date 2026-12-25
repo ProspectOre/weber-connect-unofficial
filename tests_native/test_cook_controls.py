@@ -1400,7 +1400,8 @@ def test_an_answer_already_on_its_way_does_not_confirm_the_light():
         with patch.object(session, "async_send_cook_command") as send:
 
             async def crossed(_command):
-                session.controls.receive_settings({})
+                for _unasked in range(3):
+                    session.controls.receive_settings({})
                 session.controls.receive_error()
 
             send.side_effect = crossed

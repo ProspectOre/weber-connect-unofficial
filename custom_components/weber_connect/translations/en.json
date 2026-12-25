@@ -416,19 +416,19 @@
       "message": "Home Assistant can't read targets from this device, so it can't confirm a new one. Nothing was sent. Reload the integration to try again, or use the Weber app."
     },
     "probe_missing": {
-      "message": "Probe {number} is not reporting a temperature. Plug it in, then set the target."
+      "message": "Probe {number} is not reporting a temperature. Plug it in, then set the target. Nothing was sent."
     },
     "target_already_reached": {
       "message": "Probe {number} is already at or above that temperature, and the Weber device drops a target like that. Choose a higher one. Nothing was sent."
     },
     "guided_cook": {
-      "message": "Probe {number} is in a guided cook. Change or end it in the Weber app."
+      "message": "Probe {number} is in a guided cook. Change or end it in the Weber app. Nothing was sent."
     },
     "timer_running": {
-      "message": "Timer {number} is already running. Cancel it first."
+      "message": "Timer {number} is already running. Cancel it first. Nothing was sent."
     },
     "timer_length_not_whole": {
-      "message": "Choose a whole number of minutes."
+      "message": "Choose a whole number of minutes. Nothing was sent."
     },
     "probe_state_unknown": {
       "message": "The Weber device did not report clearly what probe {number} is doing, so nothing was sent. Check the device or the Weber app."
@@ -443,7 +443,7 @@
       "message": "The Weber device did not report this setting, so nothing was sent. Try again when readings are updating."
     },
     "shutdown_not_supported": {
-      "message": "This grill can't be shut down from Home Assistant. If the grill is lit or hot, shut it down at the grill."
+      "message": "This grill can't be shut down from Home Assistant. If the grill is lit or hot, shut it down at the grill. Nothing was sent."
     },
     "shutdown_not_prepared": {
       "message": "Press \"Shutdown 1: prepare\" first, then confirm within one minute. Nothing was sent."

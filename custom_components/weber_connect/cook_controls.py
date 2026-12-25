@@ -12,7 +12,6 @@ import math
 from collections.abc import Callable
 from contextlib import suppress
 from enum import Enum
-from itertools import count
 from typing import Any, Protocol
 
 from .capabilities import ReportedControls, TemperatureLimits
@@ -63,6 +62,7 @@ FRESH_REPORT_TIMEOUT = 10.0
 # this soon after a command as answers to it. Keep this longer than CONFIRM_TIMEOUT.
 COMMAND_ERROR_WINDOW = 35.0
 TIMER_TOLERANCE_S = 5
+LIGHT_REFUSAL_WAIT = 2.0
 # How long a prepared shutdown, grill temperature or burner change can be confirmed.
 PREPARED_WINDOW = 60.0
 # How old a report may be when a grill temperature or burner change is sent.
@@ -486,11 +486,12 @@ class CookControls:
             await self._async_current_report()
             if not self.permits(ToggleLight()):
                 raise CookControlError("light_not_supported")
-            # An answer shows only that the device did not refuse. The first one may
-            # belong to a read sent before the command, so wait for the second.
-            answers = count(1)
+            # A status shows only that the device did not refuse, and one can arrive
+            # unasked. Give a refusal time to arrive first.
+            loop = asyncio.get_running_loop()
+            refused_by = loop.time() + LIGHT_REFUSAL_WAIT
             await self._async_change(
-                lambda _report: next(answers) > 1, ToggleLight(), source=Source.SETTINGS
+                lambda _report: loop.time() >= refused_by, ToggleLight(), source=Source.SETTINGS
             )
 
     def _prepare(self, command: type[CookCommand], value: Any = None) -> None:
