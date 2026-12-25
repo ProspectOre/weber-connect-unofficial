@@ -296,9 +296,12 @@ def test_malformed_or_wrong_program_cannot_supply_a_target(bad):
     cache.sync([row], 10, 30)
     cache.requested(2, 30)
     cache.receive(bad, 10, 31)
-    cache.receive(program_frame(), 10, 31)
-    assert cache.sync([row], 10, 32) == []
+    assert cache.sync([row], 10, 31) == []
     assert row["target_temperature_c"] is None
+    cache.receive(program_frame(), 10, 32)
+    assert cache.sync([row], 10, 33) == []
+    # An unreadable reply may have been for another probe, so this read is still open.
+    assert row["target_temperature_c"] == (50 if bad == b"short" else None)
 
 
 def test_unrequested_slots_expired_windows_and_duplicates_do_not_replace_targets():
@@ -369,7 +372,7 @@ def test_a_missed_reply_is_read_again_without_reconnecting(reply):
     assert cache.unreadable(2, 30)
     assert cache.sync([row], 10, 30) == [2]
     assert cache.unreadable(2, 30)
-    cache.receive(program_frame(), 10, 30)  # Too late, and nothing is in flight.
+    cache.receive(program_frame(), 10, 30)  # Late, and nothing is in flight.
     cache.requested(2, 30)
     assert cache.unreadable(2, 31)
     cache.receive(program_frame(), 10, 31)
@@ -379,19 +382,43 @@ def test_a_missed_reply_is_read_again_without_reconnecting(reply):
     assert cache.read_counts == {
         "requested": 2,
         "matched": 1,
-        "mismatched": 1,
+        "mismatched": 0,
+        "late": 1,
         "unreadable": int(reply is not None),
-        "unanswered": int(reply is None),
+        "unanswered": 1,
     }
 
 
-def test_an_unreadable_reply_after_the_window_counts_as_no_answer():
+def test_an_unreadable_reply_leaves_other_reads_their_window():
     cache = ProbeTargets()
-    cache.sync([probe()], 10, 0)
-    cache.requested(2, 0)
-    cache.receive(b"unreadable", 10, 31)
-    assert cache.sync([probe()], 10, 32) == [2]
-    assert (cache.read_counts["unreadable"], cache.read_counts["unanswered"]) == (1, 1)
+    rows = [probe(slot_index=1), probe()]
+    cache.sync(rows, 10, 0)
+    for slot in (1, 2):
+        cache.requested(slot, 0)
+    cache.receive(b"unreadable", 10, 1)
+    # The first reply is still due, so a session with the same IDs must wait for it.
+    assert cache.sync([probe(slot_index=1, session_id=8), rows[1]], 10, 2) == []
+    cache.receive(program_frame(slot=1), 10, 3)
+    cache.receive(program_frame(), 10, 3)
+    replacement = probe(slot_index=1, session_id=8)
+    assert cache.sync([replacement, rows[1]], 10, 4) == [1]
+    assert replacement["target_temperature_c"] is None
+    assert rows[1]["target_temperature_c"] == 50
+    assert cache.read_counts["late"] == 1
+
+
+@pytest.mark.parametrize("after", [[], [probe(state="PROBED")], [probe(session_id=8)]])
+def test_a_missed_read_does_not_outlive_its_session(after):
+    cache = ProbeTargets()
+    for now in (0, 30):
+        cache.sync([probe()], 10, now)
+        cache.requested(2, now)
+    cache.sync([probe()], 10, 60)
+    assert cache.unreadable(2, 60)
+    due = cache.sync(after, 10, 61)
+    assert not cache.unreadable(2, 61)
+    assert cache.sync([probe(session_id=8)], 10, 62) == [2]
+    assert due == ([2] if after and after[0]["state"] == "ACTIVE" else [])
 
 
 def test_reads_slow_down_while_replies_stay_missing_and_recover():

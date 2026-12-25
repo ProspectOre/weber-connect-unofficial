@@ -34,7 +34,9 @@ class _Record:
     program: ProbeProgram | None = None
     expires_at: float = 0.0
     request_after: float = 0.0
-    pending_until: float | None = None
+    pending_until: float = 0.0
+    # Reads in a row that brought no usable reply.
+    misses: int = 0
 
 
 class ProbeTargets:
@@ -45,18 +47,15 @@ class ProbeTargets:
         # The record object is a local session generation. Retain outstanding
         # owners even when an active session disappears or reuses its wire IDs.
         self._pending: dict[int, _Record] = {}
-        # Reads in a row, by slot, that brought no usable reply.
-        self._misses: dict[int, int] = {}
         self.requests_suspended = False
         self._refused_once = False
         self.read_counts = dict.fromkeys(
-            ("requested", "matched", "mismatched", "unreadable", "unanswered"), 0
+            ("requested", "matched", "mismatched", "late", "unreadable", "unanswered"), 0
         )
 
     def clear(self) -> None:
         self._records.clear()
         self._pending.clear()
-        self._misses.clear()
 
     def _release_missed(self, now: float) -> None:
         """Let a slot be read again after a lost or unreadable reply.
@@ -65,18 +64,14 @@ class ProbeTargets:
         after each further miss, up to PROGRAM_MAX_RETRY_SECONDS.
         """
         for slot, record in list(self._pending.items()):
-            if record.pending_until is not None:
-                if now < record.pending_until:
-                    continue
-                self.read_counts["unanswered"] += 1
+            if now < record.pending_until:
+                continue
             del self._pending[slot]
-            record.pending_until = None
-            misses = self._misses[slot] = self._misses.get(slot, 0) + 1
-            if misses > 1:
-                delay = PROGRAM_REFRESH_SECONDS * 2 ** min(misses - 2, 8)
-                record.request_after = max(
-                    record.request_after, now + min(delay, PROGRAM_MAX_RETRY_SECONDS)
-                )
+            self.read_counts["unanswered"] += 1
+            record.misses += 1
+            if record.misses > 1:
+                delay = PROGRAM_REFRESH_SECONDS * 2 ** min(record.misses - 2, 8)
+                record.request_after = now + min(delay, PROGRAM_MAX_RETRY_SECONDS)
 
     def sync(self, probes: list[dict[str, Any]], version: int, now: float) -> list[int]:
         """Apply only current step targets and return bounded probe slots to read."""
@@ -140,14 +135,14 @@ class ProbeTargets:
         self.read_counts["requested"] += 1
 
     def unreadable(self, slot: int, now: float) -> bool:
-        """Whether the latest finished read of this slot brought no usable reply."""
+        """Whether the last finished read of this slot's session brought no usable reply."""
 
-        record = self._pending.get(slot)
-        return (
-            self.requests_suspended
-            or slot in self._misses
-            or (
-                record is not None and (record.pending_until is None or now >= record.pending_until)
+        record = self._records.get(slot)
+        return self.requests_suspended or (
+            record is not None
+            and (
+                record.misses > 0
+                or (self._pending.get(slot) is record and now >= record.pending_until)
             )
         )
 
@@ -159,10 +154,7 @@ class ProbeTargets:
         disrupt required telemetry by retrying a potentially unsupported read.
         Reloading the integration permits a new attempt.
         """
-        if any(
-            record.pending_until is not None and now < record.pending_until
-            for record in self._pending.values()
-        ):
+        if any(now < record.pending_until for record in self._pending.values()):
             self.requests_suspended = True
             self.clear()
             return True
@@ -174,11 +166,7 @@ class ProbeTargets:
         Read again after a pause. If that is refused too, the device does not
         return target details, so stop asking.
         """
-        outstanding = [
-            record
-            for record in self._pending.values()
-            if record.pending_until is not None and now < record.pending_until
-        ]
+        outstanding = [record for record in self._pending.values() if now < record.pending_until]
         if not outstanding:
             return
         if self._refused_once:
@@ -186,7 +174,6 @@ class ProbeTargets:
             return
         self._refused_once = True
         for record in outstanding:
-            record.pending_until = None
             record.request_after = now + retry_after
         self._pending.clear()
 
@@ -199,23 +186,25 @@ class ProbeTargets:
         try:
             program = parse_probe_program(payload, version)
         except ProgramDecodeError:
+            # It names no slot that can be trusted, so drop every target being
+            # read, but leave each read its own window.
             self.read_counts["unreadable"] += 1
-            # A malformed response cannot identify which pending read failed.
             for pending_record in self._pending.values():
-                if pending_record.pending_until is not None and now < pending_record.pending_until:
-                    pending_record.program = None
-                    pending_record.pending_until = None
+                pending_record.program = None
             return
-        record = self._records.get(program.slot)
         pending = self._pending.get(program.slot)
-        if pending is None or pending.key.message_version != version:
+        if pending is None:
+            self.read_counts["late"] += 1
+            return
+        if pending.key.message_version != version:
             self.read_counts["mismatched"] += 1
             return
         del self._pending[program.slot]
-        self._misses.pop(program.slot, None)
-        pending_until, pending.pending_until = pending.pending_until, None
-        if record is not pending or pending_until is None or now >= pending_until:
+        record = self._records.get(program.slot)
+        if record is not pending or now >= pending.pending_until:
+            self.read_counts["late"] += 1
             return
+        record.misses = 0
         if program.program_id != record.key.program_id or program.plan_id != record.key.plan_id:
             record.program = None
             self.read_counts["mismatched"] += 1
