@@ -259,7 +259,9 @@
           "manual": "Manual",
           "sear": "Sear",
           "steam": "Steam",
-          "warm": "Warm"
+          "warm": "Warm",
+          "pizza": "Pizza",
+          "clean": "Cleaning"
         }
       },
       "cook_intensity": {

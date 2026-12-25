@@ -168,6 +168,17 @@ class TlvTests(unittest.TestCase):
         self.assertIn(-1, fields)
         self.assertEqual(fields[-1][-1], b"\x09")
 
+    def test_parse_tlv_reads_fields_of_255_bytes_or_more(self) -> None:
+        for size in (255, 300):
+            value = bytes(range(100)) * 3
+            record = bytes([1, 255]) + size.to_bytes(2, "little") + value[:size]
+            fields = sf.parse_tlv(record + tlv(2, b"\x07"), strict=True)
+            self.assertEqual(fields, {1: [value[:size]], 2: [b"\x07"]})
+
+    def test_parse_tlv_reports_a_long_field_that_is_cut_short(self) -> None:
+        for payload in (b"\x01\xff", b"\x01\xff\x2c", b"\x01\xff\x2c\x01\x00"):
+            self.assertEqual(sf.parse_tlv(payload), {-1: [payload]})
+
     def test_parse_tlv_breaks_on_overlong_length(self) -> None:
         fields = sf.parse_tlv(bytes([1, 5, 0x00]))
         self.assertIn(-1, fields)
@@ -307,7 +318,8 @@ class CookSessionStatusTests(unittest.TestCase):
         # sentinel deci-celsius sets the *_c/*_f pair to None.
         self.assertIsNone(parsed["target_cavity_temp_c"])
         self.assertEqual(parsed["actual_cavity_temp_c"], 41.0)
-        self.assertEqual(parsed["display_cavity_temp_f"], 205)
+        # Every grill temperature is in tenths of a degree Celsius, whichever unit it is for.
+        self.assertEqual(parsed["fahrenheit_display_cavity_temp_c"], 20.5)
         self.assertEqual(parsed["cook_mode_value"], 1)
         self.assertEqual(parsed["cook_mode"], "grill")
         self.assertEqual(parsed["simple_intensity_raw"], 170)
@@ -348,6 +360,21 @@ class CookSessionStatusTests(unittest.TestCase):
 
         self.assertEqual(parsed["display_cavity_temp_c"], 40.0)
         self.assertEqual(parsed["display_cavity_temp_f"], 104.0)
+
+    def test_each_unit_has_its_own_displayed_grill_temperature(self) -> None:
+        payload = b"".join(
+            tlv(tag, value.to_bytes(2, "little", signed=True))
+            for tag, value in ((2, 1768), (14, 1767), (15, 1770))
+        )
+        parsed = sf.parse_cook_session_status_payload(payload)
+        self.assertEqual(parsed["display_cavity_temp_c"], 176.8)
+        self.assertEqual(parsed["fahrenheit_display_cavity_temp_c"], 176.7)
+        self.assertEqual(parsed["celsius_display_cavity_temp_c"], 177.0)
+
+    def test_pizza_and_clean_modes_are_named(self) -> None:
+        for value, name in ((11, "pizza"), (12, "clean"), (13, "unknown")):
+            parsed = sf.parse_cook_session_status_payload(tlv(3, bytes([value])))
+            self.assertEqual(parsed["cook_mode"], name)
 
     def test_status_with_unparsed_tail(self) -> None:
         payload = tlv(3, bytes([1])) + b"\x07"
