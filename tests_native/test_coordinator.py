@@ -58,6 +58,7 @@ class FakeTransport:
             }
         ]
         self.program_read_counts = {"requested": 3, "matched": 2}
+        self.program_read_error = "INVALID_APPLIANCE_STATE"
         self.controls = CookControls(self)  # type: ignore[arg-type]
         self.sent_cook_commands = 0
         self.capabilities_received = True
@@ -529,6 +530,7 @@ async def test_diagnostics_are_minimal_and_redact_legacy_and_current_secrets(
     assert diagnostics["probe_slots"][1]["target_lower_temperature_c"] == 60.0
     assert diagnostics["probe_slots"][1]["target_upper_temperature_c"] == 75.0
     assert diagnostics["probe_program_read_counts"] == {"requested": 3, "matched": 2}
+    assert diagnostics["probe_program_read_error"] == "INVALID_APPLIANCE_STATE"
     assert diagnostics["cloud_socket_received_types"] == [0x80]
     assert diagnostics["cloud_socket_received_messages"] == 2
     assert diagnostics["cloud_socket_received_cook_statuses"] == 1

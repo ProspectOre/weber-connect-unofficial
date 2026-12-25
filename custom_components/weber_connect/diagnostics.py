@@ -151,6 +151,11 @@ async def async_get_config_entry_diagnostics(
             if coordinator.cloud_session is not None
             else {}
         ),
+        "probe_program_read_error": (
+            coordinator.cloud_session.program_read_error
+            if coordinator.cloud_session is not None
+            else None
+        ),
         "cloud_socket_received_types": (
             list(coordinator.cloud_session.received_types)
             if coordinator.cloud_session is not None

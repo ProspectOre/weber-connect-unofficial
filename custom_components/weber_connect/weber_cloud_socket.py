@@ -36,6 +36,7 @@ from .programs import (
 from .saber_frames import (
     parse_appliance_status_payload,
     parse_cook_session_status_payload,
+    parse_error_payload,
     parse_tlv,
 )
 from .weber_cloud import WeberCloudAuthError, WeberCloudTokenError
@@ -219,6 +220,8 @@ class WeberCloudSession:
         self._appliance_status: dict[str, Any] = {}
         self._probe_targets = ProbeTargets()
         self._program_version = MESSAGE_VERSION
+        # The reason given for the last refused target read.
+        self.program_read_error: str | None = None
         self.controls = CookControls(self)
         self.sent_cook_commands = 0
         self._fuel_sample_times: dict[str, float] = {}
@@ -628,6 +631,7 @@ class WeberCloudSession:
                     # Report it to whoever sent the command.
                     continue
                 if read_refused:
+                    self.program_read_error = parse_error_payload(message.payload)["error_type"]
                     # A refused status read is refused again at the next poll.
                     continue
                 if self._reads_rejected:

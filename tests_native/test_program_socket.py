@@ -126,10 +126,13 @@ async def test_a_refused_target_read_keeps_the_connection(status_read_open):
     await session._async_receive_status(connection)
     if status_read_open:
         await session._async_send(0x07)
-    connection.responses.extend([message(0x87, sequence=869), message(0x80, active_probe())])
+    connection.responses.extend(
+        [message(0x87, tlv(0, b"\x01"), sequence=869), message(0x80, active_probe())]
+    )
     status = await session._async_receive_status(connection)
     assert status["probes"][0]["target_temperature_c"] is None
     assert session.target_unreadable(2)
+    assert session.program_read_error == "INVALID_APPLIANCE_STATE"
     assert session.message_version == 11 and not connection.closed
     # With no target read open, an error is about telemetry.
     connection.responses.append(message(0x87, sequence=870))

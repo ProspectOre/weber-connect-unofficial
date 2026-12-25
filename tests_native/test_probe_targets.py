@@ -171,10 +171,10 @@ def test_a_target_is_read_once_and_kept_for_the_whole_cook():
     poll(cache, [row], 4)
     assert row["target_lower_temperature_c"] is row["target_upper_temperature_c"] is None
     # An occasional second look also finds a program changed under the same IDs.
-    assert poll(cache, [row], 300) is None
-    assert poll(cache, [row], 301) == 2
-    cache.receive(program_frame(steps=[(2, [(9, 500), (3, 500)], 2)]), 10, 302)
-    poll(cache, [row], 303)
+    assert poll(cache, [row], 60) is None
+    assert poll(cache, [row], 61) == 2
+    cache.receive(program_frame(steps=[(2, [(9, 500), (3, 500)], 2)]), 10, 62)
+    poll(cache, [row], 63)
     assert target(row) == 50
 
 

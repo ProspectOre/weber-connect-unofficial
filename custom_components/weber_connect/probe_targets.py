@@ -18,9 +18,9 @@ from .state import ACTIVE_SESSION_STATES
 # How long the Weber app waits for a reply.
 READ_WINDOW_SECONDS = 30.0
 MAX_RETRY_SECONDS = 300.0
-# The Weber app never reads a program twice. Look again now and then in case a
-# device changes one without giving it new IDs.
-RECHECK_SECONDS = 300.0
+# The Weber app never reads a program twice, because a changed target gets new IDs.
+# That was seen on a real Hub only, so look again in case another device differs.
+RECHECK_SECONDS = 60.0
 # The Weber app keeps showing the target of a finished cook.
 TARGET_SESSION_STATES = ACTIVE_SESSION_STATES | {"COMPLETE"}
 

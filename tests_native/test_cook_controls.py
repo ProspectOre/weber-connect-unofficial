@@ -846,7 +846,7 @@ def test_a_target_is_kept_when_its_slot_can_no_longer_be_read(fault):
         controls = session.controls
         await controls.async_set_probe_target(0, 60)
         setattr(hub, fault, {0x0B})
-        await asyncio.sleep(345)  # Past the next look at the target.
+        await asyncio.sleep(105)  # Past the next look at the target.
         assert session.target_unreadable(0) and not session.target_unreadable(1)
         sent = len(hub.commands)
         await refused(controls.async_set_probe_target(0, 70), "target_unreadable")
@@ -854,6 +854,34 @@ def test_a_target_is_kept_when_its_slot_can_no_longer_be_read(fault):
         setattr(hub, fault, set())
         await asyncio.sleep(120)
         await controls.async_set_probe_target(0, 70)
+        assert session.socket_connections == 1
+
+    simulate(hub, scenario)
+
+
+@pytest.mark.parametrize("fault", ["ignored", "refused"])
+def test_a_probe_that_cannot_be_read_does_not_stop_a_change_to_another(fault):
+    hub = SimulatedHub()
+    hub.probes[1] = {"state": ACTIVE, "temperature": 250, "program": ZERO, "plan": 1}
+    faulty = {"ignored": None, "refused": 0x87}[fault]
+    answer = hub.send
+
+    async def send(data):
+        message = socket.decode_routed_message(data)
+        if (message.type_value, message.payload) == (0x0B, b"\x01\x01"):
+            if faulty is not None:
+                hub.push(faulty, b"\x00\x01\x01")
+            return
+        await answer(data)
+
+    hub.send = send
+
+    async def scenario(session):
+        # Start the changes at different points of the other probe's reads.
+        for number in range(12):
+            await session.controls.async_set_probe_target(0, 60 + number % 2)
+            await asyncio.sleep(7)
+        assert session.target_unreadable(1) and not session.target_unreadable(0)
         assert session.socket_connections == 1
 
     simulate(hub, scenario)

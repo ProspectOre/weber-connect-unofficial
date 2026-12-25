@@ -96,7 +96,7 @@ Home Assistant retains no credential after the flow is discarded.
   on the same authenticated socket. A program is a fact about a probe session, so
   it is read once and kept until the session's IDs leave the cook report, the
   device restarts or the connection is replaced. The current step selects a single
-  target or a range. As a safeguard it is read again every five minutes.
+  target or a range. As a safeguard it is read again every minute.
   Only one of these reads is open at a time, because neither replies nor errors
   name the request they answer. An open read ends with its reply, an error or its
   30-second window. Its slot stays reserved for that window if the session ends first, so

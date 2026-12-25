@@ -138,6 +138,7 @@ async def test_targets_set_in_the_weber_app_reach_home_assistant(
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         registry = er.async_get(hass)
+        targets: dict[str, str] = {}
         for number, expected in ((1, "93.3"), (2, "95.0")):
             entity_id = None
             async with asyncio.timeout(5):
@@ -147,13 +148,14 @@ async def test_targets_set_in_the_weber_app_reach_home_assistant(
                         "sensor", DOMAIN, f"{ADDRESS}_probe_{number}_target_temperature"
                     )
             await _wait_for_state(hass, entity_id, expected)
+            targets[entity_id] = expected
         assert not grill.faults
         # Later failures must not take a target away again.
         grill.faults = ["refused", "lost", "unreadable", "refused"]
         async with asyncio.timeout(5):
             while grill.faults:
                 await asyncio.sleep(0.02)
-                assert hass.states.get(entity_id).state == "95.0"
+                assert {name: hass.states.get(name).state for name in targets} == targets
         # A grill that starts up badly must not cost the temperature stream.
         assert connect.await_count == 1 and not grill.closed
         assert await hass.config_entries.async_unload(entry.entry_id)
