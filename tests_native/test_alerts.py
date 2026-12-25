@@ -1,0 +1,147 @@
+"""Alerts that a device pushes, from the message through to the Home Assistant event."""
+
+from __future__ import annotations
+
+import asyncio
+import struct
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.weber_connect import weber_cloud_socket
+from custom_components.weber_connect.alerts import Alert, parse_alert
+from custom_components.weber_connect.const import (
+    CONF_APPLIANCE_ID,
+    CONF_CLOUD_PASSWORD,
+    CONF_COMPANION_ID,
+    CONF_MESSAGE_VERSION,
+    DOMAIN,
+)
+from tests_native.test_cloud_recovery_e2e import (
+    _connected_status,
+    _probe_report,
+    _ScriptedCloudClient,
+    _ScriptedConnection,
+)
+from tests_native.test_cloud_socket import APPLIANCE_ID, DEVICE_ID, routed_version, tlv
+
+MODULE = "custom_components.weber_connect"
+ADDRESS = "AA:BB:CC:DD:EE:FF"
+PROBE, TIMED, TIMER = 1, 2, 3
+
+
+def session(kind: int, slot: int, version: int = 10) -> bytes:
+    """The start of a session alert: type, slot, session, plan and program."""
+
+    plan = struct.pack("<I" if version >= 11 else "<B", 1)
+    return bytes([kind, slot, 9]) + plan + bytes(16)
+
+
+@pytest.mark.parametrize("version", [10, 11])
+@pytest.mark.parametrize(
+    ("tag", "tail"),
+    [(5, struct.pack("<hh", 933, 1200)), (9, struct.pack("<Bhh", 3, 933, 934))],
+)
+def test_a_finished_probe_cook_names_its_probe(version: int, tag: int, tail: bytes) -> None:
+    payload = tlv(tag, session(PROBE, 1, version) + tail)
+    assert parse_alert(payload, version) == Alert("cook_finished", {"probe_number": 2})
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (tlv(7, session(PROBE, 0)), Alert("probe_disconnected", {"probe_number": 1})),
+        (tlv(6, bytes([TIMED, 0, 9]) + bytes(4)), Alert("cook_finished", {})),
+        (tlv(6, bytes([TIMER, 1, 9]) + bytes(4)), Alert("timer_finished", {"timer_number": 2})),
+        (tlv(3, struct.pack("<h", 1200)), Alert("grill_temperature_reached", {})),
+        (tlv(1, b"\x85"), Alert("device_error", {"error_code": 133})),
+        # The number of wired probes can come first. It isn't an alert.
+        (tlv(64, b"\x04") + tlv(1, b"\x02"), Alert("device_error", {"error_code": 2})),
+        # One message is one alert, as in the Weber app.
+        (
+            tlv(7, session(PROBE, 0)) + tlv(1, b"\x02"),
+            Alert("probe_disconnected", {"probe_number": 1}),
+        ),
+    ],
+)
+def test_each_alert_is_named(payload: bytes, expected: Alert) -> None:
+    assert parse_alert(payload, 10) == expected
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"",
+        b"\x01",
+        tlv(1, b""),
+        tlv(3, b"\x01"),
+        tlv(4, b""),  # Shutdown complete
+        tlv(2, b"\x01"),  # Warning
+        tlv(7, b"\x01"),
+        tlv(7, session(TIMED, 0)),
+        tlv(5, session(0, 0)),
+        tlv(5, session(PROBE, 16)),
+        tlv(1, b"\x02") + b"\x07\x20",
+    ],
+)
+def test_an_alert_without_a_clear_meaning_is_ignored(payload: bytes) -> None:
+    assert parse_alert(payload, 10) is None
+
+
+def test_the_older_alert_layout_is_not_guessed() -> None:
+    assert parse_alert(tlv(1, b"\x02"), 9) is None
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_alerts_become_events_once_each(hass) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Connect Smart Grilling Hub",
+        unique_id=ADDRESS,
+        data={
+            "address": ADDRESS,
+            CONF_COMPANION_ID: DEVICE_ID,
+            CONF_CLOUD_PASSWORD: "test-password",
+            CONF_APPLIANCE_ID: APPLIANCE_ID,
+            CONF_MESSAGE_VERSION: 10,
+        },
+    )
+    entry.add_to_hass(hass)
+    relay = _ScriptedConnection([_connected_status(), _probe_report(25)])
+    with (
+        patch(f"{MODULE}.coordinator.WeberCloudClient", _ScriptedCloudClient),
+        patch(f"{MODULE}.weber_cloud_socket.connect", AsyncMock(return_value=relay)),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        entity_id = er.async_get(hass).async_get_entity_id("event", DOMAIN, f"{ADDRESS}_alert")
+        assert entity_id is not None
+        assert hass.states.get(entity_id).state == "unknown"
+        seen: list[tuple[str, int | None]] = []
+        changed = asyncio.Event()
+
+        def record(event) -> None:
+            state = event.data["new_state"]
+            if event.data["entity_id"] == entity_id and state and state.state != "unknown":
+                seen.append((state.attributes["event_type"], state.attributes.get("probe_number")))
+                changed.set()
+
+        hass.bus.async_listen("state_changed", record)
+        removed = routed_version(0x81, 10, tlv(7, session(PROBE, 0)))
+        relay.frames.put_nowait(removed)
+        relay.frames.put_nowait(removed)
+        relay.frames.put_nowait(routed_version(0x81, 10, tlv(4, b"")))
+        relay.frames.put_nowait(routed_version(0x81, 10, tlv(5, session(PROBE, 1))))
+        async with asyncio.timeout(5):
+            while len(seen) < 2:
+                await changed.wait()
+                changed.clear()
+        # The same message again much later is a new alert.
+        with patch.object(weber_cloud_socket, "ALERT_REPEAT_SECONDS", 0.0):
+            relay.frames.put_nowait(routed_version(0x81, 10, tlv(5, session(PROBE, 1))))
+            async with asyncio.timeout(5):
+                await changed.wait()
+        assert seen == [("probe_disconnected", 1), ("cook_finished", 2), ("cook_finished", 2)]
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    assert entry.runtime_data.coordinator.cloud_session.alert_callback is None

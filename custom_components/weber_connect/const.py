@@ -47,4 +47,13 @@ CONF_PROBE_NAME_PREFIX: Final = "probe_name_"
 
 WEBER_COMPANY_IDS: Final = frozenset({0x0DF2, 0x07C5})
 CONTROL_PLATFORMS: Final = ("button", "number", "select", "switch", "text")
-PLATFORMS: Final = ("binary_sensor", "button", "number", "select", "sensor", "switch", "text")
+PLATFORMS: Final = (
+    "binary_sensor",
+    "button",
+    "event",
+    "number",
+    "select",
+    "sensor",
+    "switch",
+    "text",
+)

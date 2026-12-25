@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus
 
+from .alerts import ALERT_MESSAGE, Alert, parse_alert
 from .capabilities import parse_probe_limits, parse_reported_controls
 from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE_SLOTS
 from .cook_commands import CookCommand, encode_cook_command
@@ -66,9 +67,12 @@ RECONNECT_DELAYS = (1.0, 2.0, 5.0, 10.0, 30.0)
 CONNECT_RETRY_LIMIT = 10.0
 SUBSCRIPTION_READS = (0x0E, 0x05, 0x07)
 CAPABILITIES_RESPONSE = 0x88
+# The same alert message again within this time is a repeat, not a new alert.
+ALERT_REPEAT_SECONDS = 60.0
 
 StatusCallback = Callable[[dict[str, Any]], None]
 ErrorCallback = Callable[[str], None]
+AlertCallback = Callable[[Alert], None]
 
 
 class WeberCloudSocketError(RuntimeError):
@@ -194,6 +198,8 @@ class WeberCloudSession:
         self.malformed_cook_statuses = 0
         self.duplicate_cook_statuses = 0
         self._last_clocked_cook_report: RoutedMessage | None = None
+        self.alert_callback: AlertCallback | None = None
+        self._last_alert: tuple[RoutedMessage, float] | None = None
         self.sent_requests = 0
         # When a cook report last arrived or was last asked for.
         self._cook_activity_at = 0.0
@@ -667,6 +673,9 @@ class WeberCloudSession:
                     )
                     self._subscribed = False
                 raise WeberCloudRequestRejected("The hub rejected the cloud request.")
+            if message.type_value == ALERT_MESSAGE:
+                self._receive_alert(message)
+                continue
             if message.type_value == PROGRAM_RESPONSE:
                 self._probe_targets.receive(
                     message.payload,
@@ -821,6 +830,19 @@ class WeberCloudSession:
                         key: value for key, value in self._appliance_status.items() if key != "kind"
                     },
                 }
+
+    def _receive_alert(self, message: RoutedMessage) -> None:
+        """Pass on an alert the device pushed, once."""
+
+        now = time.monotonic()
+        last, self._last_alert = self._last_alert, (message, now)
+        if last is not None and last[0] == message and now - last[1] < ALERT_REPEAT_SECONDS:
+            return
+        alert = parse_alert(message.payload, message.message_version)
+        if alert is None:
+            LOGGER.debug("Ignored an alert that Home Assistant doesn't use")
+        elif self.alert_callback is not None:
+            self.alert_callback(alert)
 
     def _use_alternate_version(self) -> None:
         """Try the other read version until a cook report confirms one."""

@@ -175,6 +175,25 @@
     }
   },
   "entity": {
+    "event": {
+      "alert": {
+        "name": "Alert",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "probe_disconnected": "Probe disconnected",
+              "cook_finished": "Cook finished",
+              "timer_finished": "Timer finished",
+              "grill_temperature_reached": "Grill temperature reached",
+              "device_error": "Device error"
+            }
+          },
+          "probe_number": { "name": "Probe" },
+          "timer_number": { "name": "Timer" },
+          "error_code": { "name": "Error code" }
+        }
+      }
+    },
     "binary_sensor": {
       "connection": {
         "name": "Connection"
