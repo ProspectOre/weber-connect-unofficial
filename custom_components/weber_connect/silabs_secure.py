@@ -159,14 +159,12 @@ class SiLabsExchange:
         return result
 
     def retry_version(self, version: int, sequence: int) -> bytes:
-        """Ask again in the older version the controller reported."""
+        """Ask again in the older version the controller named, or else one lower."""
 
-        if (
-            self.state is not ExchangeState.AWAITING_CONFIRMATION
-            or not 5 <= version < self.message_version
-        ):
-            raise SiLabsSecurityError("The controller reported no usable SiLabs message version.")
-        self.message_version = version
+        if self.state is not ExchangeState.AWAITING_CONFIRMATION or self.message_version <= 5:
+            raise SiLabsSecurityError("SiLabs message version cannot be lowered for this request.")
+        usable = 5 <= version < self.message_version
+        self.message_version = version if usable else self.message_version - 1
         self.state = ExchangeState.NEW
         return self.pairing_request(sequence)
 

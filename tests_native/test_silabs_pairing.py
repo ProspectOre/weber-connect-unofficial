@@ -187,14 +187,24 @@ async def test_pairing_adopts_the_version_the_controller_reports(version: int) -
 
 
 @pytest.mark.parametrize("version", [4, 11, 12])
-async def test_pairing_stops_when_no_shared_version_is_reported(version: int) -> None:
+async def test_pairing_steps_down_when_the_reported_version_cannot_be_used(version: int) -> None:
     peer = Peer()
-    with _refuse(peer, bytes((version, 0x87)) + b"\x00\x01\x00"):
+    with _refuse(peer, bytes((version, 0x87)) + b"\x00\x01\x00", then_version=10):
+        result = await pairing.async_pair_exchange(
+            peer, SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+        )
+    assert result.message_version == 10
+
+
+async def test_pairing_stops_when_every_version_is_refused() -> None:
+    peer = Peer()
+    with _refuse(peer, *[b"\x0b\x87\x00\x01\x00"] * 7):
         with pytest.raises(SiLabsSecurityError, match="version"):
             await pairing.async_pair_exchange(
                 peer, SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
             )
-    assert len(peer.writes) == 1
+    versions = [parse_incoming_frame(raw).body[0] for raw in peer.writes]
+    assert versions == [11, 10, 9, 8, 7, 6, 5]
 
 
 @pytest.mark.parametrize("payload", [b"\x00\x01\x01", b"\x00\x02\x00", b""])
