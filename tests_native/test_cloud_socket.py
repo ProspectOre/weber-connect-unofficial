@@ -38,7 +38,9 @@ def routed_version(type_value: int, version: int, payload: bytes = b"") -> bytes
 
 
 def tlv(tag: int, value: bytes) -> bytes:
-    return bytes([tag, len(value)]) + value
+    size = len(value)
+    length = bytes([size]) if size < 255 else b"\xff" + size.to_bytes(2, "little")
+    return bytes([tag]) + length + value
 
 
 class FakeHass:

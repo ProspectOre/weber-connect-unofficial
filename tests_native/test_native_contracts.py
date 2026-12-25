@@ -226,6 +226,13 @@ def test_grill_temperature_is_the_one_the_device_displays(changes, expected) -> 
     assert state["grill_temperature"] == expected
 
 
+@pytest.mark.parametrize(("mode", "target"), [("grill", 135.0), (None, 135.0), ("none", None)])
+def test_a_grill_that_is_not_cooking_has_no_target(mode, target) -> None:
+    raw = {"cook_mode": mode, "target_cavity_temp_c": 135.0}
+    state = normalize_state(raw, source="cloud", connected=True)
+    assert state["target_grill_temperature"] == target
+
+
 @pytest.mark.parametrize(("mode", "cooking"), [("pizza", True), ("clean", False)])
 def test_pizza_is_a_cook_and_cleaning_is_not(mode, cooking) -> None:
     raw = {"device_state": "active", "cook_mode": mode}

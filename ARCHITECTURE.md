@@ -86,6 +86,8 @@ Home Assistant retains no credential after the flow is discarded.
   a new bearer token once and continue from the refused step. Report the
   credential as rejected only if the new token is refused too. When no socket can
   be opened, retry at least every 10 seconds.
+- If a controller refuses the pairing request's message version, ask again in the
+  older version it names. Any other error leaves the request waiting for approval.
 - Send a SiLabs greeting up to three times, 10 seconds apart, until the controller
   answers. A request to greet again, or a message from an earlier session, waits
   for the next one. If the controller says pairing is required and does not answer

@@ -84,7 +84,10 @@ def normalize_state(
         "source": source,
         "last_successful_update": last_successful_update,
         "grill_temperature": grill_temp,
-        "target_grill_temperature": _number(raw.get("target_cavity_temp_c")),
+        # A grill that reports no cook mode can still repeat its last target.
+        "target_grill_temperature": (
+            _number(raw.get("target_cavity_temp_c")) if raw.get("cook_mode") != "none" else None
+        ),
         "cook_mode": _text(raw.get("cook_mode")),
         "cook_intensity": _intensity(raw.get("simple_intensity")),
         "battery_level": _percent(raw.get("battery_level")),
