@@ -107,7 +107,8 @@ Home Assistant retains no credential after the flow is discarded.
   way: known targets stay, and the slot is read again after 30 seconds, doubling to
   at most five minutes. An error while a target read is open never counts against
   the connection. If a status read was refused instead, the next one is refused too
-  and normal recovery applies.
+  and normal recovery applies. During a change only sessions not asked about before are
+  read, so a refused retry can't end the change.
   Each reply is read in the layout its own version names, as in the Weber app.
 
 The coordinator normalizes cloud status into one stable state shape. Probe

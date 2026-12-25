@@ -220,6 +220,8 @@ class WeberCloudSession:
         self._appliance_status: dict[str, Any] = {}
         self._probe_targets = ProbeTargets()
         self._program_version = MESSAGE_VERSION
+        # Whether the open target read was sent during a change.
+        self._read_for_change = False
         # The reason given for the last refused target read.
         self.program_read_error: str | None = None
         self.controls = CookControls(self)
@@ -444,8 +446,11 @@ class WeberCloudSession:
     async def _async_read_next_target(self) -> None:
         """Ask for one probe's target, unless an answer is still expected."""
 
-        slot = self._probe_targets.next_read(time.monotonic())
+        # A refusal during a change would end it, so only ask what the change needs.
+        changing = self.controls.changing
+        slot = self._probe_targets.next_read(time.monotonic(), first_only=changing)
         if slot is not None:
+            self._read_for_change = changing
             await self._async_send(
                 PROGRAM_REQUEST,
                 bytes([PROBE_SESSION, slot]),
@@ -627,12 +632,14 @@ class WeberCloudSession:
             self._receive_window_types = [*self._receive_window_types[-19:], message.type_value]
             if message.type_value == 0x87:
                 read_refused = self._probe_targets.refused(time.monotonic())
-                if self.controls.receive_error():
-                    # Report it to whoever sent the command.
-                    continue
                 if read_refused:
                     self.program_read_error = parse_error_payload(message.payload)["error_type"]
-                    # A refused status read is refused again at the next poll.
+                if read_refused and not self._read_for_change:
+                    # The read was sent before any command that is still waiting. If a
+                    # status read was refused instead, the next one is refused too.
+                    continue
+                if self.controls.receive_error() or read_refused:
+                    # Report it to whoever sent the command.
                     continue
                 if self._reads_rejected:
                     # Each read in a round can be refused. One refusal is enough.

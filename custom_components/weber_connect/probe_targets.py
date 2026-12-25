@@ -41,6 +41,7 @@ class _Record:
     read_after: float = 0.0
     # When a reply to the last read stops being accepted.
     reply_until: float = 0.0
+    reads: int = 0
     # Reads in a row that failed.
     misses: int = 0
 
@@ -58,6 +59,8 @@ class ProbeTargets:
         # Kept until its reply or the end of its window, even if the session ends
         # first, so that the reply can't be taken for the next session's.
         self._reading: _Record | None = None
+        # When each slot's last read ends its window, if it had no reply yet.
+        self._reserved_until: dict[int, float] = {}
         self._boot_count: int | None = None
         self.read_counts = dict.fromkeys(
             ("requested", "matched", "mismatched", "late", "unreadable", "unanswered", "refused"),
@@ -69,6 +72,7 @@ class ProbeTargets:
 
         self._records.clear()
         self._reading = None
+        self._reserved_until.clear()
 
     def apply(self, probes: list[dict[str, Any]], version: int, boot_count: int | None) -> None:
         """Follow the reported sessions and fill in the targets known for them."""
@@ -126,19 +130,28 @@ class ProbeTargets:
             probe["target_lower_temperature_c"] = target.lower_c
             probe["target_upper_temperature_c"] = target.upper_c
 
-    def next_read(self, now: float) -> int | None:
-        """Open the read that has waited longest, if none is open."""
+    def next_read(self, now: float, *, first_only: bool = False) -> int | None:
+        """Open the read that has waited longest, if none is open.
+
+        With first_only, leave out sessions that were already asked about.
+        """
 
         if self._reading is not None:
             if now < self._reading.reply_until:
                 return None
             self._failed("unanswered")
-        due = [record for record in self._records.values() if now >= record.read_after]
+        due = [
+            record
+            for record in self._records.values()
+            if now >= max(record.read_after, self._reserved_until.get(record.slot, 0.0))
+            and not (first_only and record.reads)
+        ]
         if not due:
             return None
         record = self._reading = min(due, key=lambda record: record.read_after)
         record.asked_at = now
-        record.reply_until = now + READ_WINDOW_SECONDS
+        record.reads += 1
+        record.reply_until = self._reserved_until[record.slot] = now + READ_WINDOW_SECONDS
         self.read_counts["requested"] += 1
         return record.slot
 
@@ -176,6 +189,7 @@ class ProbeTargets:
         except ProgramDecodeError:
             self._failed("unreadable")
             return
+        self._reserved_until.pop(program.slot, None)
         reading = self._reading
         record = self._records.get(program.slot)
         if record is None or now >= record.reply_until:

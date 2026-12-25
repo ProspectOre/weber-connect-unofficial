@@ -381,10 +381,25 @@ def test_a_failed_read_does_not_outlive_its_session(after):
     assert poll(cache, [probe()], 0) == 2
     assert cache.refused(1)
     assert cache.unreadable(2)
-    due = poll(cache, after, 2)
+    # The refusal may have been for something else, so the reply can still come.
+    assert poll(cache, after, 2) is None
     assert not cache.unreadable(2)
-    # A new session is read without the wait.
+    cache.receive(program_frame(steps=[(0, [(3, 900)], 2)]), 10, 3)
+    due = poll(cache, after, 4)
+    assert all(target(row) is None for row in after)
     assert due == (2 if after and after[0]["state"] == "ACTIVE" else None)
+
+
+def test_only_new_sessions_are_read_during_a_change():
+    cache = ProbeTargets()
+    assert poll(cache, [probe()], 0) == 2
+    assert cache.refused(1)
+    rows = [probe(), probe(slot_index=1)]
+    cache.apply(rows, 10, None)
+    assert cache.next_read(100, first_only=True) == 1
+    cache.receive(program_frame(slot=1), 10, 101)
+    assert cache.next_read(500, first_only=True) is None
+    assert cache.next_read(500) == 2
 
 
 @pytest.mark.parametrize("answer", [None, "refused", b"unreadable"])

@@ -870,7 +870,8 @@ def test_a_probe_that_cannot_be_read_does_not_stop_a_change_to_another(fault):
         message = socket.decode_routed_message(data)
         if (message.type_value, message.payload) == (0x0B, b"\x01\x01"):
             if faulty is not None:
-                hub.push(faulty, b"\x00\x01\x01")
+                # A slow refusal can arrive after the next command.
+                asyncio.get_running_loop().call_later(2, hub.push, faulty, b"\x00\x01\x01")
             return
         await answer(data)
 
@@ -878,7 +879,7 @@ def test_a_probe_that_cannot_be_read_does_not_stop_a_change_to_another(fault):
 
     async def scenario(session):
         # Start the changes at different points of the other probe's reads.
-        for number in range(12):
+        for number in range(60):
             await session.controls.async_set_probe_target(0, 60 + number % 2)
             await asyncio.sleep(7)
         assert session.target_unreadable(1) and not session.target_unreadable(0)
