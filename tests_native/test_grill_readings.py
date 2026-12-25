@@ -119,6 +119,8 @@ def test_hardware_error_codes(payload: bytes, expected: list[int] | None) -> Non
         # The older status doesn't say when an update is being installed. Progress does.
         (tlv(5, b"\x03") + tlv(24, b"\x32"), "installing"),
         (tlv(5, b"\x03") + tlv(24, b"\x64"), "awaiting_restart"),
+        (tlv(24, b"\x32"), "installing"),  # Progress can come on its own.
+        (tlv(24, b"\x00"), None),
         # The newer status is used as it is.
         (tlv(5, b"\x01") + tlv(36, b"\x04") + tlv(24, b"\x32"), "downloading"),
         *((tlv(36, bytes([code])), "failed") for code in (5, 6, 7, 8, 9, 10, 11, 12)),

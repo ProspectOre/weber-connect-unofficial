@@ -711,7 +711,7 @@ def _firmware_update_status(fields: dict[int, list[bytes]]) -> str | None:
         return _optional_lookup(FIRMWARE_UPDATE_STATES, newer)
     older = _optional_lookup(FIRMWARE_UPDATE_STATES, _u8(_last(fields, 5)))
     progress = _u8(_last(fields, 24))
-    if older is None or not progress:
+    if not progress:
         return older
     return "awaiting_restart" if progress == 100 else "installing"
 
