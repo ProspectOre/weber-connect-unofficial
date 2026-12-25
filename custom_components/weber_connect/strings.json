@@ -115,7 +115,7 @@
     "step": {
       "init": {
         "title": "Weber Connect settings",
-        "description": "Give each probe a food name, such as Brisket. Its physical probe number stays visible. Home Assistant receives readings through Weber Cloud while you continue using the Weber app.\n\nHaving trouble with readings or connectivity? [Open a prefilled support report]({report_url}).",
+        "description": "Give each probe a food name, such as Brisket. Its physical probe number stays visible. Home Assistant only reads from your Weber device unless you allow controls below. It receives readings through Weber Cloud while you continue using the Weber app.\n\nHaving trouble with readings or connectivity? [Open a prefilled support report]({report_url}).",
         "sections": {
           "probes": {
             "name": "Probe names",
@@ -126,9 +126,37 @@
               "probe_name_3": "Probe 3 nickname",
               "probe_name_4": "Probe 4 nickname"
             }
+          },
+          "controls": {
+            "name": "Controls",
+            "description": "Read-only is the safe choice, and Home Assistant sends no changes while it is selected. Light, temperature, shutdown, burner and display content controls are added only if your device says it supports them.",
+            "data": {
+              "access": "What Home Assistant may change",
+              "burner_override": "Extreme override: change burners (never tested on a real grill)"
+            },
+            "data_description": {
+              "burner_override": "Works only with grill controls, and turns off when you choose anything less. You will see a warning about fire and gas before it turns on."
+            }
           }
         }
+      },
+      "grill_warning": {
+        "title": "Before you turn on grill controls",
+        "description": "These controls have never been tested on a real grill. The grill may do nothing, or something you did not expect.\n\n- Changing the temperature or shutting down affects a live fire.\n- Stay close enough to see the grill and to use its own controls.\n- If the cook ends just as you confirm a new temperature, we don't know what the grill will do. It might heat again. Watch it until the new target shows.\n- Don't use these controls in automations. Confirming protects you from a slip, but an automation can press both buttons.\n- Home Assistant has no command to light a grill.",
+        "data": {
+          "warning_read": "I understand, and I will stay near the grill"
+        }
+      },
+      "burner_warning": {
+        "title": "Warning: fire and gas",
+        "description": "Burner controls change the flow of gas. They have never been tested on a real grill. A wrong level could cause a fire, burns, a gas leak or an explosion.\n\n- Stand at the grill with the lid open and watch the flames whenever you use them.\n- Don't turn the grill's knobs while a change is being sent.\n- Never use them in automations, or when you are away. Home Assistant can't tell whether a person or an automation confirmed a change.\n- If a flame goes out or you smell gas, turn the burners and the gas supply off at the grill.\n\nHome Assistant can change or turn off a burner that is already lit. It can't light one, and it leaves at least one burner on. Every change has to be confirmed.",
+        "data": {
+          "warning_read": "I accept the risk, and I will stand at the grill"
+        }
       }
+    },
+    "error": {
+      "warning_not_accepted": "Tick the box to continue, or close this window to keep your current settings."
     }
   },
   "issues": {
@@ -303,6 +331,175 @@
       },
       "probe_target_upper_temperature": {
         "name": "Probe {number} target upper temperature"
+      },
+      "burner_level": {
+        "name": "Burner {number} level"
+      }
+    },
+    "button": {
+      "clear_probe_target": {
+        "name": "Clear probe {number} target"
+      },
+      "start_timer": {
+        "name": "Start timer {number}"
+      },
+      "cancel_timer": {
+        "name": "Cancel timer {number}"
+      },
+      "prepare_shutdown": {
+        "name": "Shutdown 1: prepare"
+      },
+      "confirm_shutdown": {
+        "name": "Shutdown 2: confirm"
+      },
+      "toggle_light": {
+        "name": "Toggle knob lights"
+      },
+      "confirm_burner": {
+        "name": "Burner change 2: confirm"
+      },
+      "confirm_grill_target": {
+        "name": "Grill target 2: confirm"
+      }
+    },
+    "number": {
+      "probe_target": {
+        "name": "Set probe {number} target"
+      },
+      "timer_duration": {
+        "name": "Timer {number} length"
+      },
+      "grill_target": {
+        "name": "Grill target 1: choose"
+      },
+      "burner_level": {
+        "name": "Burner change 1: choose burner {number} level"
+      }
+    },
+    "select": {
+      "temperature_unit": {
+        "name": "Display unit",
+        "state": {
+          "celsius": "Celsius",
+          "fahrenheit": "Fahrenheit"
+        }
+      },
+      "display_content": {
+        "name": "Display shows",
+        "state": {
+          "time_remaining": "Time remaining",
+          "probe_temperature": "Probe temperature",
+          "both": "Both"
+        }
+      }
+    },
+    "text": {
+      "display_name": {
+        "name": "Display name"
+      }
+    }
+  },
+  "exceptions": {
+    "not_connected": {
+      "message": "The Weber device is not connected, so nothing was sent. Try again when readings are updating."
+    },
+    "not_confirmed": {
+      "message": "The Weber device did not confirm the change. Check the device or the Weber app before you try again."
+    },
+    "target_not_replaced": {
+      "message": "The old target was removed, but the Weber device did not confirm the new one. Check the device or the Weber app. This probe may have no target."
+    },
+    "target_out_of_range": {
+      "message": "Choose a target from {minimum} to {maximum} °C ({minimum_f} to {maximum_f} °F). Nothing was sent."
+    },
+    "target_unreadable": {
+      "message": "Home Assistant can't read targets from this device, so it can't confirm a new one. Nothing was sent. Reload the integration to try again, or use the Weber app."
+    },
+    "probe_missing": {
+      "message": "Probe {number} is not reporting a temperature. Plug it in, then set the target. Nothing was sent."
+    },
+    "target_already_reached": {
+      "message": "Probe {number} is already at or above that temperature, and the Weber device drops a target like that. Choose a higher one. Nothing was sent."
+    },
+    "guided_cook": {
+      "message": "Probe {number} is in a guided cook. Change or end it in the Weber app. Nothing was sent."
+    },
+    "timer_running": {
+      "message": "Timer {number} is already running. Cancel it first. Nothing was sent."
+    },
+    "timer_length_not_whole": {
+      "message": "Choose a whole number of minutes. Nothing was sent."
+    },
+    "probe_state_unknown": {
+      "message": "The Weber device did not report clearly what probe {number} is doing, so nothing was sent. Check the device or the Weber app."
+    },
+    "timer_state_unknown": {
+      "message": "The Weber device did not report clearly what timer {number} is doing, so nothing was sent. Check the device or the Weber app."
+    },
+    "name_invalid": {
+      "message": "Use a shorter name with at least one character and no line breaks. Nothing was sent."
+    },
+    "setting_unreadable": {
+      "message": "The Weber device did not report this setting, so nothing was sent. Try again when readings are updating."
+    },
+    "shutdown_not_supported": {
+      "message": "This grill can't be shut down from Home Assistant. If the grill is lit or hot, shut it down at the grill. Nothing was sent."
+    },
+    "shutdown_not_prepared": {
+      "message": "Press \"Shutdown 1: prepare\" first, then confirm within one minute. Nothing was sent."
+    },
+    "shutdown_not_sent": {
+      "message": "The grill did not report what it is doing, so nothing was sent. If the grill is lit or hot, shut it down at the grill."
+    },
+    "shutdown_not_cooking": {
+      "message": "The grill did not report that it is cooking, so nothing was sent. If the grill is lit or hot, shut it down at the grill."
+    },
+    "shutdown_not_confirmed": {
+      "message": "The grill did not confirm that it is shutting down. Check it now. If it is still lit, shut it down at the grill."
+    },
+    "controls_off": {
+      "message": "This device is set to read-only, so nothing was sent. You can allow controls in the integration's settings."
+    },
+    "light_not_supported": {
+      "message": "This grill did not say that it has knob lights to control, so nothing was sent. Use the switch on the grill if it has one."
+    },
+    "grill_temperature_not_supported": {
+      "message": "This grill did not report a temperature range, so nothing was sent. Set the temperature at the grill."
+    },
+    "grill_temperature_not_prepared": {
+      "message": "Choose a new grill target first, then confirm within one minute. Nothing was sent."
+    },
+    "grill_not_cooking": {
+      "message": "The grill did not report that it is cooking in grill mode, so nothing was sent. Start the cook at the grill first."
+    },
+    "report_age_unknown": {
+      "message": "The grill did not send a report that shows when it was made, so nothing was sent. Use the grill's own controls."
+    },
+    "burner_not_supported": {
+      "message": "This grill did not say that its burners can be controlled, so nothing was sent. Use the grill's own controls."
+    },
+    "burner_already_set": {
+      "message": "Burner {number} is already at that level. Choose another level to change it. Nothing was sent."
+    },
+    "burner_level_not_whole": {
+      "message": "Choose a whole number from 0 to 10. Nothing was sent."
+    },
+    "burner_not_prepared": {
+      "message": "Choose a burner level first, then confirm within one minute. Nothing was sent."
+    },
+    "burner_unclear": {
+      "message": "Nothing was sent. The grill must be in manual mode, that burner must be lit and unlocked, every other burner must report clearly, and one burner must stay on. Use the grill's own controls."
+    },
+    "burner_not_confirmed": {
+      "message": "The grill did not report the new level with every flame as expected. Look at the flames now. If anything is wrong, turn the burners off at the grill."
+    }
+  },
+  "selector": {
+    "control_access": {
+      "options": {
+        "read_only": "Read-only (default)",
+        "controls": "Timers, probe targets, name and display (never tested on a real grill)",
+        "grill": "All of those, plus grill light, temperature and shutdown (never tested on a real grill)"
       }
     }
   }

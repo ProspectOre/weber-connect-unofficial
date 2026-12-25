@@ -45,6 +45,7 @@ class ProbeTargets:
         # owners even when an active session disappears or reuses its wire IDs.
         self._pending: dict[int, _Record] = {}
         self.requests_suspended = False
+        self._refused_once = False
 
     def clear(self) -> None:
         self._records.clear()
@@ -109,6 +110,14 @@ class ProbeTargets:
         record.pending_until = record.request_after
         self._pending[slot] = record
 
+    def unreadable(self, slot: int, now: float) -> bool:
+        """Whether this slot's target can't be read until the next connection."""
+
+        record = self._pending.get(slot)
+        return self.requests_suspended or (
+            record is not None and (record.pending_until is None or now >= record.pending_until)
+        )
+
     def controller_error(self, now: float) -> bool:
         """Return whether an outstanding optional read could explain the error.
 
@@ -125,6 +134,28 @@ class ProbeTargets:
             self.clear()
             return True
         return False
+
+    def command_error(self, now: float, retry_after: float) -> None:
+        """Release reads that an error meant for a command might have answered.
+
+        Read again after a pause. If that is refused too, the device does not
+        return target details, so stop asking.
+        """
+        outstanding = [
+            record
+            for record in self._pending.values()
+            if record.pending_until is not None and now < record.pending_until
+        ]
+        if not outstanding:
+            return
+        if self._refused_once:
+            self.controller_error(now)
+            return
+        self._refused_once = True
+        for record in outstanding:
+            record.pending_until = None
+            record.request_after = now + retry_after
+        self._pending.clear()
 
     def receive(self, payload: bytes, version: int, now: float) -> None:
         """Match embedded identity during the current request's bounded window.
@@ -152,5 +183,6 @@ class ProbeTargets:
         if program.program_id != record.key.program_id or program.plan_id != record.key.plan_id:
             record.program = None
             return
+        self._refused_once = False
         record.program = program
         record.expires_at = now + PROGRAM_MAX_AGE_SECONDS

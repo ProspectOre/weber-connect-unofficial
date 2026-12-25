@@ -1,4 +1,4 @@
-"""Persistent read-only Weber companion WebSocket transport."""
+"""Persistent Weber companion WebSocket transport."""
 
 from __future__ import annotations
 
@@ -16,7 +16,16 @@ from homeassistant.core import HomeAssistant
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus
 
+from .capabilities import parse_probe_limits, parse_reported_controls
 from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE_SLOTS
+from .cook_commands import CookCommand, encode_cook_command
+from .cook_controls import (
+    ANSWER_TIMEOUT,
+    COMMAND_ERROR_WINDOW,
+    CommandNotSentError,
+    CookControls,
+)
+from .options import ControlAccess
 from .probe_targets import ProbeTargets
 from .programs import (
     PROBE_SESSION,
@@ -38,7 +47,8 @@ ROUTING_HEADER_LENGTH = 35
 TRANSPORT_HEADER_LENGTH = 6
 MESSAGE_VERSION = 10
 # Status/capability reads have no payload. Program reads below permit only a
-# physical probe selector; settings and cooking commands remain forbidden.
+# physical probe selector. Cook commands have their own typed path and are not
+# telemetry requests; settings and every other command remain forbidden.
 READ_ONLY_REQUEST_TYPES = frozenset({0x05, 0x07, 0x0E})
 STATUS_INTERVAL = 10.0
 # Treat the hub as silent when no cook report arrives for this long. The reads
@@ -54,6 +64,7 @@ RECONNECT_DELAYS = (1.0, 2.0, 5.0, 10.0, 30.0)
 # When no socket can be opened at all, the hub cannot be overloaded by a retry.
 CONNECT_RETRY_LIMIT = 10.0
 SUBSCRIPTION_READS = (0x0E, 0x05, 0x07)
+CAPABILITIES_RESPONSE = 0x88
 
 StatusCallback = Callable[[dict[str, Any]], None]
 ErrorCallback = Callable[[str], None]
@@ -169,6 +180,8 @@ class WeberCloudSession:
         self._wake_future: asyncio.Future[str | None] | None = None
         self.relay_at_connect: dict[str, str] | None = None
         self._sequence = 1
+        # When each kind of read was last sent, until the hub answers it.
+        self._unanswered: dict[int, float] = {}
         self._subscribed = False
         self._closed = False
         self._wake = asyncio.Event()
@@ -185,8 +198,12 @@ class WeberCloudSession:
         self._cook_activity_at = 0.0
         self._last_report_at: float | None = None
         self._reads_rejected = False
-        # True after silence or a report that the hub is not connected.
+        self.capabilities_received = False
+        self._capabilities_asked_again = False
+        # True after a report that the hub is not connected.
         self._hub_away = False
+        # True after silence, until the hub sends any report.
+        self._hub_silent = False
         self.last_failure_phase: str | None = None
         self.receive_timeouts: list[dict[str, Any]] = []
         self._receive_window_types: list[int] = []
@@ -201,6 +218,8 @@ class WeberCloudSession:
         self.cook_only_retries = 0
         self._appliance_status: dict[str, Any] = {}
         self._probe_targets = ProbeTargets()
+        self.controls = CookControls(self)
+        self.sent_cook_commands = 0
         self._fuel_sample_times: dict[str, float] = {}
         self._fuel_inherited_fields: set[str] = set()
         self.fuel_level_reports = 0
@@ -221,6 +240,25 @@ class WeberCloudSession:
     @property
     def program_reads_suspended(self) -> bool:
         return self._probe_targets.requests_suspended
+
+    @property
+    def reports_carry_uptime(self) -> bool:
+        """Whether the last cook report shows when the device made it."""
+
+        return self._last_clocked_cook_report is not None
+
+    @property
+    def cook_commands_ready(self) -> bool:
+        """Whether this socket is receiving reports from a Hub that is on."""
+
+        return (
+            self._connection is not None
+            and self._reporting_since is not None
+            and self._confirmed_status_version == self.message_version
+            and not self._hub_away
+            and not self._hub_silent
+            and self._appliance_status.get("device_state") != "off"
+        )
 
     def _next_sequence(self) -> int:
         value = self._sequence
@@ -329,7 +367,12 @@ class WeberCloudSession:
         self._subscribed = False
         self._reporting_since = None
         self._reads_rejected = False
+        self.capabilities_received = False
+        self._capabilities_asked_again = False
         self._hub_away = False
+        self._hub_silent = False
+        self._unanswered.clear()
+        self.controls.connection_closed()
         self._probe_targets.clear()
         # Only fuel carried across a socket change has a 60-second lifetime.
         # Current cloud status must be reported again on the new connection.
@@ -387,6 +430,52 @@ class WeberCloudSession:
         except Exception:
             self.last_failure_phase = "connect"
             raise
+        return await self._async_write(connection, type_value, payload, message_version)
+
+    def target_unreadable(self, slot: int) -> bool:
+        """Whether a new target in this slot could not be read back."""
+
+        return self._probe_targets.unreadable(slot, time.monotonic())
+
+    async def async_send_cook_command(self, command: CookCommand) -> None:
+        """Send one command over the socket that is already open, or refuse."""
+
+        if not self.controls.permits(command):
+            raise CommandNotSentError("This change is not allowed for this device.")
+        type_value, payload = encode_cook_command(command, self.message_version)
+        connection = self._connection
+        if connection is None or not self.cook_commands_ready:
+            raise CommandNotSentError("The Hub is not connected.")
+        await self._async_write(connection, type_value, payload, self.message_version)
+        self.sent_cook_commands += 1
+
+    async def async_request_cook_report(self) -> None:
+        """Ask for a cook report without opening a socket."""
+
+        await self._async_read_open_socket(0x05)
+
+    async def async_request_settings_report(self) -> None:
+        """Ask for the Hub's settings without opening a socket."""
+
+        await self._async_read_open_socket(0x07)
+
+    async def _async_read_open_socket(self, type_value: int) -> None:
+        # Asking again before the answer only makes a slow hub fall behind.
+        asked_at = self._unanswered.get(type_value)
+        if asked_at is not None and asyncio.get_running_loop().time() - asked_at < ANSWER_TIMEOUT:
+            return
+        connection = self._connection
+        if connection is None:
+            raise WeberCloudSocketError("The Hub is not connected.")
+        await self._async_write(connection, type_value, b"", self.message_version)
+
+    async def _async_write(
+        self,
+        connection: ClientConnection,
+        type_value: int,
+        payload: bytes,
+        message_version: int,
+    ) -> int:
         sequence = self._next_sequence()
         try:
             await connection.send(
@@ -403,8 +492,9 @@ class WeberCloudSession:
             self.last_failure_phase = "send"
             raise
         self.sent_requests += 1
+        self._unanswered[type_value] = asyncio.get_running_loop().time()
         if type_value == 0x05:
-            self._cook_activity_at = asyncio.get_running_loop().time()
+            self._cook_activity_at = self._unanswered[type_value]
         return sequence
 
     async def _async_subscribe(self, rounds: int = 2) -> None:
@@ -426,6 +516,14 @@ class WeberCloudSession:
             return
         self._reads_rejected = False
         await self._async_send(0x07, message_version=self.message_version)
+        if (
+            self.controls.access is not ControlAccess.READ_ONLY
+            and not self.capabilities_received
+            and not self._capabilities_asked_again
+        ):
+            # Optional controls stay missing without this answer, so ask once more.
+            self._capabilities_asked_again = True
+            await self._async_send(0x0E, message_version=self.message_version)
 
     async def _async_send_cook_read(self) -> None:
         await self._async_send(0x05, message_version=self.message_version)
@@ -474,7 +572,7 @@ class WeberCloudSession:
             },
         ]
         # A hub that still answers status reads has not gone away.
-        self._hub_away = self._hub_away or not self._receive_window_connections
+        self._hub_silent = self._hub_silent or not self._receive_window_connections
         self._start_receive_window()
 
     def _start_receive_window(self) -> None:
@@ -513,6 +611,10 @@ class WeberCloudSession:
             self.received_cook_statuses += message.type_value == 0x80
             self._receive_window_types = [*self._receive_window_types[-19:], message.type_value]
             if message.type_value == 0x87:
+                if self.controls.receive_error():
+                    # Report it to whoever sent the command.
+                    self._probe_targets.command_error(time.monotonic(), COMMAND_ERROR_WINDOW)
+                    continue
                 optional_read_pending = self._probe_targets.controller_error(time.monotonic())
                 if self._reads_rejected:
                     # Each read in a round can be refused. One refusal is enough.
@@ -532,13 +634,24 @@ class WeberCloudSession:
                     time.monotonic(),
                 )
                 continue
+            if message.type_value == CAPABILITIES_RESPONSE:
+                self.capabilities_received = True
+                self.controls.reported_limits = (
+                    parse_probe_limits(message.payload) or self.controls.reported_limits
+                )
+                self.controls.reported = parse_reported_controls(
+                    message.payload, self.message_version
+                )
+                continue
             if message.type_value == 0x83:
+                self._unanswered.pop(0x07, None)
                 fields = parse_tlv(message.payload)
                 if -1 in fields:
                     self.ignored_messages += 1
                     LOGGER.debug("Ignored a malformed appliance status")
                     continue
                 appliance_status = parse_appliance_status_payload(message.payload)
+                self.controls.receive_settings(appliance_status)
                 # Preserve each reply's own fields before merging partial statuses.
                 connections = {}
                 for name, tag in (("cloud", 4), ("wifi", 15)):
@@ -609,13 +722,14 @@ class WeberCloudSession:
                 )
                 if connections["cloud"] in ("connecting", "disconnected"):
                     self._hub_away = True
-                elif self._hub_away and connections["cloud"] == "connected":
+                elif (self._hub_away or self._hub_silent) and connections["cloud"] == "connected":
                     # The hub is back. Ask now instead of at the next read.
-                    self._hub_away = False
+                    self._hub_away = self._hub_silent = False
                     self.cook_only_retries += 1
                     await self._async_send(0x05, message_version=self.message_version)
                 continue
             if message.type_value == 0x80:
+                self._unanswered.pop(0x05, None)
                 try:
                     cook_status = parse_cook_session_status_payload(message.payload, strict=True)
                 except ValueError:
@@ -662,6 +776,8 @@ class WeberCloudSession:
                     self._fast_recovery_pending = False
                     self.fast_recoveries += 1
                 self._start_receive_window()
+                self._hub_silent = False
+                self.controls.receive_report(cook_status)
                 return {
                     **cook_status,
                     **{
@@ -772,6 +888,9 @@ class WeberCloudSession:
             if self._wake.is_set():
                 self._wake.clear()
                 next_read = self._cook_activity_at = loop.time() - STATUS_INTERVAL
+            if self.controls.changing:
+                # The change asks for what it needs. A slow hub cannot answer both.
+                next_read = loop.time() + STATUS_INTERVAL
             if loop.time() >= next_read:
                 if await self.hass.async_add_executor_job(self.cloud_client.token_needs_refresh):
                     # Weber bearer tokens expire after roughly 5.8 hours. Rotate

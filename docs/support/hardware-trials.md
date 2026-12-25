@@ -58,8 +58,13 @@ Post in the existing thread for your model or symptom, or open a
 [bug report](https://github.com/ProspectOre/weber-connect-unofficial/issues/new?template=bug_report.yml).
 Label each stage you report as passed, failed, not tested, or not applicable.
 For probe-slot tests, report the physical slots you actually used. Operate the
-grill yourself and leave a working pairing in place. The integration reads
-reported state and sends no ignition, cook, target, Wi-Fi, or mode commands.
+grill yourself and leave a working pairing in place. The integration
+only reads unless you allow controls in its settings.
+From 3.4.0 the optional grill controls can change the temperature of a cook, switch the
+light and shut the grill down. A separate override can change or turn off a lit burner.
+None of them has been tested on a real grill, so leave them off unless you are standing
+at the grill and have read the [control limits](../adr/0004-cook-control-boundary.md).
+Nothing can light the grill, change its mode, start a guided cook or set up Wi-Fi.
 Stop the trial if the grill behaves unexpectedly
 or you are unsure how to operate it safely. Direct portable Bluetooth probe
 setup remains blocked until peer authentication is verified.

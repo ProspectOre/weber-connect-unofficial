@@ -513,7 +513,9 @@ async def test_recovery_menus_reset_complete_and_options(hass: object) -> None:
             OptionsFlow,
             "config_entry",
             new_callable=PropertyMock,
-            return_value=SimpleNamespace(options=WeberOptions().as_dict()),
+            return_value=SimpleNamespace(
+                options=WeberOptions().as_dict(), unique_id="hub", entry_id="entry", data={}
+            ),
         ),
         patch.object(options, "async_create_entry", return_value={"type": "created"}) as create,
     ):

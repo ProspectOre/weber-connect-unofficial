@@ -2,7 +2,19 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
+from .cook_commands import BURNER_VERSION, COOK_MODE_VERSION, DISPLAY_CONTENT_VERSION
 from .saber_frames import parse_tlv
+
+_CONTROL_INTERFACES = 8
+_PROBE_LIMITS = 13
+_GRILL_LIMITS = 14
+_CAPABILITY_BITS = 21
+_LIGHT_INTERFACE_BIT = 1 << 1
+_SMART_VALVE_INTERFACE_BIT = 1 << 2
+_SHUTDOWN_BIT = 1 << 2
+_DISPLAY_CONTENT_BIT = 1 << 15
 
 # ApplianceCapabilitiesTLV_TLVKt in Android 2.12.0.2665. Deliberately omit
 # serial/SKU strings and actuator specifications from the persisted summary.
@@ -35,3 +47,71 @@ def parse_capabilities(payload: bytes) -> dict[str, int]:
             raise ValueError("Appliance capabilities contain an invalid scalar field.")
         result[name] = int.from_bytes(values[0], "little")
     return result
+
+
+@dataclass(frozen=True, slots=True)
+class TemperatureLimits:
+    """The tenths of a degree Celsius a controller accepts for one target."""
+
+    minimum_dc: int
+    maximum_dc: int
+    identifier: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReportedControls:
+    """The optional controls one controller says it has. Nothing is assumed."""
+
+    light: bool = False
+    shutdown: bool = False
+    smart_valves: bool = False
+    display_content: bool = False
+    grill_limits: tuple[TemperatureLimits, ...] = ()
+
+
+def parse_probe_limits(payload: bytes) -> tuple[TemperatureLimits, ...]:
+    """Return the usable probe target limits a controller reports."""
+
+    return _limits(parse_tlv(payload).get(_PROBE_LIMITS, []))
+
+
+def _limits(records: list[bytes]) -> tuple[TemperatureLimits, ...]:
+    limits = []
+    for record in records:
+        fields = {tag: values[-1] for tag, values in parse_tlv(record).items()}
+        low, high, identifier = (fields.get(tag, b"") for tag in (1, 2, 5))
+        if len(low) != 2 or len(high) != 2:
+            continue
+        minimum = int.from_bytes(low, "little", signed=True)
+        maximum = int.from_bytes(high, "little", signed=True)
+        if minimum < maximum:
+            limits.append(
+                TemperatureLimits(minimum, maximum, identifier[0] if len(identifier) == 1 else None)
+            )
+    return tuple(limits)
+
+
+def parse_reported_controls(payload: bytes, version: int) -> ReportedControls:
+    """Return the optional controls in one complete capability report.
+
+    A control that this message version can't carry counts as missing.
+    """
+
+    fields = parse_tlv(payload)
+    if -1 in fields:
+        return ReportedControls()
+
+    def bits(tag: int) -> int:
+        values = fields.get(tag, [])
+        clear = len(values) == 1 and len(values[0]) == 8
+        return int.from_bytes(values[0], "little") if clear else 0
+
+    capabilities, interfaces = bits(_CAPABILITY_BITS), bits(_CONTROL_INTERFACES)
+    return ReportedControls(
+        light=bool(interfaces & _LIGHT_INTERFACE_BIT),
+        smart_valves=version >= BURNER_VERSION and bool(interfaces & _SMART_VALVE_INTERFACE_BIT),
+        shutdown=version >= COOK_MODE_VERSION and bool(capabilities & _SHUTDOWN_BIT),
+        display_content=version >= DISPLAY_CONTENT_VERSION
+        and bool(capabilities & _DISPLAY_CONTENT_BIT),
+        grill_limits=_limits(fields.get(_GRILL_LIMITS, []) if version >= COOK_MODE_VERSION else []),
+    )

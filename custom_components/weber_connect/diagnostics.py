@@ -186,6 +186,34 @@ async def async_get_config_entry_diagnostics(
             if coordinator.cloud_session is not None
             else 0
         ),
+        "cook_controls": (
+            {
+                "commands_sent": coordinator.cloud_session.sent_cook_commands,
+                "confirmed_changes": coordinator.cloud_session.controls.confirmed_changes,
+                "unconfirmed_changes": coordinator.cloud_session.controls.unconfirmed_changes,
+                "unsent_changes": coordinator.cloud_session.controls.unsent_changes,
+                "capabilities_received": coordinator.cloud_session.capabilities_received,
+                "reports_carry_uptime": coordinator.cloud_session.reports_carry_uptime,
+                "access": coordinator.cloud_session.controls.access.value,
+                "burner_override": coordinator.cloud_session.controls.burner_override,
+                "reports_light": coordinator.cloud_session.controls.reported.light,
+                "reports_shutdown": coordinator.cloud_session.controls.reported.shutdown,
+                "reports_smart_valves": coordinator.cloud_session.controls.reported.smart_valves,
+                "reports_display_content": (
+                    coordinator.cloud_session.controls.reported.display_content
+                ),
+                "reported_grill_limits_dc": [
+                    [limits.minimum_dc, limits.maximum_dc, limits.identifier]
+                    for limits in coordinator.cloud_session.controls.reported.grill_limits
+                ],
+                "reported_probe_limits_dc": [
+                    [limits.minimum_dc, limits.maximum_dc, limits.identifier]
+                    for limits in coordinator.cloud_session.controls.reported_limits
+                ],
+            }
+            if coordinator.cloud_session is not None
+            else None
+        ),
         "cloud_socket_sent_requests": (
             coordinator.cloud_session.sent_requests if coordinator.cloud_session is not None else 0
         ),

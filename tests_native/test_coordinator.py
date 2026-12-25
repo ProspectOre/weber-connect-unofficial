@@ -17,6 +17,7 @@ from custom_components.weber_connect.const import (
     CONF_CONNECTION,
     CONF_CONNECTION_MODE,
 )
+from custom_components.weber_connect.cook_controls import CookControls
 from custom_components.weber_connect.coordinator import WeberCoordinator
 from custom_components.weber_connect.diagnostics import async_get_config_entry_diagnostics
 from custom_components.weber_connect.models import WeberRuntimeData
@@ -57,6 +58,10 @@ class FakeTransport:
             }
         ]
         self.program_reads_suspended = False
+        self.controls = CookControls(self)  # type: ignore[arg-type]
+        self.sent_cook_commands = 0
+        self.capabilities_received = True
+        self.reports_carry_uptime = True
         self.error_kind = "connection"
         self.socket_connections = 2
         self.fast_recoveries = 1
@@ -495,6 +500,22 @@ async def test_diagnostics_are_minimal_and_redact_legacy_and_current_secrets(
     ):
         assert private not in serialized
     assert diagnostics["transport"] == "cloud"
+    assert diagnostics["cook_controls"] == {
+        "commands_sent": 0,
+        "confirmed_changes": 0,
+        "unconfirmed_changes": 0,
+        "unsent_changes": 0,
+        "capabilities_received": True,
+        "reports_carry_uptime": True,
+        "access": "read_only",
+        "burner_override": False,
+        "reports_light": False,
+        "reports_shutdown": False,
+        "reports_smart_valves": False,
+        "reports_display_content": False,
+        "reported_grill_limits_dc": [],
+        "reported_probe_limits_dc": [],
+    }
     assert diagnostics["grill_temperature_c"] == 121.5
     assert diagnostics["hub_battery_level"] == 64
     assert diagnostics["hub_is_charging"] is True

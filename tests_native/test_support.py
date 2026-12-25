@@ -50,6 +50,7 @@ SECRET = "secret-token-with-private-address@example.com"
         ("corrupted protocol envelope", "invalid_protocol_envelope"),
         ("The hub did not confirm pairing", "pairing_confirmation_timeout"),
         ("The hub returned DENIED for pairing", "pairing_rejected"),
+        ("The controller no longer recognizes this pairing. Pair it again.", "pairing_forgotten"),
         ("invalid credentials", "credentials_rejected"),
         ("HTTP 401", "cloud_unauthorized"),
         ("HTTP 403", "cloud_forbidden"),

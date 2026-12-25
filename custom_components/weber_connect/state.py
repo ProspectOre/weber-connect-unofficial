@@ -89,6 +89,9 @@ def normalize_state(
         "device_state": _text(raw.get("device_state")),
         "fuel_percent": _percent(raw.get("fuel_percent")),
         "fuel_level": _text(raw.get("fuel_level")),
+        "display_name": _text(raw.get("display_name")),
+        "temperature_unit": _text(raw.get("temperature_unit")),
+        "display_content": _text(raw.get("display_content")),
         "software_version": _text(raw.get("software_version")),
         "hardware_version": _text(raw.get("hardware_version")),
     }

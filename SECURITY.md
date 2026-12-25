@@ -49,10 +49,22 @@ Weber's cloud API is private and undocumented. The default **Phone + Home
 Assistant** mode sends only companion registration/authentication, exact-hub
 association checks, messaging wake-up, read-only status subscription, and
 current-status requests to Weber. Version 3.3.0 can also read program details for
-reported probe targets. The integration provides read-only telemetry.
+reported probe targets.
 
-The integration does not configure Wi-Fi, install or start recipes, change
-targets, ignite appliances, or change grill mode. Weber exposes no supported
+From 3.4.0 the owner can allow changes in the integration's settings. The default is
+read-only, also when upgrading from 3.3.0 or earlier, and then the connection refuses every command.
+The choices are cook controls (probe targets, timers, name and display), grill controls
+(light, temperature during a cook, and shutdown) and an extreme override for burners
+that are already lit. Grill controls and the override each need a warning to be accepted.
+
+**Anyone who can control entities in Home Assistant, and any automation, can use the
+controls you allow.** Grill and burner controls act on a live fire and have never been
+tested on a real grill. The second press that some of them need stops a slip, not an
+automation. See the [cook control boundary](docs/adr/0004-cook-control-boundary.md)
+for the limits on each one.
+
+The integration does not configure Wi-Fi, install or start recipes, ignite
+appliances, open a closed burner or change grill mode. Weber exposes no supported
 companion-revocation API; deleting the Home Assistant config entry removes the
 local credential but may not remove Weber's server-side companion record.
 The same applies when setup is abandoned after cloud registration but before

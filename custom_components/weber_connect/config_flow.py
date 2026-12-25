@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from collections.abc import Coroutine
+from collections.abc import Collection, Coroutine
 from typing import Any, cast
 
 # HA aliases voluptuous to Probatio on newer cores. Cast only at the flow
@@ -17,6 +17,11 @@ from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.data_entry_flow import section
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 
 from .bluetooth import (
     WeberBluetoothError,
@@ -27,9 +32,12 @@ from .bluetooth import (
 )
 from .const import (
     CONF_APPLIANCE_ID,
+    CONF_BURNER_OVERRIDE,
     CONF_CAPABILITIES,
     CONF_CLOUD_PASSWORD,
     CONF_COMPANION_ID,
+    CONF_CONTROL_ACCESS,
+    CONF_CONTROLS,
     CONF_MANUFACTURER_ID,
     CONF_MANUFACTURER_SCHEMA,
     CONF_MESSAGE_VERSION,
@@ -43,7 +51,7 @@ from .const import (
 )
 from .entity import known_probe_numbers
 from .models import CompanionIdentity, PairingResult, ServiceListSummary
-from .options import WeberOptions
+from .options import ControlAccess, WeberOptions
 from .pairing_storage import PairingKeyStore
 from .protocol_adapters import ProtocolQualificationRequired, adapter_for
 from .silabs_pairing import SiLabsPairingResult
@@ -77,6 +85,7 @@ _CLOUD_ASSOCIATION_POLL_INTERVAL = 10.0
 _CLOUD_PROGRESS_REFRESH_INTERVAL = 1.0
 _CLOUD_REQUEST_TIMEOUT = 5.0
 _CHECK_NEARBY = "check_nearby"
+CONF_WARNING_READ = "warning_read"
 _REPAIR_SOURCES = (config_entries.SOURCE_REAUTH, config_entries.SOURCE_RECONFIGURE)
 
 
@@ -951,15 +960,39 @@ class WeberConnectConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 class OptionsFlow(config_entries.OptionsFlowWithReload):
     """Present a small set of user-facing settings in native sections."""
 
+    _settings: dict[str, Any]
+    _warnings: list[str]
+    _shown_probes: Collection[int] = ()
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         current = WeberOptions.from_mapping(self.config_entry.options).as_dict()
         probes = current[CONF_PROBES]
         if user_input is not None:
-            # Preserve names for temporarily absent or previously discovered slots.
-            probes.update(user_input.get(CONF_PROBES, {}))
-            return self.async_create_entry(title="", data=current)
+            # A cleared field is left out of the answer. Keep the names of probes that
+            # the form did not show.
+            named = user_input.get(CONF_PROBES, {})
+            for number in self._shown_probes:
+                probes[f"{CONF_PROBE_NAME_PREFIX}{number}"] = named.get(
+                    f"{CONF_PROBE_NAME_PREFIX}{number}", ""
+                )
+            before = dict(current[CONF_CONTROLS])
+            current[CONF_CONTROLS].update(user_input.get(CONF_CONTROLS, {}))
+            # Read the choice back the way it will be used, so the two can't differ.
+            self._settings = WeberOptions.from_mapping(current).as_dict()
+            # Choosing less than grill controls also turns the burner override off.
+            controls = self._settings[CONF_CONTROLS]
+            newly_on = {
+                "grill_warning": ControlAccess.GRILL
+                == controls[CONF_CONTROL_ACCESS]
+                != before[CONF_CONTROL_ACCESS],
+                "burner_warning": controls[CONF_BURNER_OVERRIDE]
+                and not before[CONF_BURNER_OVERRIDE],
+            }
+            self._warnings = [step for step, applies in newly_on.items() if applies]
+            return self._show_warning_or_save()
 
-        numbers = known_probe_numbers(self.hass, self.config_entry)
+        # Another probe can be reported while the form is open.
+        self._shown_probes = numbers = known_probe_numbers(self.hass, self.config_entry)
         return self.async_show_form(
             step_id="init",
             description_placeholders=report_placeholders(
@@ -976,11 +1009,37 @@ class OptionsFlow(config_entries.OptionsFlowWithReload):
                                     {
                                         vol.Optional(
                                             f"{CONF_PROBE_NAME_PREFIX}{number}",
-                                            default=probes.get(
-                                                f"{CONF_PROBE_NAME_PREFIX}{number}", ""
-                                            ),
+                                            description={
+                                                "suggested_value": probes.get(
+                                                    f"{CONF_PROBE_NAME_PREFIX}{number}", ""
+                                                )
+                                            },
                                         ): vol.All(str, vol.Length(max=40))
                                         for number in sorted(numbers)
+                                    }
+                                ),
+                            ),
+                            {"collapsed": False},
+                        ),
+                        vol.Required(CONF_CONTROLS): section(
+                            cast(
+                                Any,
+                                vol.Schema(
+                                    {
+                                        vol.Required(
+                                            CONF_CONTROL_ACCESS,
+                                            default=current[CONF_CONTROLS][CONF_CONTROL_ACCESS],
+                                        ): SelectSelector(
+                                            SelectSelectorConfig(
+                                                options=[level.value for level in ControlAccess],
+                                                mode=SelectSelectorMode.LIST,
+                                                translation_key="control_access",
+                                            )
+                                        ),
+                                        vol.Required(
+                                            CONF_BURNER_OVERRIDE,
+                                            default=current[CONF_CONTROLS][CONF_BURNER_OVERRIDE],
+                                        ): bool,
                                     }
                                 ),
                             ),
@@ -990,3 +1049,27 @@ class OptionsFlow(config_entries.OptionsFlowWithReload):
                 ),
             ),
         )
+
+    def _show_warning_or_save(self, errors: dict[str, str] | None = None) -> ConfigFlowResult:
+        if not self._warnings:
+            return self.async_create_entry(title="", data=self._settings)
+        return self.async_show_form(
+            step_id=self._warnings[0],
+            data_schema=cast(
+                Any, vol.Schema({vol.Required(CONF_WARNING_READ, default=False): bool})
+            ),
+            errors=errors,
+        )
+
+    async def async_step_grill_warning(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Turn on untested controls only after the warning is accepted."""
+
+        if not (user_input or {}).get(CONF_WARNING_READ):
+            return self._show_warning_or_save({"base": "warning_not_accepted"})
+        self._warnings.pop(0)
+        return self._show_warning_or_save()
+
+    # The burner warning is accepted in the same way.
+    async_step_burner_warning = async_step_grill_warning

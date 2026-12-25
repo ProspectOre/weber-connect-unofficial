@@ -254,6 +254,28 @@ def test_ambiguous_error_suspends_optional_reads_across_reconnect():
     assert row["target_temperature_c"] is None
 
 
+def test_an_error_during_a_command_retries_the_read_once_then_stops():
+    cache = ProbeTargets()
+    row = probe()
+    cache.sync([row], 10, 0)
+    cache.command_error(0, 5)  # Nothing was being read.
+    cache.requested(2, 0)
+    cache.command_error(1, 5)
+    cache.receive(program_frame(), 10, 2)  # Too late to be trusted.
+    assert cache.sync([row], 10, 5) == []
+    assert row["target_temperature_c"] is None
+    assert cache.sync([row], 10, 6) == [2]
+    cache.requested(2, 6)
+    cache.receive(program_frame(), 10, 7)
+    assert not cache.requests_suspended
+
+    # A good answer in between starts the count again.
+    for now, suspended in ((40, False), (50, True)):
+        cache.requested(2, now)
+        cache.command_error(now + 1, 5)
+        assert cache.requests_suspended is suspended
+
+
 @pytest.mark.parametrize(
     "bad",
     [

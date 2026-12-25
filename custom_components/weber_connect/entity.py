@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant
@@ -13,31 +11,12 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     CONF_CAPABILITIES,
-    CONF_MODEL_ID,
     DOMAIN,
     MANUFACTURER,
     MAX_PROBE_SLOTS,
 )
 from .coordinator import WeberCoordinator
-
-_LEGACY_MODEL_LABELS = {
-    1: "Connect Smart Grilling Hub",
-    2: "SmokeFire",
-    5: "Pulse 1000",
-    6: "Pulse 2000",
-    7: "Spirit Smart Grill",
-    8: "Genesis Smart Grill",
-}
-
-
-_SEARWOOD_TITLE = re.compile(r"searwood (xl )?600(?:[ -][0-9a-f]{4})?", re.IGNORECASE)
-
-
-def _is_smokefire_title(title: str) -> bool:
-    normalized = title.casefold().strip()
-    return normalized.startswith("smokefire") and (
-        len(normalized) == len("smokefire") or not normalized[len("smokefire")].isalpha()
-    )
+from .products import controller_model
 
 
 def build_entity_unique_id(identity: str, key: str) -> str:
@@ -80,22 +59,10 @@ class WeberEntity(CoordinatorEntity[WeberCoordinator]):
         self._entry = entry
         identity = entry.unique_id or entry.entry_id
         self._attr_unique_id = build_entity_unique_id(identity, key)
-        model_id_value = entry.data.get(CONF_MODEL_ID)
-        model_id = model_id_value if type(model_id_value) is int else None
-        title = entry.title.strip()
-        searwood = _SEARWOOD_TITLE.fullmatch(title)
-        if model_id in (None, 1) and searwood:
-            model = "Searwood XL 600" if searwood.group(1) else "Searwood 600"
-        elif model_id in (None, 1, 2) and _is_smokefire_title(title):
-            model = "SmokeFire"
-        elif model_id in _LEGACY_MODEL_LABELS:
-            model = _LEGACY_MODEL_LABELS[model_id]
-        else:
-            model = "Weber Connect controller"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, identity)},
             connections={(CONNECTION_BLUETOOTH, str(entry.data[CONF_ADDRESS]))},
             manufacturer=MANUFACTURER,
-            model=model,
+            model=controller_model(entry),
             name=entry.title,
         )

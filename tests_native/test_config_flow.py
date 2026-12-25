@@ -29,7 +29,7 @@ from custom_components.weber_connect.const import (
     DOMAIN,
 )
 from custom_components.weber_connect.models import CompanionIdentity, PairingResult
-from custom_components.weber_connect.options import ConnectionMode, WeberOptions
+from custom_components.weber_connect.options import ConnectionMode, ControlAccess, WeberOptions
 from custom_components.weber_connect.support import SupportJournal
 from custom_components.weber_connect.weber_cloud import CloudConfig
 
@@ -349,6 +349,7 @@ async def test_options_flow_saves_and_reloads_through_home_assistant(hass: objec
     entry.add_to_hass(hass)
     coordinator = SimpleNamespace(
         initial_state=lambda: {"source": "cloud", "connected": False},
+        options=WeberOptions(),
         async_set_updated_data=Mock(),
         async_start=lambda: None,
         data={},
@@ -360,6 +361,7 @@ async def test_options_flow_saves_and_reloads_through_home_assistant(hass: objec
     )
     submitted = {
         CONF_PROBES: {"probe_name_1": "Brisket"},
+        "controls": {},
     }
 
     with (
@@ -496,15 +498,74 @@ async def test_options_use_registered_slots_and_preserve_hidden_names(hass: Any)
     )
     result = await hass.config_entries.options.async_init(entry.entry_id)
     schema = result["data_schema"]
-    validated = schema({CONF_PROBES: {}})
-    assert set(validated[CONF_PROBES]) == {"probe_name_1", "probe_name_2", "probe_name_4"}
+    validated = schema({CONF_PROBES: {}, "controls": {}})
+    fields = schema.schema[CONF_PROBES].schema.schema
+    suggested = {str(field): field.description["suggested_value"] for field in fields}
+    assert suggested == {"probe_name_1": "", "probe_name_2": "", "probe_name_4": "Spare"}
+    assert validated[CONF_PROBES] == {}
+    # Reported while the form is open, so the form never showed its name.
+    er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, f"{ADDRESS}_probe_3_temperature", config_entry=entry
+    )
     with patch.object(hass.config_entries, "async_reload", new=AsyncMock(return_value=True)):
         result = await hass.config_entries.options.async_configure(
-            result["flow_id"], {CONF_PROBES: {"probe_name_1": "Brisket"}}
+            result["flow_id"], {CONF_PROBES: {"probe_name_1": "Brisket"}, "controls": {}}
         )
         await hass.async_block_till_done()
     saved = WeberOptions.from_mapping(entry.options)
-    assert saved.probe_names == ("Brisket", "", "Hidden", "Spare")
+    assert saved.probe_names == ("Brisket", "", "Hidden", "")
+
+
+@pytest.mark.parametrize(
+    "stored", [{}, {"controls": None}, {"controls": {"access": "everything"}}, {"controls": {}}]
+)
+def test_an_upgrade_or_unreadable_choice_is_read_only(stored: Any) -> None:
+    options = WeberOptions.from_mapping(stored)
+    assert (options.control_access, options.burner_override) == (ControlAccess.READ_ONLY, False)
+
+
+@pytest.mark.parametrize("override", [1, "true", None])
+def test_only_a_clear_yes_turns_the_burner_override_on(override: Any) -> None:
+    stored = {"controls": {"access": "grill", "burner_override": override}}
+    assert not WeberOptions.from_mapping(stored).burner_override
+    stored = {"controls": {"access": "controls", "burner_override": True}}
+    assert not WeberOptions.from_mapping(stored).burner_override
+
+
+async def test_risky_controls_need_each_warning_to_be_accepted(hass: Any) -> None:
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=ADDRESS, data={}, options={})
+    entry.add_to_hass(hass)
+    flow = hass.config_entries.options
+    strings = json.loads(await hass.async_add_executor_job(_STRINGS_PATH.read_text))["options"]
+
+    async def choose(access: str, *, override: bool) -> Any:
+        result = await flow.async_init(entry.entry_id)
+        choice = {"access": access, "burner_override": override}
+        return await flow.async_configure(result["flow_id"], {CONF_PROBES: {}, "controls": choice})
+
+    with patch.object(hass.config_entries, "async_reload", new=AsyncMock(return_value=True)):
+        result = await choose("controls", override=True)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert not WeberOptions.from_mapping(entry.options).burner_override
+
+        result = await choose("grill", override=True)
+        for step in ("grill_warning", "burner_warning"):
+            assert (result["type"], result["step_id"]) == (FlowResultType.FORM, step)
+            assert strings["step"][step]["description"]
+            result = await flow.async_configure(result["flow_id"], {"warning_read": False})
+            assert (result["step_id"], result["errors"]) == (step, {"base": "warning_not_accepted"})
+            assert set(result["errors"].values()) <= set(strings["error"])
+            assert WeberOptions.from_mapping(entry.options).control_access is ControlAccess.CONTROLS
+            result = await flow.async_configure(result["flow_id"], {"warning_read": True})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        saved = WeberOptions.from_mapping(entry.options)
+        assert (saved.control_access, saved.burner_override) == (ControlAccess.GRILL, True)
+
+        # Already accepted, so saving again or turning things off asks nothing.
+        for access, override in (("grill", True), ("read_only", True)):
+            result = await choose(access, override=override)
+            assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert WeberOptions.from_mapping(entry.options) == WeberOptions()
 
 
 @pytest.mark.parametrize(

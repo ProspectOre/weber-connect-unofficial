@@ -420,6 +420,21 @@ def _burner_description(number: int) -> WeberSensorDescription:
     )
 
 
+def _burner_level_description(number: int) -> WeberSensorDescription:
+    return WeberSensorDescription(
+        key=f"burner_{number}_target_intensity",
+        translation_key="burner_level",
+        translation_placeholders={"number": str(number)},
+        icon="mdi:gas-burner",
+        # A burner that is off still reports a level, so show zero for it.
+        value_fn=lambda data: (
+            0
+            if data.get(f"burner_{number}_state") == "off"
+            else data.get(f"burner_{number}_target_intensity")
+        ),
+    )
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -512,12 +527,15 @@ async def async_setup_entry(
             for number in reported_burner_numbers:
                 if type(number) is not int:
                     continue
-                description = _burner_description(number)
-                if (
-                    description.key not in added_dynamic_sensor_keys
-                    and coordinator.data.get(description.key) is not None
+                for description in (
+                    _burner_description(number),
+                    _burner_level_description(number),
                 ):
-                    descriptions.append(description)
+                    if (
+                        description.key not in added_dynamic_sensor_keys
+                        and coordinator.data.get(description.key) is not None
+                    ):
+                        descriptions.append(description)
 
         if not descriptions:
             return
