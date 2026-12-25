@@ -324,12 +324,12 @@ def check_privacy_and_scope() -> None:
     cloud_client = (INTEGRATION / "weber_cloud.py").read_text(encoding="utf-8")
     if "def associate(" in cloud_client:
         fail("obsolete manual cloud-association endpoint must not ship")
-    platforms = ast.literal_eval(
-        next(
-            line.split("=", 1)[1].strip()
-            for line in (INTEGRATION / "const.py").read_text(encoding="utf-8").splitlines()
-            if line.startswith("PLATFORMS:")
-        )
+    platforms = next(
+        ast.literal_eval(node.value)
+        for node in ast.parse((INTEGRATION / "const.py").read_text(encoding="utf-8")).body
+        if isinstance(node, ast.AnnAssign)
+        and ast.unparse(node.target) == "PLATFORMS"
+        and node.value
     )
     if platforms != (
         "binary_sensor",

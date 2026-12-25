@@ -7,6 +7,7 @@ import struct
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -19,6 +20,7 @@ from custom_components.weber_connect.const import (
     CONF_MESSAGE_VERSION,
     DOMAIN,
 )
+from custom_components.weber_connect.weber_cloud_socket import decode_routed_message
 from tests_native.test_cloud_recovery_e2e import (
     _connected_status,
     _probe_report,
@@ -121,9 +123,10 @@ async def test_alerts_become_events_once_each(hass) -> None:
         seen: list[tuple[str, int | None]] = []
         changed = asyncio.Event()
 
+        @callback
         def record(event) -> None:
             state = event.data["new_state"]
-            if event.data["entity_id"] == entity_id and state and state.state != "unknown":
+            if event.data["entity_id"] == entity_id and "event_type" in state.attributes:
                 seen.append((state.attributes["event_type"], state.attributes.get("probe_number")))
                 changed.set()
 
@@ -143,5 +146,9 @@ async def test_alerts_become_events_once_each(hass) -> None:
             async with asyncio.timeout(5):
                 await changed.wait()
         assert seen == [("probe_disconnected", 1), ("cook_finished", 2), ("cook_finished", 2)]
+        session_in_use = entry.runtime_data.coordinator.cloud_session
+        assert session_in_use.alert_callback is not None
         assert await hass.config_entries.async_unload(entry.entry_id)
-    assert entry.runtime_data.coordinator.cloud_session.alert_callback is None
+    # Someone can disable the event. An alert then goes nowhere and breaks nothing.
+    assert session_in_use.alert_callback is None
+    session_in_use._receive_alert(decode_routed_message(removed))
