@@ -427,6 +427,9 @@
     "timer_running": {
       "message": "Timer {number} is already running. Cancel it first."
     },
+    "timer_length_not_whole": {
+      "message": "Choose a whole number of minutes."
+    },
     "probe_state_unknown": {
       "message": "The Weber device did not report clearly what probe {number} is doing, so nothing was sent. Check the device or the Weber app."
     },
@@ -468,6 +471,9 @@
     },
     "grill_not_cooking": {
       "message": "The grill did not report that it is cooking in grill mode, so nothing was sent. Start the cook at the grill first."
+    },
+    "report_age_unknown": {
+      "message": "The grill did not send a report that shows when it was made, so nothing was sent. Use the grill's own controls."
     },
     "burner_not_supported": {
       "message": "This grill did not say that its burners can be controlled, so nothing was sent. Use the grill's own controls."

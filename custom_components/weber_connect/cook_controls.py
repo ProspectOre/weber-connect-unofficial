@@ -616,8 +616,11 @@ class CookControls:
                 Source.SETTINGS,
                 lambda report: report["device_state"] is not None,
                 failure="shutdown_not_sent",
+                offline="shutdown_not_sent",
             )
-            await self._async_current_report(failure="shutdown_not_sent")
+            await self._async_current_report(
+                failure="shutdown_not_sent", offline="shutdown_not_sent"
+            )
             if status["device_state"] != "active" or not self.permits(ShutDown()):
                 raise CookControlError("shutdown_not_cooking")
             await self._async_change(
@@ -635,7 +638,9 @@ class CookControls:
             Source.SETTINGS, lambda report: report["device_state"] is not None
         )
         last = self._report
-        report = await self._async_current_report(accepts=lambda report: _is_newer(report, last))
+        report = await self._async_current_report(
+            accepts=lambda report: _is_newer(report, last), failure="report_age_unknown"
+        )
         return report, status["device_state"] == "active"
 
     async def _async_set(self, key: str, value: str, command: CookCommand) -> None:
@@ -665,6 +670,7 @@ class CookControls:
         accepts: Match = lambda _report: True,
         *,
         failure: str = "not_connected",
+        offline: str = "not_connected",
     ) -> CookReport:
         """Ask the Hub for its state now, so a change is never based on an old one."""
 
@@ -676,7 +682,7 @@ class CookControls:
             or age >= CLOUD_READING_MAX_AGE
             or not self._link.cook_commands_ready
         ):
-            raise CookControlError("not_connected")
+            raise CookControlError(offline)
         received: asyncio.Future[CookReport | None] = asyncio.get_running_loop().create_future()
         self._next_report = (source, accepts, received)
         try:
@@ -688,7 +694,7 @@ class CookControls:
         finally:
             self._next_report = None
         if report is None:
-            raise CookControlError("not_connected")
+            raise CookControlError(offline)
         return report
 
     async def _async_remove_target(self, probe: dict[str, Any], slot: int) -> bool:

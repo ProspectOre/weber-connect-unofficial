@@ -503,6 +503,10 @@ async def test_options_use_registered_slots_and_preserve_hidden_names(hass: Any)
     suggested = {str(field): field.description["suggested_value"] for field in fields}
     assert suggested == {"probe_name_1": "", "probe_name_2": "", "probe_name_4": "Spare"}
     assert validated[CONF_PROBES] == {}
+    # Reported while the form is open, so the form never showed its name.
+    er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, f"{ADDRESS}_probe_3_temperature", config_entry=entry
+    )
     with patch.object(hass.config_entries, "async_reload", new=AsyncMock(return_value=True)):
         result = await hass.config_entries.options.async_configure(
             result["flow_id"], {CONF_PROBES: {"probe_name_1": "Brisket"}, "controls": {}}

@@ -1072,9 +1072,9 @@ def test_heat_is_never_changed_on_a_report_that_may_be_old(clock):
             original(kind, payload)
 
         with patch.object(hub, "push", push):
-            await refused(change_burner(session, 0, 6), "not_connected")
+            await refused(change_burner(session, 0, 6), "report_age_unknown")
             hub.mode, hub.grill_target = GRILL_MODE, 1200
-            await refused(change_grill(session, 150), "not_connected")
+            await refused(change_grill(session, 150), "report_age_unknown")
 
     simulate(hub, scenario, **OVERRIDE)
     assert hub.commands == []
@@ -1416,6 +1416,9 @@ def test_shutdown_is_not_sent_when_the_grill_does_not_answer():
         hub.ignored = {0x07}
         session.controls.prepare_shutdown()
         await refused(session.controls.async_shut_down(), "shutdown_not_sent")
+        session._hub_away = True
+        session.controls.prepare_shutdown()
+        await refused(session.controls.async_shut_down(), "shutdown_not_sent")
 
     simulate(hub, scenario, **GRILL)
     assert hub.commands == []
@@ -1613,13 +1616,13 @@ async def test_home_assistant_entities_control_the_simulated_grill(hass):
             return [state("number", f"burner_{number}_set_level") for number in (1, 2, 3)]
 
         def levels():
-            return [state("sensor", f"burner_{number}_target_intensity") for number in (1, 2)]
+            return [state("sensor", f"burner_{number}_target_intensity") for number in (1, 2, 3)]
 
-        assert (to_confirm(), levels()) == (["unknown"] * 3, ["5", "5"])
+        assert (to_confirm(), levels()) == (["unknown"] * 3, ["5", "5", "0"])
         hub.mode = MANUAL_MODE
         sent = len(hub.commands)
         await call("number", "set_value", "burner_1_set_level", value=6)
-        assert (len(hub.commands), levels()) == (sent, ["5", "5"])
+        assert (len(hub.commands), levels()) == (sent, ["5", "5", "0"])
         with pytest.raises(ServiceValidationError, match="whole number"):
             await call("number", "set_value", "burner_1_set_level", value=0.5)
         assert to_confirm() == ["6", "unknown", "unknown"]
@@ -1628,7 +1631,7 @@ async def test_home_assistant_entities_control_the_simulated_grill(hass):
         await call("number", "set_value", "burner_1_set_level", value=6)
         assert (to_confirm(), len(hub.commands)) == (["6", "unknown", "unknown"], sent)
         await call("button", "press", "confirm_burner")
-        assert (to_confirm(), levels()) == (["unknown"] * 3, ["6", "5"])
+        assert (to_confirm(), levels()) == (["unknown"] * 3, ["6", "5", "0"])
 
         with pytest.raises(HomeAssistantError, match="Shutdown 1: prepare"):
             await call("button", "press", "confirm_shutdown")
@@ -1690,6 +1693,8 @@ async def test_home_assistant_entities_control_the_simulated_hub(hass):
             await call("button", "press", "timer_1_start")
         await call("button", "press", "timer_1_cancel")
         await call("number", "set_value", "timer_1_duration", value=7)
+        with pytest.raises(ServiceValidationError, match="whole number"):
+            await call("number", "set_value", "timer_1_duration", value=1.9)
         assert hass.states.get(minutes).state == "7"
 
         assert registry.async_get(entity_id("button", "timer_2_start")).disabled

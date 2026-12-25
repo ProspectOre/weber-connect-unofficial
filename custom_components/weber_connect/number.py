@@ -212,5 +212,9 @@ class WeberTimerDuration(WeberSlotControl, RestoreNumber):
             self.coordinator.timer_minutes[self._slot] = int(value)
 
     async def async_set_native_value(self, value: float) -> None:
+        if not value.is_integer():
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="timer_length_not_whole"
+            )
         self.coordinator.timer_minutes[self._slot] = int(value)
         self.async_write_ha_state()

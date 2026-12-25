@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from collections.abc import Coroutine
+from collections.abc import Collection, Coroutine
 from typing import Any, cast
 
 # HA aliases voluptuous to Probatio on newer cores. Cast only at the flow
@@ -962,16 +962,16 @@ class OptionsFlow(config_entries.OptionsFlowWithReload):
 
     _settings: dict[str, Any]
     _warnings: list[str]
+    _shown_probes: Collection[int] = ()
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         current = WeberOptions.from_mapping(self.config_entry.options).as_dict()
         probes = current[CONF_PROBES]
-        numbers = known_probe_numbers(self.hass, self.config_entry)
         if user_input is not None:
             # A cleared field is left out of the answer. Keep the names of probes that
             # the form did not show.
             named = user_input.get(CONF_PROBES, {})
-            for number in numbers:
+            for number in self._shown_probes:
                 probes[f"{CONF_PROBE_NAME_PREFIX}{number}"] = named.get(
                     f"{CONF_PROBE_NAME_PREFIX}{number}", ""
                 )
@@ -991,6 +991,8 @@ class OptionsFlow(config_entries.OptionsFlowWithReload):
             self._warnings = [step for step, applies in newly_on.items() if applies]
             return self._show_warning_or_save()
 
+        # Another probe can be reported while the form is open.
+        self._shown_probes = numbers = known_probe_numbers(self.hass, self.config_entry)
         return self.async_show_form(
             step_id="init",
             description_placeholders=report_placeholders(

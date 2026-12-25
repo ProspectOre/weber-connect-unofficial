@@ -426,7 +426,12 @@ def _burner_level_description(number: int) -> WeberSensorDescription:
         translation_key="burner_level",
         translation_placeholders={"number": str(number)},
         icon="mdi:gas-burner",
-        value_fn=lambda data: data.get(f"burner_{number}_target_intensity"),
+        # A burner that is off still reports a level, so show zero for it.
+        value_fn=lambda data: (
+            0
+            if data.get(f"burner_{number}_state") == "off"
+            else data.get(f"burner_{number}_target_intensity")
+        ),
     )
 
 
