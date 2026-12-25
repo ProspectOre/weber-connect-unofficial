@@ -2,8 +2,8 @@
 
 ## 3.4.0rc2 — Steadier pairing
 
-3.4.0rc1 plus a fix for pairing when the Bluetooth connection drops. Tested in
-simulation, not yet on a real device.
+3.4.0rc1 plus a fix for pairing when the Bluetooth connection drops. Normal pairing
+passed on a real Connect Hub. A dropped connection has only been tested in simulation.
 
 - If the connection drops before the device is asked for approval, setup reconnects
   by itself.

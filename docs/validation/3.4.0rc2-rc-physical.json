@@ -1,13 +1,13 @@
 {
   "candidate": "3.4.0rc2",
   "release_channel": "prerelease",
-  "evidence_date": "2026-12-24",
+  "evidence_date": "2026-12-25",
   "runtime_sha256": "300a92fea233466372f58a4fa3f724940655f6302f59e596269924b782529f3e",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Nothing on this runtime has been tested on a real device. Pair a Connect Hub, cancel a pairing, and drop the link before and during approval.",
+    "A normal pairing passed on a Connect Hub on 25 December 2026, on this runtime, through a local adapter. Losing the Bluetooth link during pairing has only been simulated: switching the Hub off left its Bluetooth on. Cancelling a pairing has not been repeated on this runtime.",
     "Pair a Searwood through an ESPHome proxy.",
     "Repeat the 3.4.0rc1 Hub control test and the 3.3.0 release checks on this build before a stable 3.4.0.",
     "Have owners standing at a grill confirm the light, grill temperature, shutdown and burner controls. None has been tested on a real grill.",
