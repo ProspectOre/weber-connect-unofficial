@@ -51,14 +51,19 @@ association checks, messaging wake-up, read-only status subscription, and
 current-status requests to Weber. Version 3.3.0 can also read program details for
 reported probe targets.
 
-From 3.4.0 the integration can also set or clear a probe target, start or cancel a
-timer, and change the Hub's name and display unit, on the Connect Hub only. Anyone who can control entities in Home Assistant can use these controls.
-The code has no command for ignition, burners, valves or grill temperature. It
-includes a shutdown command that no install can show or send, because no grill has
-been cleared for it. See the [cook control boundary](docs/adr/0004-cook-control-boundary.md).
+From 3.4.0 the owner can allow changes in the integration's settings. The default is
+read-only, including after an upgrade, and then the connection refuses every command.
+The choices are cook controls (probe targets, timers, name and display), grill controls
+(light, temperature during a cook, and shutdown) and an extreme override for burners
+that are already lit. Grill controls and the override each need a warning to be accepted.
+
+**Anyone who can control entities in Home Assistant, and any automation, can use the
+controls you allow.** Grill and burner controls act on a live fire and have never been
+tested on a real grill. See the [cook control boundary](docs/adr/0004-cook-control-boundary.md)
+for the limits on each one.
 
 The integration does not configure Wi-Fi, install or start recipes, ignite
-appliances, or change grill mode or temperature. Weber exposes no supported
+appliances, open a closed burner or change grill mode. Weber exposes no supported
 companion-revocation API; deleting the Home Assistant config entry removes the
 local credential but may not remove Weber's server-side companion record.
 The same applies when setup is abandoned after cloud registration but before

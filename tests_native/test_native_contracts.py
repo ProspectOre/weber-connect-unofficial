@@ -23,6 +23,7 @@ from custom_components.weber_connect.bluetooth import generate_identity
 from custom_components.weber_connect.const import (
     CONF_CONNECTION,
     CONF_CONNECTION_MODE,
+    CONF_CONTROLS,
     CONF_PROBE_NAME_PREFIX,
     CONF_PROBES,
     DOMAIN,
@@ -861,7 +862,7 @@ def test_options_have_one_transport_choice_and_stable_probe_names() -> None:
     defaults = WeberOptions.from_mapping({})
     assert defaults.connection_mode is ConnectionMode.PHONE_AND_HOME_ASSISTANT
     assert defaults.cloud_enabled is True
-    assert set(defaults.as_dict()) == {CONF_CONNECTION, CONF_PROBES}
+    assert set(defaults.as_dict()) == {CONF_CONNECTION, CONF_PROBES, CONF_CONTROLS}
 
     configured = WeberOptions.from_mapping(
         {

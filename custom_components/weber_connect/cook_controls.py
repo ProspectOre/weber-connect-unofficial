@@ -1,4 +1,4 @@
-"""Change timers, probe targets and display settings, and confirm each change from the Hub's reports.
+"""Change timers, targets and settings, and confirm each change from the device's reports.
 
 A command is sent once, over the socket that is already receiving reports. It is
 never queued, resent or sent after a reconnect. Weber can deliver a command that
@@ -13,24 +13,34 @@ from collections.abc import Callable
 from enum import Enum
 from typing import Any, Protocol
 
-from .capabilities import TemperatureLimits
+from .capabilities import ReportedControls, TemperatureLimits
 from .const import CLOUD_READING_MAX_AGE
 from .cook_commands import (
+    MAX_GRILL_DC,
     MAX_SIMPLE_PLAN_ID,
     MAX_TARGET_DC,
+    MIN_GRILL_DC,
     MIN_TARGET_DC,
     SIMPLE_PROGRAM_HEX,
+    BurnerSetting,
     CookCommand,
     RemoveProbeTarget,
     ResetTimer,
     SendProbeTarget,
+    SetBurners,
+    SetDisplayContent,
     SetDisplayName,
+    SetGrillTemperature,
     SetTemperatureUnit,
     ShutDown,
     StartProbeTarget,
     StartTimer,
+    ToggleLight,
+    burner_intensity,
     valid_display_name,
 )
+from .options import ControlAccess
+from .saber_frames import DISPLAY_CONTENT
 from .state import ACTIVE_SESSION_STATES
 
 # Used when the controller reports no limits: 60 to 220 °F, rounded outward so
@@ -49,6 +59,12 @@ COMMAND_ERROR_WINDOW = 20.0
 TIMER_TOLERANCE_S = 5
 # How long a prepared shutdown can be confirmed.
 SHUTDOWN_WINDOW = 60.0
+# The same for a burner change, and how old a report may be when one is sent.
+BURNER_WINDOW = 60.0
+BURNER_REPORT_MAX_AGE = 2.0
+# Main and sear burners that report whether they sense a flame.
+MAIN_BURNER_TYPES = frozenset({9, 10, 11, 12})
+BROILER_TYPES = frozenset({13, 14})
 STOPPED_DEVICE_STATES = frozenset({"idle", "shutting_down", "off"})
 
 CookReport = dict[str, Any]
@@ -80,9 +96,6 @@ class CookCommandLink(Protocol):
     @property
     def program_reads_suspended(self) -> bool: ...
 
-    @property
-    def shutdown_cleared(self) -> bool: ...
-
     async def async_send_cook_command(self, command: CookCommand) -> None: ...
 
     async def async_request_cook_report(self) -> None: ...
@@ -109,6 +122,50 @@ def _is_simple_target(probe: dict[str, Any]) -> bool:
     )
 
 
+def _is_lit(burner: dict[str, Any]) -> bool:
+    return burner["state"] == "on" and burner["flame_sensed"] is True
+
+
+def main_burners(report: CookReport) -> list[dict[str, Any]] | None:
+    """Return every main burner, or None unless the report is clear about all of them.
+
+    The levels of all main burners are sent together, so one unclear burner
+    means that none can be changed.
+    """
+
+    rows = report.get("burners", [])
+    burners = [row for row in rows if row["type_value"] in MAIN_BURNER_TYPES]
+    broilers = [row for row in rows if row["type_value"] in BROILER_TYPES]
+    clear = (
+        bool(burners)
+        and len(burners) + len(broilers) == len(rows)
+        and [row["index"] for row in burners] == list(range(len(burners)))
+        and all(row["state"] == "off" for row in broilers)
+        and all(
+            type(row["locked"]) is bool
+            and (
+                row["state"] == "off" or (_is_lit(row) and type(row["target_intensity_raw"]) is int)
+            )
+            for row in burners
+        )
+    )
+    return burners if clear else None
+
+
+def _burner_settings(burners: list[dict[str, Any]]) -> tuple[BurnerSetting, ...]:
+    """Repeat what every burner is already doing."""
+
+    return tuple(
+        BurnerSetting(
+            row["index"],
+            _is_lit(row),
+            row["target_intensity_raw"] if _is_lit(row) else 0,
+            row["locked"],
+        )
+        for row in burners
+    )
+
+
 class CookControls:
     """Run one cook control at a time for one controller."""
 
@@ -129,11 +186,11 @@ class CookControls:
         self._next_report: tuple[Source, Match, asyncio.Future[CookReport | None]] | None = None
         self._errors_expected_until = 0.0
         self.reported_limits: tuple[TemperatureLimits, ...] = ()
-        # Set by the coordinator for a product that has burners.
-        self.burners_expected = False
-        # Kept across reconnects, because a report can leave the burners out.
-        self._burners_seen = False
-        self.shutdown_reported = False
+        self.reported = ReportedControls()
+        # The coordinator raises this to what the user chose for this device.
+        self.access = ControlAccess.READ_ONLY
+        self.burner_override = False
+        self._burner_change: tuple[int, int, float] | None = None
         self._shutdown_ready_until = 0.0
         self.confirmed_changes = 0
         self.unconfirmed_changes = 0
@@ -144,7 +201,6 @@ class CookControls:
         """Keep the newest cook report and check it against a waiting change."""
 
         self._report = report
-        self._burners_seen |= bool(report["burners"])
         self._report_at = asyncio.get_running_loop().time()
         self._receive(Source.COOK, report)
 
@@ -191,7 +247,79 @@ class CookControls:
         if self._waiting is not None and not self._waiting[2].done():
             self._waiting[2].set_result(confirmed)
 
+    def permits(self, command: CookCommand) -> bool:
+        """Whether the user's choice and the device's own reports allow a command."""
+
+        if self.access is ControlAccess.READ_ONLY:
+            return False
+        grill_controls = self.access is ControlAccess.GRILL
+        report = self._report or {}
+        match command:
+            case SetDisplayContent():
+                return self.reported.display_content
+            case ToggleLight():
+                return grill_controls and self.reported.light
+            case ShutDown():
+                # Mode zero, or none at all, means that nothing is cooking.
+                return (
+                    grill_controls
+                    and self.reported.shutdown
+                    and bool(report.get("cook_mode_value"))
+                )
+            case SetGrillTemperature(target_dc):
+                limits = self.grill_limits()
+                return (
+                    grill_controls
+                    and limits is not None
+                    and limits.minimum_dc <= target_dc <= limits.maximum_dc
+                    and report.get("cook_mode") == "grill"
+                    and report.get("target_cavity_temp_c") is not None
+                )
+            case SetBurners(burners):
+                return self.burners_supported and self._changes_one_lit_burner(burners)
+        return True
+
+    @property
+    def burners_supported(self) -> bool:
+        """Whether the user turned on the override for a grill with smart valves."""
+
+        return (
+            self.access is ControlAccess.GRILL
+            and self.burner_override
+            and self.reported.smart_valves
+        )
+
+    def _changes_one_lit_burner(self, wanted: tuple[BurnerSetting, ...]) -> bool:
+        """Whether a new report shows that this opens no burner and leaves one lit."""
+
+        age = asyncio.get_running_loop().time() - self._report_at
+        report = self._report
+        if report is None or age > BURNER_REPORT_MAX_AGE or report["cook_mode"] != "manual":
+            return False
+        burners = main_burners(report)
+        if burners is None or len(burners) != len(wanted):
+            return False
+        changed = [
+            (now, new)
+            for now, new in zip(_burner_settings(burners), wanted, strict=True)
+            if now != new
+        ]
+        if len(changed) != 1 or not any(new.is_on for new in wanted):
+            return False
+        now, new = changed[0]
+        return now.is_on and not now.locked and (now.index, now.locked) == (new.index, new.locked)
+
     # Called by entities.
+
+    def grill_limits(self) -> TemperatureLimits | None:
+        """Return the range every reported limit agrees on, or None without one."""
+
+        reported = self.reported.grill_limits
+        if not reported:
+            return None
+        low = max(MIN_GRILL_DC, *(limits.minimum_dc for limits in reported))
+        high = min(MAX_GRILL_DC, *(limits.maximum_dc for limits in reported))
+        return TemperatureLimits(low, high) if low < high else None
 
     def limits(self, slot: int) -> TemperatureLimits:
         """Return the target range for a probe, bounded by a fixed ceiling."""
@@ -275,14 +403,18 @@ class CookControls:
             await self._async_change(timer_is_running, StartTimer(slot, minutes))
 
     async def async_cancel_timer(self, slot: int) -> None:
-        """Cancel a timer unless the Hub shows that it is idle."""
+        """Cancel a timer that is running or finished."""
 
         def is_free(report: CookReport) -> bool:
             return _timer_state(report, slot) in FREE_SESSION_STATES
 
         async with self._lock:
-            if not is_free(await self._async_current_report()):
-                await self._async_change(is_free, ResetTimer(slot))
+            report = await self._async_current_report()
+            if is_free(report):
+                return
+            if _timer_state(report, slot) not in OCCUPIED_SESSION_STATES:
+                raise CookControlError("timer_state_unknown", number=str(slot + 1))
+            await self._async_change(is_free, ResetTimer(slot))
 
     async def async_set_display_name(self, name: str) -> None:
         """Rename the controller."""
@@ -297,6 +429,99 @@ class CookControls:
 
         await self._async_set("temperature_unit", unit, SetTemperatureUnit(unit == "fahrenheit"))
 
+    async def async_set_display_content(self, content: str) -> None:
+        """Change what the controller's own display shows."""
+
+        value = next(key for key, name in DISPLAY_CONTENT.items() if name == content)
+        await self._async_set("display_content", content, SetDisplayContent(value))
+
+    async def async_toggle_light(self) -> None:
+        """Switch the knob lights over. No report shows whether that worked."""
+
+        async with self._lock:
+            await self._async_current_report()
+            if not self.permits(ToggleLight()):
+                raise CookControlError("light_not_supported")
+            # The next answer shows only that the device did not refuse.
+            await self._async_change(lambda _report: True, ToggleLight(), source=Source.SETTINGS)
+
+    async def async_set_grill_temperature(self, celsius: float) -> None:
+        """Change the target of a grill that is already cooking in grill mode."""
+
+        limits = self.grill_limits()
+        if self.access is not ControlAccess.GRILL or limits is None:
+            raise CookControlError("grill_temperature_not_supported")
+        target_dc = round(celsius * 10) if math.isfinite(celsius) else MAX_GRILL_DC + 1
+        if not limits.minimum_dc <= target_dc <= limits.maximum_dc:
+            raise CookControlError(
+                "target_out_of_range",
+                minimum=f"{limits.minimum_dc / 10:g}",
+                maximum=f"{limits.maximum_dc / 10:g}",
+            )
+        command = SetGrillTemperature(target_dc)
+
+        def target_is_set(report: CookReport) -> bool:
+            target = report.get("target_cavity_temp_c")
+            return (
+                report.get("cook_mode") == "grill"
+                and target is not None
+                and round(target * 10) == target_dc
+            )
+
+        async with self._lock:
+            status = await self._async_current_report(
+                Source.SETTINGS, lambda report: report["device_state"] is not None
+            )
+            report = await self._async_current_report()
+            if status["device_state"] != "active" or not self.permits(command):
+                raise CookControlError("grill_not_cooking")
+            if not target_is_set(report):
+                await self._async_change(target_is_set, command)
+
+    def prepare_burner_level(self, index: int, level: int) -> None:
+        """Remember one burner change for a short time. This sends nothing."""
+
+        self._burner_change = (
+            index,
+            level,
+            asyncio.get_running_loop().time() + BURNER_WINDOW,
+        )
+
+    async def async_confirm_burner_level(self) -> None:
+        """Send the prepared burner change, if every main burner's state is clear."""
+
+        prepared, self._burner_change = self._burner_change, None
+        if not self.burners_supported:
+            raise CookControlError("burner_not_supported")
+        if prepared is None or asyncio.get_running_loop().time() >= prepared[2]:
+            raise CookControlError("burner_not_prepared")
+        index, level, _expires = prepared
+        async with self._lock:
+            status = await self._async_current_report(
+                Source.SETTINGS, lambda report: report["device_state"] is not None
+            )
+            report = await self._async_current_report()
+            burners = _burner_settings(main_burners(report) or [])
+            if status["device_state"] != "active" or not 0 <= index < len(burners):
+                raise CookControlError("burner_unclear")
+            changed = BurnerSetting(
+                index, level > 0, burner_intensity(level) if level else 0, burners[index].locked
+            )
+            command = SetBurners((*burners[:index], changed, *burners[index + 1 :]))
+            if not self.permits(command):
+                raise CookControlError("burner_unclear")
+
+            def burner_is_set(report: CookReport) -> bool:
+                burner = next(
+                    (row for row in report["burners"] if row["index"] == index),
+                    {"state": None, "target_intensity": None},
+                )
+                if level == 0:
+                    return bool(burner["state"] == "off")
+                return burner["state"] == "on" and burner["target_intensity"] == level
+
+            await self._async_change(burner_is_set, command, failure="burner_not_confirmed")
+
     def prepare_shutdown(self) -> None:
         """Allow one shutdown for a short time."""
 
@@ -307,7 +532,7 @@ class CookControls:
 
         ready = asyncio.get_running_loop().time() < self._shutdown_ready_until
         self._shutdown_ready_until = 0.0
-        if not self._link.shutdown_cleared or not self.shutdown_reported:
+        if self.access is not ControlAccess.GRILL or not self.reported.shutdown:
             raise CookControlError("shutdown_not_supported")
         if not ready:
             raise CookControlError("shutdown_not_prepared")
@@ -317,7 +542,7 @@ class CookControls:
                 lambda report: report["device_state"] is not None,
                 failure="shutdown_not_sent",
             )
-            if status["device_state"] != "active":
+            if status["device_state"] != "active" or not self.permits(ShutDown()):
                 raise CookControlError("shutdown_not_cooking")
             await self._async_change(
                 lambda report: report["device_state"] in STOPPED_DEVICE_STATES,
@@ -353,6 +578,8 @@ class CookControls:
     ) -> CookReport:
         """Ask the Hub for its state now, so a change is never based on an old one."""
 
+        if self.access is ControlAccess.READ_ONLY:
+            raise CookControlError("controls_off")
         age = asyncio.get_running_loop().time() - self._report_at
         if (
             self._report is None
@@ -360,7 +587,6 @@ class CookControls:
             or not self._link.cook_commands_ready
         ):
             raise CookControlError("not_connected")
-        self._check_burners()
         received: asyncio.Future[CookReport | None] = asyncio.get_running_loop().create_future()
         self._next_report = (source, accepts, received)
         try:
@@ -373,13 +599,7 @@ class CookControls:
             self._next_report = None
         if report is None:
             raise CookControlError("not_connected")
-        self._check_burners()
         return report
-
-    def _check_burners(self) -> None:
-        # Some grills share the Hub's model ID, so a "Hub" with burners is not one.
-        if self._burners_seen and not self.burners_expected:
-            raise CookControlError("model_not_supported")
 
     async def _async_remove_target(self, probe: dict[str, Any], slot: int) -> bool:
         """Remove a simple target. Return False if the slot was already free."""

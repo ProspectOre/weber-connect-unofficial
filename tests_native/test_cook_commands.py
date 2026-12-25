@@ -3,22 +3,30 @@
 import pytest
 
 from custom_components.weber_connect.capabilities import (
+    ReportedControls,
     TemperatureLimits,
     parse_probe_limits,
-    reports_shutdown,
+    parse_reported_controls,
 )
 from custom_components.weber_connect.cook_commands import (
+    BurnerSetting,
     RemoveProbeTarget,
     ResetTimer,
     SendProbeTarget,
+    SetBurners,
+    SetDisplayContent,
     SetDisplayName,
+    SetGrillTemperature,
     SetTemperatureUnit,
     ShutDown,
     StartProbeTarget,
     StartTimer,
+    ToggleLight,
+    burner_intensity,
     encode_cook_command,
 )
 from custom_components.weber_connect.programs import ProbeTarget, parse_probe_program
+from custom_components.weber_connect.saber_frames import _idealized_level
 from tests_native.test_cloud_socket import tlv
 
 ZERO = "00" * 16
@@ -75,6 +83,16 @@ def test_target_plan_reads_back_as_the_same_target(version):
         (ShutDown(), 7, 0x0C, "000080"),
         (ShutDown(), 10, 0x0C, "000080"),
         (ShutDown(), 11, 0x0C, "010100"),
+        (SetDisplayContent(2), 10, 0x09, "160102"),
+        (ToggleLight(), 10, 0x09, "170101"),
+        (SetGrillTemperature(1767), 7, 0x0C, "01e706"),
+        (SetGrillTemperature(1767), 11, 0x0C, "0101010202e706"),
+        (
+            SetBurners((BurnerSetting(0, True, 255, True), BurnerSetting(1, False, 0, False))),
+            11,
+            0x0C,
+            "010107" + "040c0101000201020301ff040101" + "040c010101020101030100040100",
+        ),
         (StartProbeTarget(2, 9), 11, 0x01, "0101020201010301020410" + ZERO + "050409000000"),
         (
             RemoveProbeTarget(2, 0x12345678),
@@ -120,6 +138,20 @@ def test_timer_session_and_setting_commands_have_exact_bytes(command, version, k
         (SetDisplayName("é" * 125), 10),
         (SetDisplayName(b"Hub"), 10),
         (ShutDown(), 6),
+        (SetDisplayContent(0), 10),
+        (SetDisplayContent(4), 10),
+        (SetDisplayContent(1), 9),
+        (SetGrillTemperature(599), 11),
+        (SetGrillTemperature(3161), 11),
+        (SetGrillTemperature(1767), 6),
+        (SetBurners(()), 11),
+        (SetBurners((BurnerSetting(0, True, 9, False),)), 10),
+        (SetBurners((BurnerSetting(0, True, 9, False),) * 17), 11),
+        (SetBurners((BurnerSetting(16, True, 9, False),)), 11),
+        (SetBurners((BurnerSetting(0, True, 256, False),)), 11),
+        (SetBurners((BurnerSetting(0, False, 1, False),)), 11),
+        (SetBurners((BurnerSetting(0, 1, 9, False),)), 11),
+        (SetBurners((BurnerSetting(0, True, 9, 0),)), 11),
         ((0x0C, b"\x01"), 10),
         (b"\x14", 10),
     ],
@@ -129,10 +161,18 @@ def test_anything_else_is_refused(command, version):
         encode_cook_command(command, version)
 
 
-def limit(low, high, identifier=b"\x00"):
+def test_every_burner_level_reads_back_as_the_same_level():
+    levels = range(1, 11)
+    assert [_idealized_level(burner_intensity(level), 10) for level in levels] == list(levels)
+    for level in (0, 11):
+        with pytest.raises(ValueError):
+            burner_intensity(level)
+
+
+def limit(low, high, identifier=b"\x00", *, tag=13):
     record = tlv(1, low.to_bytes(2, "little", signed=True))
     record += tlv(2, high.to_bytes(2, "little", signed=True))
-    return tlv(13, record + tlv(4, b"\x05") + tlv(5, identifier))
+    return tlv(tag, record + tlv(4, b"\x05") + tlv(5, identifier))
 
 
 def test_probe_limits_keep_only_usable_records():
@@ -150,16 +190,30 @@ def test_probe_limits_keep_only_usable_records():
     assert parse_probe_limits(b"\x0d") == ()
 
 
+def bits(tag, value):
+    return tlv(tag, value.to_bytes(8, "little"))
+
+
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [
-        (tlv(21, (4).to_bytes(8, "little")), True),
-        (tlv(21, (0xFB).to_bytes(8, "little")), False),
-        (tlv(21, b"\x04"), False),
-        (tlv(21, (4).to_bytes(8, "little")) * 2, False),
-        (tlv(21, (4).to_bytes(8, "little")) + b"\x16", False),
-        (b"", False),
+        (b"", ReportedControls()),
+        (bits(21, 1 << 2), ReportedControls(shutdown=True)),
+        (bits(21, 1 << 15), ReportedControls(display_content=True)),
+        (bits(8, 1 << 1), ReportedControls(light=True)),
+        (bits(8, 1 << 2), ReportedControls(smart_valves=True)),
+        # Every other bit.
+        (bits(21, 2**64 - 1 - (1 << 2) - (1 << 15)), ReportedControls()),
+        (bits(8, 2**64 - 1 - 0b110), ReportedControls()),
+        # Unclear records count as unsupported.
+        (tlv(21, b"\x04"), ReportedControls()),
+        (bits(21, 1 << 2) * 2, ReportedControls()),
+        (bits(21, 1 << 2) + b"\x16", ReportedControls()),
+        (
+            limit(900, 3000, tag=14) + limit(10, 20),
+            ReportedControls(grill_limits=(TemperatureLimits(900, 3000, 0),)),
+        ),
     ],
 )
-def test_shutdown_needs_a_clear_capability(payload, expected):
-    assert reports_shutdown(payload) is expected
+def test_optional_controls_need_a_clear_capability(payload, expected):
+    assert parse_reported_controls(payload) == expected

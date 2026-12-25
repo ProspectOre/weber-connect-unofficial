@@ -1,4 +1,4 @@
-"""The name the Hub shows and reports."""
+"""The name the device shows and reports."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .control_entity import WeberControlEntity
 from .coordinator import WeberCoordinator
 from .models import WeberRuntimeData
-from .products import controls_supported
+from .options import ControlAccess
 
 PARALLEL_UPDATES = 0
 
@@ -21,25 +21,25 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up the Hub name setting."""
+    """Set up the name setting."""
 
-    if controls_supported(entry):
-        runtime: WeberRuntimeData = entry.runtime_data
-        async_add_entities([WeberHubName(runtime.coordinator, entry)])
+    runtime: WeberRuntimeData = entry.runtime_data
+    if runtime.coordinator.options.control_access is not ControlAccess.READ_ONLY:
+        async_add_entities([WeberDisplayName(runtime.coordinator, entry)])
 
 
-class WeberHubName(WeberControlEntity, TextEntity):
-    """The Hub's own name. The device name in Home Assistant is separate."""
+class WeberDisplayName(WeberControlEntity, TextEntity):
+    """The device's own name. The device name in Home Assistant is separate."""
 
-    _attr_translation_key = "hub_name"
+    _attr_translation_key = "display_name"
     _attr_entity_category = EntityCategory.CONFIG
     _attr_native_min = 1
-    # The longest name a Hub can report. A new one that is too long is refused.
+    # The longest name a device can report. A new one that is too long is refused.
     _attr_native_max = 255
     _attr_icon = "mdi:rename-outline"
 
     def __init__(self, coordinator: WeberCoordinator, entry: ConfigEntry) -> None:
-        super().__init__(coordinator, entry, "hub_name")
+        super().__init__(coordinator, entry, "display_name")
 
     @property
     def native_value(self) -> str | None:

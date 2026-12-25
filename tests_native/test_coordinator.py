@@ -502,7 +502,13 @@ async def test_diagnostics_are_minimal_and_redact_legacy_and_current_secrets(
         "commands_sent": 0,
         "confirmed_changes": 0,
         "unconfirmed_changes": 0,
+        "access": "read_only",
+        "burner_override": False,
+        "reports_light": False,
         "reports_shutdown": False,
+        "reports_smart_valves": False,
+        "reports_display_content": False,
+        "reported_grill_limits_dc": [],
         "reported_probe_limits_dc": [],
     }
     assert diagnostics["grill_temperature_c"] == 121.5

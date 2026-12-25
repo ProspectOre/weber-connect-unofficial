@@ -16,10 +16,10 @@ from homeassistant.core import HomeAssistant
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus
 
-from .capabilities import parse_probe_limits, reports_shutdown
+from .capabilities import parse_probe_limits, parse_reported_controls
 from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE_SLOTS
-from .cook_commands import CookCommand, ShutDown, encode_cook_command
-from .cook_controls import CookControls
+from .cook_commands import CookCommand, encode_cook_command
+from .cook_controls import COMMAND_ERROR_WINDOW, CookControls
 from .probe_targets import ProbeTargets
 from .programs import (
     PROBE_SESSION,
@@ -208,8 +208,6 @@ class WeberCloudSession:
         self._probe_targets = ProbeTargets()
         self.controls = CookControls(self)
         self.sent_cook_commands = 0
-        # The coordinator allows this only for a product cleared for shutdown.
-        self.shutdown_cleared = False
         self._fuel_sample_times: dict[str, float] = {}
         self._fuel_inherited_fields: set[str] = set()
         self.fuel_level_reports = 0
@@ -414,8 +412,8 @@ class WeberCloudSession:
     async def async_send_cook_command(self, command: CookCommand) -> None:
         """Send one command over the socket that is already open, or refuse."""
 
-        if isinstance(command, ShutDown) and not self.shutdown_cleared:
-            raise WeberCloudSocketError("Shutdown is not cleared for this product.")
+        if not self.controls.permits(command):
+            raise WeberCloudSocketError("This change is not allowed for this device.")
         type_value, payload = encode_cook_command(command, self.message_version)
         connection = self._connection
         if connection is None or not self.cook_commands_ready:
@@ -426,17 +424,20 @@ class WeberCloudSession:
     async def async_request_cook_report(self) -> None:
         """Ask for a cook report without opening a socket."""
 
-        if self._connection is None:
-            raise WeberCloudSocketError("The Hub is not connected.")
-        await self._async_send_cook_read()
+        await self._async_read_open_socket(0x05)
 
     async def async_request_settings_report(self) -> None:
         """Ask for the Hub's settings, then a cook report that publishes them."""
 
-        if self._connection is None:
+        await self._async_read_open_socket(0x07, 0x05)
+
+    async def _async_read_open_socket(self, *type_values: int) -> None:
+        # Hold on to this socket: another may replace it between two reads.
+        connection = self._connection
+        if connection is None:
             raise WeberCloudSocketError("The Hub is not connected.")
-        await self._async_send(0x07, message_version=self.message_version)
-        await self._async_send_cook_read()
+        for type_value in type_values:
+            await self._async_write(connection, type_value, b"", self.message_version)
 
     async def _async_write(
         self,
@@ -572,7 +573,8 @@ class WeberCloudSession:
             self._receive_window_types = [*self._receive_window_types[-19:], message.type_value]
             if message.type_value == 0x87:
                 if self.controls.receive_error():
-                    # Report it to whoever sent the command. Reads are unaffected.
+                    # Report it to whoever sent the command.
+                    self._probe_targets.command_error(time.monotonic(), COMMAND_ERROR_WINDOW)
                     continue
                 optional_read_pending = self._probe_targets.controller_error(time.monotonic())
                 if self._reads_rejected:
@@ -597,7 +599,7 @@ class WeberCloudSession:
                 self.controls.reported_limits = (
                     parse_probe_limits(message.payload) or self.controls.reported_limits
                 )
-                self.controls.shutdown_reported = reports_shutdown(message.payload)
+                self.controls.reported = parse_reported_controls(message.payload)
                 continue
             if message.type_value == 0x83:
                 fields = parse_tlv(message.payload)

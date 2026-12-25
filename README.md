@@ -74,14 +74,21 @@ health and last-update context. Cloud telemetry needs internet access and the
 hub's Wi-Fi/cloud connection. An offline hub or an unplugged probe can legitimately
 show unknown readings. Local telemetry without authenticated peer setup is disabled.
 
-Through 3.3.0 the integration only reads. From 3.4.0 it can also set or clear a probe
-target, start or cancel a timer, and change the Hub's name and display unit. Controls
-appear only for the Connect Smart Grilling Hub for now. If they are missing for your
-Hub, use **Reconfigure** to pair it again so its model is recorded. Home Assistant
-reports success only when the Hub shows the change. If it says a change was not
-confirmed, check the Hub before you try again. The integration sends no ignition,
-burner, grill temperature, mode, guided cook or Wi-Fi commands. Light and adjust the
-grill on the device or in the Weber app. Direct Bluetooth telemetry from portable probes
+Through 3.3.0 the integration only reads. From 3.4.0 it still only reads until you allow
+more under **Controls** in its settings:
+
+- **Read-only** is the default, and stays on after an upgrade. Nothing is sent.
+- **Controls** adds probe targets, timers, the device's own name and its display.
+- **Controls and grill** adds the light, the temperature during a cook, and shutdown.
+- **Extreme override** changes or turns off a burner that is already lit.
+
+Grill and burner controls have never been tested on a real grill. Read the warnings, stay
+at the grill, and don't use them in automations. Only controls your device reports appear.
+Home Assistant reports success only when the device shows the change. If it says a change
+was not confirmed, check the device before you try again. The integration can't light a
+grill, start a cook, change its mode or set up Wi-Fi.
+
+Direct Bluetooth telemetry from portable probes
 remains disabled. See [architecture](ARCHITECTURE.md) and [security](SECURITY.md) for
 the integration's data and control boundaries.
 

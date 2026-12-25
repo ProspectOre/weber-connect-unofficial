@@ -51,6 +51,27 @@ class WeberSlotControl(WeberControlEntity):
         self._attr_translation_placeholders = {"number": str(number)}
 
 
+def async_add_when_reported[Key](
+    entry: ConfigEntry,
+    coordinator: WeberCoordinator,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+    reported: Callable[[], Iterable[Key]],
+    create: Callable[[Key], Iterable[WeberControlEntity]],
+) -> None:
+    """Add the controls a device supports, once it has said so."""
+
+    added: set[Key] = set()
+
+    def add_new() -> None:
+        new = [key for key in reported() if key not in added]
+        if new:
+            added.update(new)
+            async_add_entities(control for key in new for control in create(key))
+
+    add_new()
+    entry.async_on_unload(coordinator.async_add_listener(add_new))
+
+
 def async_add_probe_controls(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -61,14 +82,10 @@ def async_add_probe_controls(
     """Add controls for known probes now, and for others when they are reported."""
 
     known = known_probe_numbers(hass, entry)
-    added: set[int] = set()
-
-    def add_new_probes() -> None:
-        numbers = known | set(coordinator.data.get("reported_probe_numbers", ()))
-        new = sorted(numbers - added)
-        if new:
-            added.update(new)
-            async_add_entities(control for number in new for control in create(number))
-
-    add_new_probes()
-    entry.async_on_unload(coordinator.async_add_listener(add_new_probes))
+    async_add_when_reported(
+        entry,
+        coordinator,
+        async_add_entities,
+        lambda: sorted(known | set(coordinator.data.get("reported_probe_numbers", ()))),
+        create,
+    )

@@ -127,8 +127,8 @@ contacts an ESPHome proxy directly.
 Weber Cloud credentials are generated per hub. Diagnostics redact the hub
 address, appliance and companion IDs, cloud password, and legacy secret-key
 fields. Raw protocol frames and recipe metadata are excluded. Cloud and pairing
-operations have bounded timeouts. The only commands it can
-send set probe targets, timers, and the Hub's name and display unit, within the
+operations have bounded timeouts. The integration sends no
+command until the owner allows controls in the settings. What each choice allows is in the
 [cook control boundary](docs/adr/0004-cook-control-boundary.md).
 
 ## Private protocols
@@ -141,7 +141,7 @@ REST/WebSocket surface for association and live appliance telemetry.
 sends each one once and confirms it from a later report.
 `programs.py` decodes bounded program details solely to derive probe targets;
 titles and prompt text are discarded. Cook-history, recipe-library, instruction
-and heat-control APIs remain outside the runtime. These interfaces are private and
+and ignition APIs remain outside the runtime. These interfaces are private and
 can change without notice.
 
 The pairing decoder accepts only a complete transport frame whose declared

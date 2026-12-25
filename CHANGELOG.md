@@ -1,13 +1,21 @@
 # Changelog
 
-## 3.4.0rc1 — Cook controls for the Connect Hub
+## 3.4.0rc1 — Optional controls
 
-- Set or clear a probe target, and start or cancel a timer, on the Connect Smart
-  Grilling Hub. Only timer 1 is turned on by default.
-- Change the Hub's own name and the unit on its display.
-- Home Assistant reports success only when the Hub shows the change. If it says a
-  change was not confirmed, check the Hub before you try again.
-- If the controls are missing for your Hub, use **Reconfigure** to pair it again.
+Home Assistant still only reads unless you allow more. Open the integration's settings
+and look under **Controls**. You can go back to read-only at any time.
+
+- **Controls:** set or clear a probe target, start or cancel a timer, and change the
+  device's own name, display unit and what its display shows. Only timer 1 is turned
+  on by default.
+- **Controls and grill:** switch the light, change the temperature during a cook, and
+  shut the grill down. **Never tested on a real grill.**
+- **Extreme override:** change the level of a burner that is already lit, or turn one
+  off. This changes the flow of gas and has **never been tested on a real grill**. Stand
+  at the grill whenever you use it. Every change needs a second press to confirm.
+- Only controls your device says it supports appear. Nothing here can light a grill.
+- Home Assistant reports success only when the device shows the change. If it says a
+  change was not confirmed, check the device before you try again.
 
 ## 3.3.0
 

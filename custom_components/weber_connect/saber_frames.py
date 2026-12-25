@@ -321,6 +321,12 @@ TEMPERATURE_UNITS = {
     1: "fahrenheit",
 }
 
+DISPLAY_CONTENT = {
+    1: "time_remaining",
+    2: "probe_temperature",
+    3: "both",
+}
+
 FUEL_LEVELS = {
     0: "unknown",
     1: "full",
@@ -679,6 +685,7 @@ def parse_appliance_status_payload(payload: bytes) -> dict[str, Any]:
         "cloud_connection_status": _optional_lookup(CLOUD_CONNECTION_STATES, _u8(_last(fields, 4))),
         "temperature_unit": _optional_lookup(TEMPERATURE_UNITS, _u8(_last(fields, 6))),
         "display_name": _text(_last(fields, 7)),
+        "display_content": _optional_lookup(DISPLAY_CONTENT, _u8(_last(fields, 22))),
         "wifi_signal_strength": _i32(_last(fields, 10)),
         "wifi_connection_status": _optional_lookup(WIFI_CONNECTION_STATES, _u8(_last(fields, 15))),
         "device_state": _optional_lookup(DEVICE_STATES, _u8(_last(fields, 17))),

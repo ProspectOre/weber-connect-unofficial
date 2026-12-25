@@ -43,23 +43,3 @@ def controller_model(entry: ConfigEntry) -> str:
     if model_id in _LEGACY_MODEL_LABELS:
         return _LEGACY_MODEL_LABELS[model_id]
     return "Weber Connect controller"
-
-
-# Add a product to either set only after its owner has confirmed those controls on
-# the real thing. A normal install can neither show nor send what is not listed.
-# The Hub is listed ahead of its own test, which must pass before a release.
-CONTROL_MODELS = frozenset({CONNECT_HUB})
-# No grill has been tested yet, so shutdown is off everywhere.
-SHUTDOWN_MODELS: frozenset[str] = frozenset()
-
-
-def controls_supported(entry: ConfigEntry) -> bool:
-    """Whether timers, probe targets and display settings are cleared for use."""
-
-    return controller_model(entry) in CONTROL_MODELS
-
-
-def shutdown_supported(entry: ConfigEntry) -> bool:
-    """Whether shutdown is cleared for use."""
-
-    return controller_model(entry) in SHUTDOWN_MODELS

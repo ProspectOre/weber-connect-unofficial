@@ -2,8 +2,9 @@
 
 Each command is a typed value whose bytes are built here, so no caller can send
 a message type or payload of its own. Nothing in this module can light a grill,
-set its temperature, or control a burner, a valve or a guided cook. The one
-command that affects heat ends a cook, and no product is cleared to use it yet.
+change its mode, or touch a guided cook. Three commands affect heat: one ends a
+cook, one changes the temperature of a grill that is already cooking, and one
+changes the levels of burners. `CookControls.permits` decides when each may be sent.
 """
 
 from __future__ import annotations
@@ -27,6 +28,9 @@ MAX_SIMPLE_PLAN_ID = 0xFF
 # A ceiling for any food probe target, whatever limits a controller reports.
 MIN_TARGET_DC = 0
 MAX_TARGET_DC = 3000
+# The same for a grill: 140 to 600 °F, rounded outward.
+MIN_GRILL_DC = 600
+MAX_GRILL_DC = 3160
 MAX_NAME_BYTES = 248
 
 # A target set by hand belongs to no cooking program, so its program ID is zero.
@@ -44,6 +48,14 @@ _PROBE_TEMPERATURE_ABOVE = 3
 _ANY_TRIGGER = 2
 _UNIT_SETTING = 6
 _NAME_SETTING = 7
+_DISPLAY_CONTENT_SETTING = 22
+_LIGHT_SETTING = 23
+_GRILL_MODE = 1
+_MANUAL_MODE = 7
+_BURNER_OFF = 1
+_BURNER_ON = 2
+MAX_BURNER_LEVEL = 10
+MAX_BURNERS = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +113,42 @@ class SetTemperatureUnit:
 
 
 @dataclass(frozen=True, slots=True)
+class SetDisplayContent:
+    """Change what the controller's own display shows."""
+
+    content: int
+
+
+@dataclass(frozen=True, slots=True)
+class ToggleLight:
+    """Switch the knob lights over. The controller never reports their state."""
+
+
+@dataclass(frozen=True, slots=True)
+class SetGrillTemperature:
+    """Change the target of a grill that is already cooking in grill mode."""
+
+    target_dc: int
+
+
+@dataclass(frozen=True, slots=True)
+class BurnerSetting:
+    """What one burner should do, on the controller's own scale of 0 to 255."""
+
+    index: int
+    is_on: bool
+    intensity: int
+    locked: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SetBurners:
+    """Set the levels of every main burner of a grill in manual mode."""
+
+    burners: tuple[BurnerSetting, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ShutDown:
     """End the cook and let the grill shut itself down."""
 
@@ -113,6 +161,10 @@ CookCommand = (
     | RemoveProbeTarget
     | SetDisplayName
     | SetTemperatureUnit
+    | SetDisplayContent
+    | ToggleLight
+    | SetGrillTemperature
+    | SetBurners
     | ShutDown
 )
 
@@ -132,6 +184,23 @@ def valid_display_name(name: object) -> bool:
         and name.isprintable()
         and 1 <= len(name.encode("utf-8")) <= MAX_NAME_BYTES
     )
+
+
+def burner_intensity(level: int) -> int:
+    """Convert a burner level of 1 to 10 to the controller's own scale."""
+
+    return (_within(level, 1, MAX_BURNER_LEVEL) - 1) * 255 // (MAX_BURNER_LEVEL - 1)
+
+
+def _burner_payload(burner: BurnerSetting) -> bytes:
+    if type(burner.is_on) is not bool or type(burner.locked) is not bool:
+        raise ValueError("The cook command is outside its supported range.")
+    _within(burner.index, 0, MAX_BURNERS - 1)
+    # A burner that is off has no level.
+    _within(burner.intensity, 0, 255 if burner.is_on else 0)
+    state = _BURNER_ON if burner.is_on else _BURNER_OFF
+    fields = [1, 1, burner.index, 2, 1, state, 3, 1, burner.intensity, 4, 1, burner.locked]
+    return bytes([4, len(fields), *fields])
 
 
 def _session_payload(action: int, slot: int, plan_id: int, version: int) -> bytes:
@@ -193,7 +262,22 @@ def encode_cook_command(command: CookCommand, version: int) -> tuple[int, bytes]
             return SETTINGS_COMMAND, bytes([_NAME_SETTING, len(encoded)]) + encoded
         case SetTemperatureUnit(fahrenheit) if type(fahrenheit) is bool:
             return SETTINGS_COMMAND, bytes([_UNIT_SETTING, 1, fahrenheit])
-        # Older messages carry only a temperature, so they can't ask for this.
+        case SetDisplayContent(content) if version >= 10:
+            _within(content, 1, 3)
+            return SETTINGS_COMMAND, bytes([_DISPLAY_CONTENT_SETTING, 1, content])
+        case ToggleLight():
+            return SETTINGS_COMMAND, bytes([_LIGHT_SETTING, 1, 1])
+        # Older messages carry no mode, so they can't ask for either of these.
+        case SetGrillTemperature(target_dc) if version >= 7:
+            _within(target_dc, MIN_GRILL_DC, MAX_GRILL_DC)
+            if version >= 11:
+                return COOK_MODE_COMMAND, struct.pack("<BBBBBh", 1, 1, _GRILL_MODE, 2, 2, target_dc)
+            return COOK_MODE_COMMAND, struct.pack("<Bh", _GRILL_MODE, target_dc)
+        case SetBurners(burners) if version >= 11 and 0 < len(burners) <= MAX_BURNERS:
+            # No temperature and no ignition request.
+            return COOK_MODE_COMMAND, bytes([1, 1, _MANUAL_MODE]) + b"".join(
+                _burner_payload(burner) for burner in burners
+            )
         case ShutDown() if version >= 7:
             # Mode zero, with no temperature, burner or ignition request.
             if version >= 11:

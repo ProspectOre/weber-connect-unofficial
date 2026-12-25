@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted for the 3.4.0 beta. Tested only against a simulated Hub. No
+Accepted for the 3.4.0 beta. Tested only against simulated devices. No
 command has been sent to a physical controller.
 
 ## Context
@@ -16,28 +16,53 @@ they answer.
 
 ## Decision
 
-- The integration can start or cancel a timer, and set or clear a one-temperature
-  probe target. `cook_commands.py` defines these as typed commands and builds
-  their bytes. It can also change the Hub's own name and the unit on its display.
-  Nothing accepts a message type or payload from a caller. The
-  separate telemetry allowlist is unchanged.
-- Controls exist only for the Connect Smart Grilling Hub, identified by its model
-  ID and by not being named as another product. `CONTROL_MODELS` in
-  `products.py` lists the cleared products. Add one only after its owner has
-  confirmed the controls on it. Some grills share the Hub's model ID, so nothing is
-  sent to a supposed Hub once it has reported burners.
-- The light has no command. The Hub has no light, and the known message only
-  switches a light over without reporting its state, so it could not be confirmed.
-- Shutdown is built but cleared for no product. `SHUTDOWN_MODELS` in `products.py`
-  is empty, so no install shows it, and the connection refuses to send it. Turning
-  it on is a code change, made after a tester has confirmed it on that grill.
-- Shutdown takes two steps: prepare, then confirm within one minute. Each
-  preparation allows one attempt. It is sent only if the grill says it can shut
-  itself down and reports that it is cooking. A later report that the grill is
-  shutting down, off or idle counts as success.
-- The shutdown bytes are fixed. They hold no temperature, burner or ignition request.
-- Ignition, burners, valves, any other grill mode and grill temperature have no
-  command.
+What Home Assistant may change is the user's choice, made in the entry's settings:
+
+| Choice | What it adds |
+| --- | --- |
+| Read-only (default, and after every upgrade) | Nothing. No control entity exists, and the connection refuses every command. |
+| Controls | Probe targets, timers, the device's own name, the display unit and what the display shows |
+| Controls and grill | Light, grill temperature and shutdown, after a warning |
+| Extreme override | The level of a lit burner, and turning one off, after a second warning about fire and gas |
+
+- The device decides the rest. A control beyond probe targets, timers, name and unit
+  appears only if the device reports that it supports it. An entry's name or model
+  number never grants a control.
+- The connection checks the choice, the device's own report and, for burners, the
+  latest state again just before it sends a command.
+- `cook_commands.py` defines every command as a type with fixed limits and builds its
+  bytes. Nothing accepts a message type or payload from a caller. The telemetry
+  allowlist is separate and unchanged.
+- **Ignition has no command, and neither does any other valve request.** Guided cooks,
+  starting a cook, changing grill mode and Wi-Fi have no command either.
+- The light can only be switched over. Its state is not reported, so it is a button
+  and its result is not claimed.
+- Grill temperature can change only while the grill reports that it is cooking in its
+  ordinary grill mode with a target. It stays within every range the grill reports,
+  and within 60 to 316 °C. Without a reported range there is no control.
+- Shutdown takes two steps: prepare, then confirm within one minute. Each preparation
+  allows one attempt. It is sent only while the grill reports that it is cooking. A
+  later report of shutting down, off or idle counts as success. Its bytes are fixed
+  and hold no temperature or burner request.
+
+### Burners
+
+A burner command carries the level of every main burner, so all of them must be clear.
+
+- Choosing a level sends nothing. A separate button confirms it within one minute,
+  once.
+- It is sent only if a report less than two seconds old shows the grill cooking in
+  manual mode and gives the type, state, level and lock of every main burner. Each lit
+  burner must also report a flame.
+- It changes exactly one burner, which must be lit and unlocked. It never opens a
+  closed burner, and it always leaves one lit. Use shutdown to turn off the last one.
+- A lit infrared broiler blocks the change, and it has no control.
+- **Remaining risk:** if someone turns a knob in the moment between the grill's report
+  and the command, the command can ask that burner to return to its reported level.
+  The warning tells people to stand at the grill and leave the knobs alone meanwhile.
+
+### Every change
+
 - A target set outside a guided cook can be replaced or cleared. A guided cook
   is never changed.
 - Commands run one at a time. Each is sent once, over a socket that is already
@@ -62,5 +87,7 @@ they answer.
   retry it, because the first attempt may have worked.
 - Home Assistant cannot set a target if the controller refuses to return target
   details, because the change could not be confirmed.
+- Grill controls and burner controls ship without a hardware result. Their warnings
+  and the release notes say so until a tester confirms them on a named grill.
 - Any further control needs its own typed command, limits and confirmation, and a
   change to this record.

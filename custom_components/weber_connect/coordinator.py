@@ -31,7 +31,6 @@ from .const import (
 )
 from .cook_commands import TIMER_COUNT
 from .options import WeberOptions
-from .products import CONNECT_HUB, controller_model, shutdown_supported
 from .state import normalize_state
 from .support import SupportEvent, SupportJournal
 from .weber_cloud import CloudConfig, WeberCloudClient
@@ -93,8 +92,8 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             appliance_id,
             message_version=entry.data.get(CONF_MESSAGE_VERSION),
         )
-        self.cloud_session.shutdown_cleared = shutdown_supported(entry)
-        self.cloud_session.controls.burners_expected = controller_model(entry) != CONNECT_HUB
+        self.cloud_session.controls.access = self.options.control_access
+        self.cloud_session.controls.burner_override = self.options.burner_override
         self._transport = self.cloud_session
         # How long each timer runs when started. The timer entities restore these.
         self.timer_minutes = [DEFAULT_TIMER_MINUTES] * TIMER_COUNT

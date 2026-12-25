@@ -1,4 +1,4 @@
-"""Settable probe targets and timer lengths for Weber Connect."""
+"""Settable temperatures, timer lengths and burner levels for Weber Connect."""
 
 from __future__ import annotations
 
@@ -11,15 +11,26 @@ from homeassistant.const import UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .capabilities import TemperatureLimits
 from .control_entity import (
     WeberControlEntity,
     WeberSlotControl,
     async_add_probe_controls,
+    async_add_when_reported,
 )
-from .cook_commands import MAX_TIMER_MINUTES, MIN_TIMER_MINUTES, TIMER_COUNT
+from .cook_commands import (
+    MAX_BURNER_LEVEL,
+    MAX_GRILL_DC,
+    MAX_TIMER_MINUTES,
+    MIN_GRILL_DC,
+    MIN_TIMER_MINUTES,
+    TIMER_COUNT,
+)
+from .cook_controls import MAIN_BURNER_TYPES
 from .coordinator import WeberCoordinator
 from .models import WeberRuntimeData
-from .products import controls_supported
+from .options import ControlAccess
+from .saber_frames import BURNER_TYPES
 
 if TYPE_CHECKING:
     from homeassistant.components.number.const import NumberDeviceClass
@@ -27,6 +38,7 @@ else:
     from homeassistant.components.number import NumberDeviceClass
 
 PARALLEL_UPDATES = 0
+MAIN_BURNERS = frozenset(BURNER_TYPES[value] for value in MAIN_BURNER_TYPES)
 
 
 async def async_setup_entry(
@@ -34,12 +46,37 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up timer lengths, and a target for every known probe."""
+    """Set up the numbers that the user's choice allows and the device supports."""
 
-    if not controls_supported(entry):
-        return
     runtime: WeberRuntimeData = entry.runtime_data
     coordinator = runtime.coordinator
+    controls = coordinator.cloud_session.controls
+    if coordinator.options.control_access is ControlAccess.READ_ONLY:
+        return
+    if coordinator.options.control_access is ControlAccess.GRILL:
+
+        def grill_numbers() -> Iterable[int]:
+            # Zero stands for the grill itself, and the rest for its main burners.
+            if controls.grill_limits() is not None:
+                yield 0
+            if controls.burners_supported:
+                yield from (
+                    number
+                    for number in coordinator.data["reported_burner_numbers"]
+                    if coordinator.data[f"burner_{number}_type"] in MAIN_BURNERS
+                )
+
+        async_add_when_reported(
+            entry,
+            coordinator,
+            async_add_entities,
+            grill_numbers,
+            lambda number: (
+                WeberBurnerLevel(coordinator, entry, number)
+                if number
+                else WeberGrillTemperature(coordinator, entry),
+            ),
+        )
     async_add_entities(
         WeberTimerDuration(coordinator, entry, number) for number in range(1, TIMER_COUNT + 1)
     )
@@ -80,6 +117,68 @@ class WeberProbeTarget(WeberSlotControl, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         await self._async_control(self._controls.async_set_probe_target(self._slot, value))
+
+
+class WeberGrillTemperature(WeberControlEntity, NumberEntity):
+    """The target of a grill that is already cooking."""
+
+    _attr_translation_key = "grill_target"
+    _attr_device_class = NumberDeviceClass.TEMPERATURE
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_mode = NumberMode.BOX
+    _attr_icon = "mdi:grill"
+
+    def __init__(self, coordinator: WeberCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "set_grill_target")
+        # Reported limits were needed to get here, and a later report may change them.
+        self._limits = self._controls.grill_limits() or TemperatureLimits(
+            MIN_GRILL_DC, MAX_GRILL_DC
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        """Return only a target the grill reports, never the last one requested."""
+
+        value: float | None = self.coordinator.data.get("target_grill_temperature")
+        return value
+
+    @property
+    def native_min_value(self) -> float:
+        return (self._controls.grill_limits() or self._limits).minimum_dc / 10
+
+    @property
+    def native_max_value(self) -> float:
+        return (self._controls.grill_limits() or self._limits).maximum_dc / 10
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._async_control(self._controls.async_set_grill_temperature(value))
+
+
+class WeberBurnerLevel(WeberSlotControl, NumberEntity):
+    """The level of one burner. Choosing one sends nothing until it is confirmed."""
+
+    _attr_translation_key = "burner_level"
+    _attr_native_min_value = 0
+    _attr_native_max_value = MAX_BURNER_LEVEL
+    _attr_native_step = 1
+    _attr_mode = NumberMode.BOX
+    _attr_icon = "mdi:gas-burner"
+
+    def __init__(self, coordinator: WeberCoordinator, entry: ConfigEntry, number: int) -> None:
+        super().__init__(coordinator, entry, f"burner_{number}_set_level", number)
+
+    @property
+    def native_value(self) -> int | None:
+        """Return only what the grill reports, with zero for a burner that is off."""
+
+        state = self.coordinator.data.get(f"burner_{self._number}_state")
+        if state == "off":
+            return 0
+        level: int | None = self.coordinator.data.get(f"burner_{self._number}_target_intensity")
+        return level if state == "on" else None
+
+    async def async_set_native_value(self, value: float) -> None:
+        self._controls.prepare_burner_level(self._slot, int(value))
 
 
 class WeberTimerDuration(WeberSlotControl, RestoreNumber):
