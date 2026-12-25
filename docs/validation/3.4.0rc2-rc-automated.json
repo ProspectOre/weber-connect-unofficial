@@ -14,7 +14,7 @@
     "failed": 0,
     "statements": 4852,
     "branches": 1300,
-    "end_to_end": "Pairing runs against simulated proxy and local adapter links that drop at each command. This runtime has not run on a real Hub or grill."
+    "end_to_end": "Pairing runs against simulated proxy and local adapter links that drop at each command. The Hub results for this runtime are in the readiness page."
   },
   "home_assistant_lanes": [
     {
