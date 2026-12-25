@@ -48,7 +48,7 @@ and bearer token are sensitive per-install credentials.
 Weber's cloud API is private and undocumented. The default **Phone + Home
 Assistant** mode sends only companion registration/authentication, exact-hub
 association checks, messaging wake-up, read-only status subscription, and
-current-status requests to Weber. The beta can also read program details for
+current-status requests to Weber. Version 3.3.0 can also read program details for
 reported probe targets. The integration provides read-only telemetry.
 
 The integration does not configure Wi-Fi, install or start recipes, change

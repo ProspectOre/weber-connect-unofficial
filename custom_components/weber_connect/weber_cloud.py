@@ -35,6 +35,10 @@ class WeberCloudAuthError(WeberCloudError):
     """Companion credentials were rejected."""
 
 
+class WeberCloudTokenError(WeberCloudAuthError):
+    """A bearer token was refused. A new one may still be accepted."""
+
+
 def _https_origin(url: str) -> tuple[str, int]:
     """Return a normalized HTTPS origin or reject an unsafe cloud URL."""
 
@@ -179,6 +183,8 @@ class WeberCloudClient:
             if exc.code in {401, 403}:
                 if exc.code == 401:
                     self._token = None
+                    if request.has_header("Authorization"):
+                        raise WeberCloudTokenError(message) from exc
                 raise WeberCloudAuthError(message) from exc
             raise WeberCloudError(message) from exc
         except OSError as exc:

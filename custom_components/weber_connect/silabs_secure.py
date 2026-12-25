@@ -22,6 +22,7 @@ MESSAGE_VERSION = 11
 PAIRING_REQUEST = 0x0A
 PAIRING_RESPONSE = 0x85
 HANDSHAKE_GREETING = 0x70
+PAIRING_REQUIRED = 0xF1
 HANDSHAKE_SUCCESS = 0xF2
 FETCH_CAPABILITIES = 0x0E
 MAX_DISPLAY_NAME_BYTES = 32
@@ -30,6 +31,10 @@ ENCRYPTED_OVERHEAD = 28  # Twelve-byte nonce and sixteen-byte GCM tag.
 
 class SiLabsSecurityError(ValueError):
     """A key, pairing response, or authenticated message is invalid."""
+
+
+class SiLabsDecryptionError(SiLabsSecurityError):
+    """A message was not sealed with this session's key."""
 
 
 class ExchangeState(StrEnum):
@@ -108,7 +113,9 @@ class SiLabsCipher:
         try:
             return self._cipher.decrypt(sealed[:12], sealed[12:], None)
         except InvalidTag as exc:
-            raise SiLabsSecurityError("SiLabs authenticated message failed verification.") from exc
+            raise SiLabsDecryptionError(
+                "SiLabs authenticated message failed verification."
+            ) from exc
 
 
 class SiLabsExchange:
@@ -183,7 +190,8 @@ class SiLabsExchange:
         self.state = ExchangeState.PAIRED
 
     def handshake_greeting(self, sequence: int) -> bytes:
-        if self.state is not ExchangeState.PAIRED:
+        # An unanswered greeting can be sent again.
+        if self.state not in (ExchangeState.PAIRED, ExchangeState.HANDSHAKING):
             raise SiLabsSecurityError("A confirmed pairing is required for the handshake.")
         self.state = ExchangeState.HANDSHAKING
         return build_outgoing_frame(

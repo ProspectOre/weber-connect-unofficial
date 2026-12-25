@@ -18,6 +18,7 @@ from custom_components.weber_connect.weber_cloud import (
     WeberCloudAuthError,
     WeberCloudClient,
     WeberCloudError,
+    WeberCloudTokenError,
     resolve_associated_appliance_id,
 )
 
@@ -272,7 +273,16 @@ def test_open_normalizes_http_auth_server_and_network_errors() -> None:
             with pytest.raises(error_type, match=str(code)) as raised:
                 client._open(urllib.request.Request("https://api.walker-cloud.com/test"))
             assert "detail" not in str(raised.value)
+            assert not isinstance(raised.value, WeberCloudTokenError)
     assert client._token is None
+
+    # Only a refused bearer token, not refused credentials, is worth replacing.
+    request = urllib.request.Request("https://api.walker-cloud.com/test")
+    request.add_header("Authorization", "Bearer revoked")
+    error = urllib.error.HTTPError(request.full_url, 401, "error", {}, io.BytesIO(b"detail"))
+    with patch.object(client._opener, "open", side_effect=error):
+        with pytest.raises(WeberCloudTokenError, match="401"):
+            client._open(request)
 
     with patch.object(client._opener, "open", side_effect=OSError("offline")):
         with pytest.raises(WeberCloudError, match="offline"):

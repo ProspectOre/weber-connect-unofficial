@@ -12,10 +12,10 @@ phone secret, MQTT broker or packet capture is required.
 
 | Channel | Use it for | What's available |
 | --- | --- | --- |
-| [Stable 3.2.2](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.2.2) | Everyday use | Physically approved Bluetooth setup and read-only Weber Cloud readings on supported controllers. The original Smart Grilling Hub is the main supported device. |
-| [Beta 3.3.0rc18](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.3.0rc18) | Opt-in hardware testing | Corrects session times, keeps one cloud connection open when a hub goes quiet, and waits longer for the hub during pairing. Model-specific testing remains in progress. |
+| [Stable 3.3.0](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.3.0) | Everyday use | Physically approved Bluetooth setup and read-only Weber Cloud readings on supported controllers. The original Smart Grilling Hub is the main supported device. |
 
-Stable 3.3.0 is waiting on the remaining physical acceptance checks. See
+There is no open beta right now. The release checks for 3.3.0 ran on the original
+Smart Grilling Hub. Other models are still being tested. See
 [all published releases](https://github.com/ProspectOre/weber-connect-unofficial/releases)
 and the [tested models and firmware](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/product-compatibility.md).
 
@@ -91,7 +91,7 @@ that worked. For a reading gap, note the time and time zone, whether the Weber
 app still had fresh readings, and whether Home Assistant recovered on its own.
 Review diagnostics before sharing and remove private details.
 
-See [how to install or roll back the beta, what to check on your model, and where to post](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/support/hardware-trials.md).
+See [how to install or roll back a release, what to check on your model, and where to post](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/support/hardware-trials.md).
 
 ## Privacy and removal
 

@@ -301,11 +301,12 @@ def test_socket_that_keeps_failing_backs_off_until_one_lasts() -> None:
     assert run.session.fast_recoveries == 1
 
 
-def test_unreachable_relay_is_retried_with_increasing_delays() -> None:
+def test_unreachable_relay_is_retried_every_ten_seconds_at_most() -> None:
     run = _simulate(120, [1, (5, OSError("lost"))], fail_after=1)
     assert run.relay.connected_at == [0]
     waits = [b - a for a, b in zip(run.error_times, run.error_times[1:], strict=False)]
-    assert waits == pytest.approx([1, 2, 5, 10, 30, 30, 30])
+    assert waits[:4] == pytest.approx([1, 2, 5, 10])
+    assert waits[4:] == pytest.approx([10] * len(waits[4:]))
     assert run.session.last_failure_phase == "connect"
 
 
@@ -364,6 +365,30 @@ def test_expiring_token_opens_one_new_socket() -> None:
     assert run.reports == [1, 11, 21, 29]
     assert run.errors == []
     assert run.cloud.token_calls == 2
+
+
+def test_earlier_outage_does_not_delay_a_retry_after_a_token_change() -> None:
+    async def expire(run: _Run) -> None:
+        await asyncio.sleep(16)
+        run.cloud.refresh_required = True
+
+    lost = OSError("lost")
+    run = _simulate(40, [(0.5, lost), (2, lost), 5, 15], during=expire, fail_after=3)
+    assert run.relay.connected_at == [0, 1.5, 4]
+    # The socket that worked for 20 seconds starts the delays over.
+    assert run.error_times == [0.5, 2, 24, 25, 27, 32]
+
+
+def test_socket_opened_for_a_new_token_can_be_replaced_at_once() -> None:
+    async def expire(run: _Run) -> None:
+        await asyncio.sleep(14)
+        run.cloud.refresh_required = True
+
+    lost = OSError("lost")
+    run = _simulate(30, [1, (2, lost), 3, 13, 23, (24, lost), 25], during=expire)
+    assert run.relay.connected_at == [0, 2, 22, 24]
+    assert run.reports == [1, 3, 13, 23, 25]
+    assert run.errors == []
 
 
 def test_report_that_cannot_be_published_keeps_the_socket() -> None:
