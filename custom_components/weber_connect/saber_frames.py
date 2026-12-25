@@ -288,6 +288,8 @@ COOK_MODES = {
     8: "sear",
     9: "steam",
     10: "warm",
+    11: "pizza",
+    12: "clean",
 }
 
 CLOUD_CONNECTION_STATES = {
@@ -373,7 +375,10 @@ MAX_TLV_RECORDS = 128
 
 
 def parse_tlv(payload: bytes, *, strict: bool = False) -> dict[int, list[bytes]]:
-    """Parse Weber's one-byte tag / one-byte length TLV records."""
+    """Parse Weber's records of a one-byte tag, a length and a value.
+
+    The length is one byte. When that byte is 255, the next two hold the length.
+    """
 
     fields: dict[int, list[bytes]] = {}
     index = 0
@@ -387,6 +392,11 @@ def parse_tlv(payload: bytes, *, strict: bool = False) -> dict[int, list[bytes]]
         tag = payload[index]
         length = payload[index + 1]
         start = index + 2
+        if length == 0xFF:
+            start += 2
+            if start > len(payload):
+                break
+            length = int.from_bytes(payload[index + 2 : start], "little")
         end = start + length
         if end > len(payload):
             break
@@ -642,8 +652,6 @@ def parse_cook_session_status_payload(payload: bytes, *, strict: bool = False) -
     target_cavity_temp_dc = _i16(_last(fields, 1))
     display_cavity_temp_dc = _i16(_last(fields, 2))
     actual_cavity_temp_dc = _i16(_last(fields, 13))
-    display_cavity_temp_f = _i16(_last(fields, 14))
-    display_cavity_temp_c = _i16(_last(fields, 15))
 
     parsed: dict[str, Any] = {
         "kind": "cook_session_status",
@@ -664,12 +672,9 @@ def parse_cook_session_status_payload(payload: bytes, *, strict: bool = False) -
     parsed.update(_temperature_fields(target_cavity_temp_dc, "target_cavity_temp"))
     parsed.update(_temperature_fields(display_cavity_temp_dc, "display_cavity_temp"))
     parsed.update(_temperature_fields(actual_cavity_temp_dc, "actual_cavity_temp"))
-    # Only overwrite if the grill explicitly sent values in Tags 14 or 15
-    if display_cavity_temp_f is not None:
-        parsed["display_cavity_temp_f"] = display_cavity_temp_f
-    if display_cavity_temp_c is not None:
-        parsed["display_cavity_temp_c"] = display_cavity_temp_c
-
+    # What a grill shows when set to each unit. Both are in tenths of a degree Celsius.
+    for unit, tag in (("fahrenheit", 14), ("celsius", 15)):
+        parsed.update(_temperature_fields(_i16(_last(fields, tag)), f"{unit}_display_cavity_temp"))
     if -1 in fields:
         parsed["unparsed_tail_hex"] = bytes_to_hex(fields[-1][-1])
     return parsed

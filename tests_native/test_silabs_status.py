@@ -50,7 +50,6 @@ async def opened_status_channel() -> tuple[StatusClient, bluetooth.GattResponseC
     "notification",
     [
         b"\x00",
-        b"\x00\x00\x00\x00\x00\x00\x02",
         b"\x00\x00\x00\x00\x01\x00\x02",
     ],
 )

@@ -184,6 +184,15 @@ def _pairing_payload(data: bytes) -> tuple[int, dict[str, Any] | None]:
     return type_value, parsed
 
 
+def _refused_version(data: bytes, parsed: dict[str, Any] | None) -> int | None:
+    """Return the version a controller asked for when it refused ours."""
+
+    if not isinstance(parsed, dict) or parsed.get("error_type") != "UNSUPPORTED_MESSAGE_VERSION":
+        return None
+    version: int = _decoded(data)["envelope"]["body_plain_candidate"]["message_version"]
+    return version
+
+
 def _is_pairing_response_frame(data: bytes) -> bool:
     """Recognize a complete plaintext pairing reply without decoding its payload."""
 
@@ -942,16 +951,8 @@ async def async_pair(
                 continue
             if type_value in {0xF1, 0xF2}:
                 return version, sequence
-            if (
-                isinstance(parsed, dict)
-                and parsed.get("kind") == "error"
-                and parsed.get("error_type") == "UNSUPPORTED_MESSAGE_VERSION"
-            ):
-                decoded = _decoded(reply)
-                candidate = (decoded.get("envelope") or {}).get("body_plain_candidate") or {}
-                candidate_version = candidate.get("message_version")
-                if isinstance(candidate_version, int):
-                    version = candidate_version
+            if (refused := _refused_version(reply, parsed)) is not None:
+                version = refused
         else:
             if unsupported_greeting is not None:
                 raise unsupported_greeting
@@ -1069,15 +1070,19 @@ async def async_pair(
             identity.public_key,
             display_name,
         )
-        pairing = build_command_frame(sequence, version, 0x0A, pairing_body)
-        async with asyncio.timeout(CONNECTION_TIMEOUT):
-            await client.write_gatt_char(COMMAND_UUID, pairing, response=True)
 
+        async def request_pairing(link: BleakClientWithServiceCache) -> None:
+            pairing = build_command_frame(sequence, version, 0x0A, pairing_body)
+            async with asyncio.timeout(CONNECTION_TIMEOUT):
+                await link.write_gatt_char(COMMAND_UUID, pairing, response=True)
+
+        await request_pairing(client)
         if progress_callback is not None:
             progress_callback(SupportEvent.REQUESTED)
         deadline = asyncio.get_running_loop().time() + confirmation_timeout
         pairing_payload: dict[str, Any] | None = None
         unsupported_reply: _UnsupportedSaberResponse | None = None
+        last_refusal = b""
         while asyncio.get_running_loop().time() < deadline:
             reply = await poll_response(
                 client, min(2.0, deadline - asyncio.get_running_loop().time())
@@ -1098,6 +1103,18 @@ async def async_pair(
             if isinstance(parsed, dict) and parsed.get("kind") == "pairing_response":
                 pairing_payload = parsed
                 break
+            refused = _refused_version(reply, parsed)
+            # A refusal can arrive both as a notification and from a read.
+            if refused is not None and reply != last_refusal:
+                if version <= 5:
+                    raise WeberBluetoothError(
+                        "The hub refused every message version that Home Assistant can use. "
+                        "Update the hub in the Weber app, then try pairing again."
+                    )
+                last_refusal = reply
+                version = refused if 5 <= refused < version else version - 1
+                sequence += 1
+                await request_pairing(client)
         if pairing_payload is None:
             if unsupported_reply is not None:
                 raise unsupported_reply

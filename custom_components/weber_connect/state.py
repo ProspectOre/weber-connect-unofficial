@@ -19,6 +19,7 @@ ACTIVE_COOK_MODES = {
     "sear",
     "steam",
     "warm",
+    "pizza",
 }
 
 
@@ -59,10 +60,20 @@ def normalize_state(
 
     raw = status or {}
 
-    # Fall back to display temp if actual temp isn't broadcast
-    grill_temp = raw.get("actual_cavity_temp_c")
-    if grill_temp is None:
-        grill_temp = raw.get("display_cavity_temp_c")
+    # Show what the device displays in its own unit. Use the raw sensor reading
+    # only if the device sends nothing meant for display.
+    grill_temp = next(
+        (
+            value
+            for key in (
+                f"{raw.get('temperature_unit')}_display_cavity_temp_c",
+                "display_cavity_temp_c",
+                "actual_cavity_temp_c",
+            )
+            if (value := raw.get(key)) is not None
+        ),
+        None,
+    )
 
     state: dict[str, Any] = {
         "updated_at": _utc_now(),
@@ -73,7 +84,10 @@ def normalize_state(
         "source": source,
         "last_successful_update": last_successful_update,
         "grill_temperature": grill_temp,
-        "target_grill_temperature": _number(raw.get("target_cavity_temp_c")),
+        # A grill that reports no cook mode can still repeat its last target.
+        "target_grill_temperature": (
+            _number(raw.get("target_cavity_temp_c")) if raw.get("cook_mode_value") != 0 else None
+        ),
         "cook_mode": _text(raw.get("cook_mode")),
         "cook_intensity": _intensity(raw.get("simple_intensity")),
         "battery_level": _percent(raw.get("battery_level")),

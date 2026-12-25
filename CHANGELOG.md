@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.4.0b5 — Closer to the Weber app
+
+3.4.0b4 with the places where it read or answered a device differently from the Weber app put
+right. The commands that change a device are the same. **It has only been tested in simulation.**
+
+- The grill temperature is now the one the grill shows on its own display, in the display's
+  unit. Before, it could be the raw sensor reading, which can differ from the display.
+- The target temperature clears when the grill reports that it isn't cooking.
+- A request the device refuses while it is busy, starting or shutting down no longer changes
+  the connection or the readings.
+- If a device asks for an older message version, Home Assistant switches to it at once, on
+  the same connection. Pairing does the same. Before, pairing tried only one version lower,
+  so a controller two or more versions behind could not be paired.
+- An error during pairing no longer ends the wait for your approval, unless no message
+  version is shared.
+- Pizza and Cleaning now show as cook modes. Pizza counts as cooking and Cleaning doesn't.
+- Long names and other long values from a device no longer hide the values after them.
+
 ## 3.4.0b4 — Probe targets that stay visible
 
 3.4.0b3 with a new way of reading probe targets, for targets that never appeared or went

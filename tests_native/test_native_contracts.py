@@ -31,7 +31,8 @@ from custom_components.weber_connect.const import (
 )
 from custom_components.weber_connect.entity import WeberEntity, build_entity_unique_id
 from custom_components.weber_connect.options import ConnectionMode, WeberOptions
-from custom_components.weber_connect.sensor import SENSORS, WeberSensor
+from custom_components.weber_connect.saber_frames import parse_cook_session_status_payload
+from custom_components.weber_connect.sensor import COOK_MODE_OPTIONS, SENSORS, WeberSensor
 from custom_components.weber_connect.sensor import (
     async_setup_entry as async_setup_sensor_entry,
 )
@@ -204,26 +205,43 @@ def test_normalized_state_bounds_reported_probe_slots_to_sixteen() -> None:
     assert "probe_17_temperature" not in state
 
 
-def test_normalized_state_prefers_actual_cavity_temp_then_display_fallback() -> None:
-    fallback_state = normalize_state(
-        {
-            "actual_cavity_temp_c": None,
-            "display_cavity_temp_c": 93.5,
-        },
-        source="cloud",
-        connected=True,
-    )
-    actual_state = normalize_state(
-        {
-            "actual_cavity_temp_c": 94.0,
-            "display_cavity_temp_c": 93.5,
-        },
-        source="bluetooth",
-        connected=True,
-    )
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({}, 176.7),
+        ({"temperature_unit": "celsius"}, 177.0),
+        ({"temperature_unit": None}, 176.8),
+        ({"fahrenheit_display_cavity_temp_c": None}, 176.8),
+        ({"fahrenheit_display_cavity_temp_c": None, "display_cavity_temp_c": None}, 181.5),
+    ],
+)
+def test_grill_temperature_is_the_one_the_device_displays(changes, expected) -> None:
+    raw = {
+        "temperature_unit": "fahrenheit",
+        "fahrenheit_display_cavity_temp_c": 176.7,
+        "celsius_display_cavity_temp_c": 177.0,
+        "display_cavity_temp_c": 176.8,
+        "actual_cavity_temp_c": 181.5,
+    }
+    state = normalize_state({**raw, **changes}, source="cloud", connected=True)
+    assert state["grill_temperature"] == expected
 
-    assert fallback_state["grill_temperature"] == 93.5
-    assert actual_state["grill_temperature"] == 94.0
+
+@pytest.mark.parametrize(
+    ("mode", "target"),
+    [(b"\x03\x01\x01", 135.0), (b"", 135.0), (b"\x03\x01\xc8", 135.0), (b"\x03\x01\x00", None)],
+)
+def test_a_grill_that_is_not_cooking_has_no_target(mode, target) -> None:
+    raw = parse_cook_session_status_payload(b"\x01\x02" + (1350).to_bytes(2, "little") + mode)
+    state = normalize_state(raw, source="cloud", connected=True)
+    assert state["target_grill_temperature"] == target
+
+
+@pytest.mark.parametrize(("mode", "cooking"), [("pizza", True), ("clean", False)])
+def test_pizza_is_a_cook_and_cleaning_is_not(mode, cooking) -> None:
+    raw = {"device_state": "active", "cook_mode": mode}
+    assert normalize_state(raw, source="cloud", connected=True)["cooking"] is cooking
+    assert mode in COOK_MODE_OPTIONS
 
 
 @pytest.mark.parametrize(

@@ -16,6 +16,7 @@ from .silabs_frames import parse_incoming_frame
 from .silabs_secure import (
     HANDSHAKE_SUCCESS,
     PAIRING_REQUIRED,
+    PAIRING_RESPONSE,
     ExchangeState,
     SiLabsDecryptionError,
     SiLabsExchange,
@@ -30,6 +31,8 @@ GREETING_INTERVAL = 10.0
 MAX_GREETINGS = 3
 CAPABILITIES_TIMEOUT = 10.0
 INCOMING_CAPABILITIES = 0x88
+ERROR_RESPONSE = 0x87
+UNSUPPORTED_VERSION = b"\x00"
 
 
 class PairingForgottenError(SiLabsSecurityError):
@@ -154,7 +157,6 @@ async def async_pair_exchange(
         async with asyncio.timeout(confirmation_timeout):
             request = exchange.pairing_request(1)
             sequence = 1
-            attempt = 0
             while True:
                 await channel.async_write(request)
                 if progress_callback is not None:
@@ -164,22 +166,19 @@ async def async_pair_exchange(
                 # type to the one outstanding request on this connection.
                 def accept(raw: bytes) -> bool:
                     frame = parse_incoming_frame(raw)
-                    return (
-                        not frame.encrypted
-                        and len(frame.body) >= 2
-                        and frame.body[1] in (0x85, 0x87)
-                    )
+                    if frame.encrypted or len(frame.body) < 2:
+                        return False
+                    if frame.body[1] == ERROR_RESPONSE:
+                        # Any other error leaves the request waiting for approval.
+                        return parse_tlv(frame.body[2:]).get(0) == [UNSUPPORTED_VERSION]
+                    return frame.body[1] == PAIRING_RESPONSE
 
                 _LOGGER.debug("Waiting for SiLabs physical pairing response")
                 raw = await _receive(channel, accept, confirmation_timeout)
                 body = parse_incoming_frame(raw).body
-                if body[1] == 0x87:
-                    fields = parse_tlv(body[2:])
-                    if attempt or -1 in fields or fields.get(0) != [b"\x00"]:
-                        raise SiLabsSecurityError("SiLabs pairing version negotiation failed.")
+                if body[1] == ERROR_RESPONSE:
                     sequence += 1
-                    attempt += 1
-                    request = exchange.retry_lower_version(sequence)
+                    request = exchange.retry_version(body[0], sequence)
                     continue
                 exchange.pairing_response(raw)
                 _LOGGER.debug("SiLabs pairing response decoded: %s", exchange.state.value)

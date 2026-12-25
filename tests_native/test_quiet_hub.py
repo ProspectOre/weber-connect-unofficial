@@ -402,11 +402,55 @@ def test_report_that_cannot_be_published_keeps_the_socket() -> None:
     assert run.errors == [(1, "Weber Cloud connection failed (OSError): status processing failed")]
 
 
-@pytest.mark.parametrize("refusal", [[routed(0x87)], []], ids=["rejected", "silent"])
-def test_other_read_version_is_tried_on_the_same_socket(refusal: list[bytes]) -> None:
-    run = _simulate(100, version=11, reply=_only_version(10, refusal))
+UNSUPPORTED = tlv(0, b"\x00")
+CANNOT_ANSWER_NOW = tlv(0, b"\x01")
+
+
+@pytest.mark.parametrize("named", [10, 11])
+def test_a_refused_version_is_replaced_at_once_by_the_one_the_device_names(named: int) -> None:
+    run = _simulate(
+        60,
+        version=21 - named,
+        reply=_only_version(named, [routed_version(0x87, named, UNSUPPORTED)]),
+    )
     assert run.relay.connected_at == [0]
-    # The bootstrap sends each read twice, and a round is refused only once.
+    assert run.errors == []
+    assert run.reports[0] < 1
+    assert run.session.message_version == named
+    # Every read of the first round is refused, but the round is repeated once.
+    assert run.session.subscription_renewals == 0
+    assert {version for moment, _kind, version in run.relay.sent if moment > 1} == {named}
+
+
+def test_a_device_that_names_another_version_each_time_is_not_asked_faster() -> None:
+    run = _simulate(
+        60,
+        version=11,
+        reply=lambda _kind, version: [routed_version(0x87, 21 - version, UNSUPPORTED)],
+    )
+    assert run.reports == []
+    assert _busiest_minute(run) <= 60
+
+
+@pytest.mark.parametrize("refusal", [CANNOT_ANSWER_NOW, tlv(0, b"\xff"), b""])
+def test_a_refusal_for_another_reason_changes_nothing(refusal: bytes) -> None:
+    events = [(1, routed_version(0x80, 11)), (3, routed_version(0x87, 11, refusal))]
+    run = _simulate(15, events, version=11)
+    assert run.errors == []
+    assert run.relay.connected_at == [0]
+    assert run.session.message_version == 11
+
+
+def test_refusals_without_any_report_are_reported_as_silence() -> None:
+    run = _simulate(25, reply=lambda _kind, _version: [routed(0x87, CANNOT_ANSWER_NOW)])
+    assert [message for _moment, message in run.errors] == [
+        "Weber Cloud connection failed (TimeoutError): No response before the connection deadline"
+    ]
+
+
+def test_other_read_version_is_tried_on_the_same_socket_after_silence() -> None:
+    run = _simulate(100, version=11, reply=_only_version(10, []))
+    assert run.relay.connected_at == [0]
     assert len(run.errors) == 1
     assert run.reports[0] < 21
     assert run.session.message_version == 10
@@ -428,6 +472,6 @@ def test_confirmed_read_version_survives_silence() -> None:
 
 
 def test_refused_reads_do_not_multiply_errors() -> None:
-    run = _simulate(25, reply=lambda _kind, _version: [routed(0x87)])
+    run = _simulate(25, reply=lambda _kind, _version: [routed(0x87, UNSUPPORTED)])
     assert len([message for _moment, message in run.errors if "rejected" in message]) == 3
     assert run.relay.connected_at == [0]

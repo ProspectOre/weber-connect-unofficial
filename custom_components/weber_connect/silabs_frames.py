@@ -42,16 +42,14 @@ def parse_incoming_frame(data: bytes) -> SiLabsFrame:
         raise SiLabsFrameError("SiLabs frame is shorter than its transport header.")
     packed = int.from_bytes(data[:4], "little")
     length = int.from_bytes(data[4:6], "little")
-    if data[6] not in (0, 1):
-        raise SiLabsFrameError("SiLabs encryption flag is invalid.")
-    if len(data) != 7 + length:
-        raise SiLabsFrameError("SiLabs transport length does not match the frame.")
+    if len(data) < 7 + length:
+        raise SiLabsFrameError("SiLabs frame is shorter than its stated length.")
     return SiLabsFrame(
         sequence=packed & 0x0FFFFFFF,
         boot_count=packed >> 28,
         length=length,
-        encrypted=bool(data[6]),
-        body=data[7:],
+        encrypted=data[6] == 1,
+        body=data[7 : 7 + length],
     )
 
 
