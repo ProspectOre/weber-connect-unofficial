@@ -31,6 +31,7 @@ from custom_components.weber_connect.const import (
 )
 from custom_components.weber_connect.entity import WeberEntity, build_entity_unique_id
 from custom_components.weber_connect.options import ConnectionMode, WeberOptions
+from custom_components.weber_connect.saber_frames import parse_cook_session_status_payload
 from custom_components.weber_connect.sensor import COOK_MODE_OPTIONS, SENSORS, WeberSensor
 from custom_components.weber_connect.sensor import (
     async_setup_entry as async_setup_sensor_entry,
@@ -226,9 +227,12 @@ def test_grill_temperature_is_the_one_the_device_displays(changes, expected) -> 
     assert state["grill_temperature"] == expected
 
 
-@pytest.mark.parametrize(("mode", "target"), [("grill", 135.0), (None, 135.0), ("none", None)])
+@pytest.mark.parametrize(
+    ("mode", "target"),
+    [(b"\x03\x01\x01", 135.0), (b"", 135.0), (b"\x03\x01\xc8", 135.0), (b"\x03\x01\x00", None)],
+)
 def test_a_grill_that_is_not_cooking_has_no_target(mode, target) -> None:
-    raw = {"cook_mode": mode, "target_cavity_temp_c": 135.0}
+    raw = parse_cook_session_status_payload(b"\x01\x02" + (1350).to_bytes(2, "little") + mode)
     state = normalize_state(raw, source="cloud", connected=True)
     assert state["target_grill_temperature"] == target
 

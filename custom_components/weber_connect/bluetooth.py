@@ -1082,6 +1082,7 @@ async def async_pair(
         deadline = asyncio.get_running_loop().time() + confirmation_timeout
         pairing_payload: dict[str, Any] | None = None
         unsupported_reply: _UnsupportedSaberResponse | None = None
+        last_refusal = b""
         while asyncio.get_running_loop().time() < deadline:
             reply = await poll_response(
                 client, min(2.0, deadline - asyncio.get_running_loop().time())
@@ -1103,8 +1104,15 @@ async def async_pair(
                 pairing_payload = parsed
                 break
             refused = _refused_version(reply, parsed)
-            if refused is not None and 5 <= refused < version:
-                version = refused
+            # A refusal can arrive both as a notification and from a read.
+            if refused is not None and reply != last_refusal:
+                if version <= 5:
+                    raise WeberBluetoothError(
+                        "The hub refused every message version that Home Assistant can use. "
+                        "Update the hub in the Weber app, then try pairing again."
+                    )
+                last_refusal = reply
+                version = refused if 5 <= refused < version else version - 1
                 sequence += 1
                 await request_pairing(client)
         if pairing_payload is None:

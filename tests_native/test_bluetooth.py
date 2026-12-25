@@ -1241,6 +1241,66 @@ async def test_pairing_request_is_sent_again_in_the_version_the_hub_reports(pair
     ]
 
 
+def _refusing_hub(refusals: list[bytes]) -> FakeClient:
+    """A hub that refuses pairing requests in turn, then confirms the next one."""
+
+    client = FakeClient([_pairing_required()])
+    original_write = client.write_gatt_char
+
+    async def write(uuid, data, response=True):
+        await original_write(uuid, data, response)
+        if uuid == transport.COMMAND_UUID and data[13] == 0x0A:
+            client.responses.append(refusals.pop(0) if refusals else _pairing_confirmed())
+
+    client.write_gatt_char = write
+    return client
+
+
+def _requested_versions(client: FakeClient) -> list[int]:
+    return [
+        transport._decoded(data)["envelope"]["body_plain_candidate"]["message_version"]
+        for uuid, data, _ in client.writes
+        if uuid == transport.COMMAND_UUID and data[13] == 0x0A
+    ]
+
+
+@pytest.mark.parametrize("named", [4, 11, 12])
+async def test_pairing_steps_down_when_the_refusal_names_no_usable_version(pairing_clock, named):
+    client = _refusing_hub([build_command_frame(2, named, 0x87, b"\x00\x01\x00")])
+    with patch.object(transport, "_connect", AsyncMock(return_value=client)):
+        result = await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert result.message_version == 10
+    assert _requested_versions(client) == [11, 10]
+
+
+async def test_a_refusal_delivered_twice_lowers_the_version_once(pairing_clock):
+    refusal = build_command_frame(2, 9, 0x87, b"\x00\x01\x00")
+    client = _refusing_hub([refusal])
+    original_write = client.write_gatt_char
+
+    async def write(uuid, data, response=True):
+        await original_write(uuid, data, response)
+        if _requested_versions(client) == [11] and data[13] == 0x0A:
+            client.callbacks[transport.RESPONSE_UUID](None, bytearray(refusal))
+
+    client.write_gatt_char = write
+    with patch.object(transport, "_connect", AsyncMock(return_value=client)):
+        await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert _requested_versions(client) == [11, 9]
+
+
+async def test_pairing_stops_when_the_hub_refuses_every_version(pairing_clock):
+    client = _refusing_hub(
+        [build_command_frame(2 + step, 12, 0x87, b"\x00\x01\x00") for step in range(7)]
+    )
+    with (
+        patch.object(transport, "_connect", AsyncMock(return_value=client)),
+        pytest.raises(transport.WeberBluetoothError, match="refused every message version"),
+    ):
+        await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert _requested_versions(client) == [11, 10, 9, 8, 7, 6, 5]
+
+
 async def test_pairing_continues_after_unrecognized_handshake_responses(pairing_clock):
     client = FakeClient(
         [
