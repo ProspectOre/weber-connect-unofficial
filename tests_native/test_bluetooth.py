@@ -461,6 +461,7 @@ async def test_pairing_allows_additional_connection_attempts() -> None:
         ADDRESS,
         max_attempts=3,
         use_services_cache=False,
+        disconnected_callback=ANY,
         connection_callback=None,
         service_list_callback=None,
     )
@@ -1258,6 +1259,193 @@ async def test_pairing_translates_services_disappearing_after_setup(pairing_cloc
     )
     with patch.object(transport, "_connect", AsyncMock(return_value=client)):
         with pytest.raises(transport.WeberBluetoothError, match="services changed"):
+            await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert client.disconnected
+
+
+class DroppingClient(FakeClient):
+    """Drop the link at one command write, as a proxy or a local adapter does.
+
+    After a drop an ESPHome proxy lists no services, so the next write reports a
+    missing characteristic. BlueZ reports that it is not connected.
+    """
+
+    def __init__(self, responses, *, drop_at, proxy=True, during_write=False):
+        super().__init__(responses)
+        self.drop_at, self.proxy, self.during_write = drop_at, proxy, during_write
+        self.commands = 0
+        self.lost = Mock()
+
+    def _drop(self):
+        self.is_connected = False
+        if self.proxy:
+            self.characteristics.clear()
+        self.lost(self)
+
+    def _check(self, uuid):
+        if self.is_connected:
+            return
+        if self.proxy:
+            raise BleakCharacteristicNotFoundError(uuid)
+        raise BleakError("Not connected")
+
+    async def read_gatt_char(self, uuid):
+        self._check(uuid)
+        return await super().read_gatt_char(uuid)
+
+    async def write_gatt_char(self, uuid, data, response=True):
+        self._check(uuid)
+        if uuid == transport.COMMAND_UUID:
+            self.commands += 1
+            if self.commands == self.drop_at and self.during_write:
+                self._drop()
+                raise BleakError("disconnected during write")
+        await super().write_gatt_char(uuid, data, response)
+        if uuid == transport.COMMAND_UUID and self.commands == self.drop_at:
+            self._drop()
+
+
+def _connects(*clients):
+    links = iter(clients)
+
+    async def connect(*_args, disconnected_callback, **_kwargs):
+        client = next(links)
+        if isinstance(client, DroppingClient):
+            client.lost = disconnected_callback
+        return client
+
+    return AsyncMock(side_effect=connect)
+
+
+@pytest.mark.parametrize("proxy", [True, False])
+@pytest.mark.parametrize("during_write", [True, False])
+async def test_link_lost_before_approval_reconnects(pairing_clock, proxy, during_write):
+    """A drop around the greeting is retried, because nothing was requested yet."""
+    dropped = DroppingClient([], drop_at=1, proxy=proxy, during_write=during_write)
+    fresh = FakeClient([_pairing_required(), _pairing_confirmed()])
+    events = []
+    with patch.object(transport, "_connect", _connects(dropped, fresh)):
+        result = await transport.async_pair(
+            SimpleNamespace(), ADDRESS, IDENTITY, progress_callback=events.append
+        )
+    assert result.appliance_id == bytes(range(16)).hex()
+    assert events.count(SupportEvent.REQUESTED) == 1
+    # The services were fine, so the cached list is kept.
+    dropped.clear_cache.assert_not_awaited()
+    assert dropped.disconnected and fresh.disconnected
+
+
+async def test_link_lost_on_every_attempt_is_reported_as_a_disconnect(pairing_clock):
+    clients = [DroppingClient([], drop_at=1) for _ in range(3)]
+    with patch.object(transport, "_connect", _connects(*clients)):
+        with pytest.raises(transport.WeberBluetoothError, match="closed the Bluetooth connection"):
+            await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert all(client.disconnected for client in clients)
+
+
+@pytest.mark.parametrize("proxy", [True, False])
+@pytest.mark.parametrize("during_write", [True, False])
+async def test_link_lost_after_the_request_fails_without_asking_again(
+    pairing_clock, proxy, during_write
+):
+    client = DroppingClient(
+        [_pairing_required()], drop_at=2, proxy=proxy, during_write=during_write
+    )
+    connect = _connects(client)
+    started = asyncio.get_running_loop().time()
+    with patch.object(transport, "_connect", connect):
+        with pytest.raises(transport.WeberBluetoothError, match="closed the Bluetooth connection"):
+            await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    connect.assert_awaited_once()
+    # It ends at once instead of waiting out the approval window.
+    assert asyncio.get_running_loop().time() - started < 5
+    assert client.disconnected
+
+
+@pytest.mark.parametrize("proxy", [True, False])
+@pytest.mark.parametrize("during_write", [True, False])
+async def test_link_lost_after_confirmation_keeps_the_pairing(pairing_clock, proxy, during_write):
+    client = DroppingClient(
+        [_pairing_required(), _pairing_confirmed()],
+        drop_at=3,
+        proxy=proxy,
+        during_write=during_write,
+    )
+    with patch.object(transport, "_connect", _connects(client)):
+        result = await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert result.appliance_id == bytes(range(16)).hex()
+
+
+async def test_link_lost_before_setup_can_watch_it_reconnects(pairing_clock):
+    """A local link can drop while the service list settles, before it is returned."""
+    dead = DroppingClient([], drop_at=0, proxy=False)
+    dead.is_connected = False
+    fresh = FakeClient([_pairing_required(), _pairing_confirmed()])
+    with patch.object(transport, "_connect", _connects(dead, fresh)):
+        result = await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert result.appliance_id == bytes(range(16)).hex()
+    assert dead.disconnected
+
+
+async def test_link_lost_with_the_greeting_reply_queued_reconnects(pairing_clock):
+    dropped = DroppingClient([], drop_at=1)
+    drop = dropped._drop
+
+    def reply_then_drop():
+        dropped.callbacks[transport.RESPONSE_UUID](None, bytearray(_pairing_required()))
+        drop()
+
+    dropped._drop = reply_then_drop
+    fresh = FakeClient([_pairing_required(), _pairing_confirmed()])
+    events = []
+    with patch.object(transport, "_connect", _connects(dropped, fresh)):
+        await transport.async_pair(
+            SimpleNamespace(), ADDRESS, IDENTITY, progress_callback=events.append
+        )
+    assert dropped.commands == 1
+    assert events.count(SupportEvent.REQUESTED) == 1
+
+
+@pytest.mark.parametrize("greeting", [True, False])
+async def test_link_lost_after_an_unusable_reply_keeps_its_frame_evidence(pairing_clock, greeting):
+    frame = _opaque_saber_greeting()
+    clients = [
+        DroppingClient([] if greeting else [_pairing_required()], drop_at=1 if greeting else 2)
+        for _ in range(3 if greeting else 1)
+    ]
+
+    def replying(client, drop):
+        def reply_then_drop():
+            client.callbacks[transport.RESPONSE_UUID](None, bytearray(frame))
+            drop()
+
+        return reply_then_drop
+
+    for client in clients:
+        client._drop = replying(client, client._drop)
+    with patch.object(transport, "_connect", _connects(*clients)):
+        with pytest.raises(
+            transport.WeberBluetoothError, match="closed the Bluetooth connection"
+        ) as caught:
+            await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert caught.value.frame_summary.received_bytes == len(frame)
+
+
+@pytest.mark.parametrize("command", [1, 2, 3])
+async def test_write_error_on_a_live_link_is_not_called_a_disconnect(pairing_clock, command):
+    client = FakeClient([_pairing_required(), _pairing_confirmed()])
+    write, count = client.write_gatt_char, 0
+
+    async def failing(uuid, data, response=True):
+        nonlocal count
+        count += uuid == transport.COMMAND_UUID
+        if count == command and uuid == transport.COMMAND_UUID:
+            raise BleakError("write refused")
+        await write(uuid, data, response)
+
+    client.write_gatt_char = failing
+    with patch.object(transport, "_connect", AsyncMock(return_value=client)):
+        with pytest.raises(BleakError, match="write refused"):
             await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
     assert client.disconnected
 

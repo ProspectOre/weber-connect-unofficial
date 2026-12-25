@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.4.0rc2 — Steadier pairing
+
+3.4.0rc1 plus a fix for pairing when the Bluetooth connection drops. Tested in
+simulation, not yet on a real device.
+
+- If the connection drops before the device is asked for approval, setup reconnects
+  by itself.
+- If it drops after that, setup stops at once and says the device disconnected. Before,
+  it could wait out the full minute or say the Bluetooth services had changed.
+- If it drops just after you approve, setup keeps the approval and goes on to the
+  Weber Cloud check.
+- Setup now says to be at the device before you start, because you have 60 seconds
+  to approve.
+
 ## 3.4.0rc1 — Optional controls
 
 Home Assistant still only reads unless you allow more. Open the integration's settings

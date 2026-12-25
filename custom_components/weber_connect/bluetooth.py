@@ -84,6 +84,17 @@ class _IncompleteGattServices(WeberBluetoothError):
     """The appliance service is visible but its mandatory channels are missing."""
 
 
+class _LinkLostError(WeberBluetoothError):
+    """The controller dropped the connection that was in use.
+
+    ``frame_summary`` describes the last reply that could not be used, if any.
+    """
+
+    def __init__(self, frame_summary: BluetoothFrameSummary | None = None) -> None:
+        super().__init__("The appliance closed the Bluetooth connection before it answered.")
+        self.frame_summary = frame_summary
+
+
 class WeberBluetoothTelemetryError(WeberBluetoothError):
     """An unauthenticated status frame appeared on the setup-only channel."""
 
@@ -500,6 +511,9 @@ class _LinkWatch:
 
     def bind(self, client: BleakClientWithServiceCache) -> BleakClientWithServiceCache:
         self._client = client
+        # The link can already be gone, and its callback came before this call.
+        if not client.is_connected:
+            self.lost.set()
         return client
 
     def __call__(self, client: BleakClient) -> None:
@@ -703,7 +717,7 @@ class GattResponseChannel:
             await asyncio.gather(read, lost, return_exceptions=True)
         if read in done:
             return read.result()
-        raise self._link_lost_error()
+        raise _LinkLostError
 
     async def _read(self) -> bytes | None:
         try:
@@ -716,15 +730,9 @@ class GattResponseChannel:
             _LOGGER.debug("Weber response read gave no answer yet", exc_info=True)
             return None
 
-    @staticmethod
-    def _link_lost_error() -> WeberBluetoothError:
-        return WeberBluetoothError(
-            "The appliance closed the Bluetooth connection before it answered."
-        )
-
     def _raise_if_link_lost(self) -> None:
         if self._link_lost.is_set():
-            raise self._link_lost_error()
+            raise _LinkLostError
 
     async def _next_notification(self) -> bytes:
         """Wait for a notification, ending at once if the link drops first."""
@@ -861,6 +869,8 @@ async def async_pair(
     pairing_replies: asyncio.Queue[bytes] = asyncio.Queue(maxsize=MAX_PAIRING_NOTIFICATIONS)
     last_polled_response = b""
     response_can_read = False
+    watch = _LinkWatch()
+    unusable_reply: BluetoothFrameSummary | None = None
 
     async def send_greeting(link: BleakClientWithServiceCache, sequence: int, version: int) -> None:
         greeting = build_command_frame(
@@ -874,20 +884,98 @@ async def async_pair(
         if progress_callback is not None:
             progress_callback(SupportEvent.HANDSHAKE)
 
+    async def poll_response(link: BleakClientWithServiceCache, timeout: float) -> bytes | None:
+        nonlocal last_polled_response
+        deadline = asyncio.get_running_loop().time() + timeout
+        while asyncio.get_running_loop().time() < deadline:
+            try:
+                queued = pairing_replies.get_nowait()
+            except asyncio.QueueEmpty:
+                try:
+                    queued = replies.get_nowait()
+                except asyncio.QueueEmpty:
+                    queued = b""
+            if queued:
+                return queued
+            if watch.lost.is_set():
+                raise _LinkLostError(unusable_reply)
+            value = b""
+            if response_can_read:
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        value = bytes(await link.read_gatt_char(RESPONSE_UUID))
+                except Exception:
+                    value = b""
+            if value and value != last_polled_response:
+                last_polled_response = value
+                return value
+            await asyncio.sleep(min(0.25, max(0.0, deadline - asyncio.get_running_loop().time())))
+        return None
+
+    async def negotiate(link: BleakClientWithServiceCache) -> tuple[int, int]:
+        """Greet the controller and agree on a message version."""
+
+        nonlocal unusable_reply
+        version = initial_version
+        sequence = 1
+        unsupported_greeting: _UnsupportedSaberResponse | None = None
+        for attempt in range(3):
+            if attempt:
+                await send_greeting(link, sequence, version)
+            sequence += 1
+            greeting_deadline = asyncio.get_running_loop().time() + HANDSHAKE_RESPONSE_TIMEOUT
+            while reply := await poll_response(
+                link, greeting_deadline - asyncio.get_running_loop().time()
+            ):
+                try:
+                    type_value, parsed = _pairing_payload(reply)
+                except _UnsupportedSaberResponse as exc:
+                    # A decodable greeting can still arrive in this response window.
+                    unsupported_greeting = exc
+                    unusable_reply = exc.frame_summary
+                except WeberBluetoothTelemetryError:
+                    _LOGGER.warning("Ignored unauthenticated telemetry during Weber pairing")
+                else:
+                    unsupported_greeting = unusable_reply = None
+                    break
+            else:
+                continue
+            if type_value in {0xF1, 0xF2}:
+                return version, sequence
+            if (
+                isinstance(parsed, dict)
+                and parsed.get("kind") == "error"
+                and parsed.get("error_type") == "UNSUPPORTED_MESSAGE_VERSION"
+            ):
+                decoded = _decoded(reply)
+                candidate = (decoded.get("envelope") or {}).get("body_plain_candidate") or {}
+                candidate_version = candidate.get("message_version")
+                if isinstance(candidate_version, int):
+                    version = candidate_version
+        else:
+            if unsupported_greeting is not None:
+                raise unsupported_greeting
+        return version, sequence
+
     # A hub that has just restarted can advertise before its complete GATT
     # table is available through a proxy. Reconnect before asking the user for
     # approval; no pairing request has reached the hub at this point.
     client: BleakClientWithServiceCache | None = None
     try:
-        last_service_error: BleakCharacteristicNotFoundError | _IncompleteGattServices | None = None
+        setup_error: Exception | None = None
         for service_attempt in range(3):
-            client = await _connect(
-                hass,
-                address,
-                max_attempts=3,
-                use_services_cache=False,
-                connection_callback=connection_callback,
-                service_list_callback=service_list_callback,
+            watch = _LinkWatch()
+            last_polled_response = b""
+            client = watch.bind(
+                await _connect(
+                    hass,
+                    address,
+                    max_attempts=3,
+                    use_services_cache=False,
+                    disconnected_callback=watch,
+                    connection_callback=connection_callback,
+                    service_list_callback=service_list_callback,
+                )
             )
             try:
                 # COMMAND and RESPONSE carry the pairing exchange. A built-in
@@ -942,92 +1030,39 @@ async def async_pair(
                 # The first command write can expose a stale handle even when
                 # discovery returned the complete table. Retry before approval.
                 await send_greeting(client, 1, initial_version)
-            except (BleakCharacteristicNotFoundError, _IncompleteGattServices) as exc:
-                last_service_error = exc
-                await _clear_gatt_cache(client)
+                version, sequence = await negotiate(client)
+                # A reply queued before a drop still completes the greeting.
+                if watch.lost.is_set():
+                    raise _LinkLostError(unusable_reply)
+            except (BleakError, TimeoutError, _IncompleteGattServices, _LinkLostError) as exc:
+                # A proxy empties its service list when the link drops, so a
+                # drop looks like missing services. Trust the link state first.
+                if watch.lost.is_set():
+                    setup_error = _LinkLostError(unusable_reply)
+                elif isinstance(exc, BleakCharacteristicNotFoundError | _IncompleteGattServices):
+                    setup_error = exc
+                    await _clear_gatt_cache(client)
+                else:
+                    raise
                 await _safe_disconnect(client)
                 client = None
                 if service_attempt == 2:
                     continue
                 _LOGGER.debug(
-                    "Weber pairing services were incomplete; reconnecting (%s/3)",
+                    "Weber pairing setup was interrupted; reconnecting (%s/3): %s",
                     service_attempt + 1,
+                    setup_error,
                 )
                 await asyncio.sleep(float(service_attempt + 1))
                 continue
             break
         else:
+            if isinstance(setup_error, _LinkLostError):
+                raise setup_error
             raise WeberBluetoothError(
                 "The hub connected, but its Bluetooth services were not ready. "
                 "Wake the hub and try pairing again."
-            ) from last_service_error
-
-        async def poll_response(timeout: float) -> bytes | None:
-            nonlocal last_polled_response
-            deadline = asyncio.get_running_loop().time() + timeout
-            while asyncio.get_running_loop().time() < deadline:
-                try:
-                    queued = pairing_replies.get_nowait()
-                except asyncio.QueueEmpty:
-                    try:
-                        queued = replies.get_nowait()
-                    except asyncio.QueueEmpty:
-                        queued = b""
-                if queued:
-                    return queued
-                value = b""
-                if response_can_read:
-                    try:
-                        async with asyncio.timeout_at(deadline):
-                            value = bytes(await client.read_gatt_char(RESPONSE_UUID))
-                    except Exception:
-                        value = b""
-                if value and value != last_polled_response:
-                    last_polled_response = value
-                    return value
-                await asyncio.sleep(
-                    min(0.25, max(0.0, deadline - asyncio.get_running_loop().time()))
-                )
-            return None
-
-        version = initial_version
-        sequence = 1
-        unsupported_greeting: _UnsupportedSaberResponse | None = None
-        for attempt in range(3):
-            if attempt:
-                await send_greeting(client, sequence, version)
-            sequence += 1
-            greeting_deadline = asyncio.get_running_loop().time() + HANDSHAKE_RESPONSE_TIMEOUT
-            while reply := await poll_response(
-                greeting_deadline - asyncio.get_running_loop().time()
-            ):
-                try:
-                    type_value, parsed = _pairing_payload(reply)
-                except _UnsupportedSaberResponse as exc:
-                    # A decodable greeting can still arrive in this response window.
-                    unsupported_greeting = exc
-                except WeberBluetoothTelemetryError:
-                    _LOGGER.warning("Ignored unauthenticated telemetry during Weber pairing")
-                else:
-                    unsupported_greeting = None
-                    break
-            else:
-                continue
-            if type_value in {0xF1, 0xF2}:
-                break
-            if (
-                isinstance(parsed, dict)
-                and parsed.get("kind") == "error"
-                and parsed.get("error_type") == "UNSUPPORTED_MESSAGE_VERSION"
-            ):
-                decoded = _decoded(reply)
-                candidate = (decoded.get("envelope") or {}).get("body_plain_candidate") or {}
-                candidate_version = candidate.get("message_version")
-                if isinstance(candidate_version, int):
-                    version = candidate_version
-        else:
-            if unsupported_greeting is not None:
-                raise unsupported_greeting
+            ) from setup_error
 
         pairing_body = build_pairing_body(
             identity.companion_id,
@@ -1044,7 +1079,9 @@ async def async_pair(
         pairing_payload: dict[str, Any] | None = None
         unsupported_reply: _UnsupportedSaberResponse | None = None
         while asyncio.get_running_loop().time() < deadline:
-            reply = await poll_response(min(2.0, deadline - asyncio.get_running_loop().time()))
+            reply = await poll_response(
+                client, min(2.0, deadline - asyncio.get_running_loop().time())
+            )
             if reply is None:
                 continue
             try:
@@ -1053,6 +1090,7 @@ async def async_pair(
                 # This frame does not establish a pairing outcome. A usable
                 # response can still arrive within the same approval window.
                 unsupported_reply = exc
+                unusable_reply = exc.frame_summary
                 continue
             except WeberBluetoothTelemetryError:
                 _LOGGER.warning("Ignored unauthenticated telemetry during Weber pairing")
@@ -1082,21 +1120,32 @@ async def async_pair(
             0x70,
             build_handshake_body(identity.companion_id, secrets.token_bytes(32)),
         )
-        async with asyncio.timeout(CONNECTION_TIMEOUT):
-            await client.write_gatt_char(COMMAND_UUID, post_pair, response=True)
-        await poll_response(5.0)
+        try:
+            async with asyncio.timeout(CONNECTION_TIMEOUT):
+                await client.write_gatt_char(COMMAND_UUID, post_pair, response=True)
+            await poll_response(client, 5.0)
+        except BleakError, TimeoutError, _LinkLostError:
+            # The controller has already confirmed. The cloud check that follows
+            # decides whether this pairing works, so do not ask for approval again.
+            if not watch.lost.is_set():
+                raise
+            _LOGGER.debug("The controller disconnected after it confirmed pairing")
         return PairingResult(
             message_version=version,
             appliance_id=appliance_id,
         )
-    except BleakCharacteristicNotFoundError as exc:
+    except (BleakError, TimeoutError) as exc:
+        if watch.lost.is_set():
+            raise _LinkLostError(unusable_reply) from exc
+        if isinstance(exc, TimeoutError):
+            raise WeberBluetoothError(
+                "A Bluetooth operation timed out during pairing. Wake the hub and try again."
+            ) from exc
+        if not isinstance(exc, BleakCharacteristicNotFoundError):
+            raise
         raise WeberBluetoothError(
             "The hub's Bluetooth services changed during pairing. "
             "Wake the hub and try pairing again."
-        ) from exc
-    except TimeoutError as exc:
-        raise WeberBluetoothError(
-            "A Bluetooth operation timed out during pairing. Wake the hub and try again."
         ) from exc
     finally:
         # Disconnecting a Bleak client also removes its notification callbacks.

@@ -86,6 +86,7 @@ def gatt_connection(
         )
 
     return SimpleNamespace(
+        is_connected=True,
         services=SimpleNamespace(services=services, get_characteristic=get_characteristic),
         start_notify=AsyncMock(),
         write_gatt_char=AsyncMock(),
