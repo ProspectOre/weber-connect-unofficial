@@ -338,7 +338,7 @@ FUEL_LEVELS = {
     5: "low",
 }
 
-HEATING_STATES = {
+HEATING_STATES: dict[int | None, str] = {
     0: "at_temperature",
     1: "heating",
     2: "cooling",

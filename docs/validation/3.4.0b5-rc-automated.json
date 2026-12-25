@@ -2,7 +2,7 @@
   "candidate": "3.4.0b5",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-25",
-  "runtime_sha256": "64c47ce5573ee79ba4eedfad0ffd56d9867f311da9801ba64cb8305ac6c6f0c6",
+  "runtime_sha256": "6d4d10f8f2ef74efa9d19dd309f0098ae758c869fe0965c8ce806450c76da845",
   "change": "Since 3.4.0b4: the grill temperature is the one the device displays in its unit, a grill that isn't cooking has no target, a refused request no longer counts as a failed connection, a refusal that names an older message version is followed at once, pairing does the same and keeps waiting for approval after other errors, extra bytes in a SiLabs frame are ignored, values of 255 bytes or more are read, pizza and clean modes are named, alerts that the device sends fire an event, and heating status, cleaning time, hardware problems and firmware update status are shown for devices that report them. The commands that change a device are unchanged.",
   "tests": {
     "status": "passed",
