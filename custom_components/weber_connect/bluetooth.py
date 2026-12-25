@@ -85,10 +85,14 @@ class _IncompleteGattServices(WeberBluetoothError):
 
 
 class _LinkLostError(WeberBluetoothError):
-    """The controller dropped the connection that was in use."""
+    """The controller dropped the connection that was in use.
 
-    def __init__(self) -> None:
+    ``frame_summary`` describes the last reply that could not be used, if any.
+    """
+
+    def __init__(self, frame_summary: BluetoothFrameSummary | None = None) -> None:
         super().__init__("The appliance closed the Bluetooth connection before it answered.")
+        self.frame_summary = frame_summary
 
 
 class WeberBluetoothTelemetryError(WeberBluetoothError):
@@ -507,6 +511,9 @@ class _LinkWatch:
 
     def bind(self, client: BleakClientWithServiceCache) -> BleakClientWithServiceCache:
         self._client = client
+        # The link can already be gone, and its callback came before this call.
+        if not client.is_connected:
+            self.lost.set()
         return client
 
     def __call__(self, client: BleakClient) -> None:
@@ -863,6 +870,7 @@ async def async_pair(
     last_polled_response = b""
     response_can_read = False
     watch = _LinkWatch()
+    unusable_reply: BluetoothFrameSummary | None = None
 
     async def send_greeting(link: BleakClientWithServiceCache, sequence: int, version: int) -> None:
         greeting = build_command_frame(
@@ -890,7 +898,7 @@ async def async_pair(
             if queued:
                 return queued
             if watch.lost.is_set():
-                raise _LinkLostError
+                raise _LinkLostError(unusable_reply)
             value = b""
             if response_can_read:
                 try:
@@ -907,6 +915,7 @@ async def async_pair(
     async def negotiate(link: BleakClientWithServiceCache) -> tuple[int, int]:
         """Greet the controller and agree on a message version."""
 
+        nonlocal unusable_reply
         version = initial_version
         sequence = 1
         unsupported_greeting: _UnsupportedSaberResponse | None = None
@@ -923,10 +932,11 @@ async def async_pair(
                 except _UnsupportedSaberResponse as exc:
                     # A decodable greeting can still arrive in this response window.
                     unsupported_greeting = exc
+                    unusable_reply = exc.frame_summary
                 except WeberBluetoothTelemetryError:
                     _LOGGER.warning("Ignored unauthenticated telemetry during Weber pairing")
                 else:
-                    unsupported_greeting = None
+                    unsupported_greeting = unusable_reply = None
                     break
             else:
                 continue
@@ -1021,11 +1031,14 @@ async def async_pair(
                 # discovery returned the complete table. Retry before approval.
                 await send_greeting(client, 1, initial_version)
                 version, sequence = await negotiate(client)
+                # A reply queued before a drop still completes the greeting.
+                if watch.lost.is_set():
+                    raise _LinkLostError(unusable_reply)
             except (BleakError, TimeoutError, _IncompleteGattServices, _LinkLostError) as exc:
                 # A proxy empties its service list when the link drops, so a
                 # drop looks like missing services. Trust the link state first.
                 if watch.lost.is_set():
-                    setup_error = _LinkLostError()
+                    setup_error = _LinkLostError(unusable_reply)
                 elif isinstance(exc, BleakCharacteristicNotFoundError | _IncompleteGattServices):
                     setup_error = exc
                     await _clear_gatt_cache(client)
@@ -1077,6 +1090,7 @@ async def async_pair(
                 # This frame does not establish a pairing outcome. A usable
                 # response can still arrive within the same approval window.
                 unsupported_reply = exc
+                unusable_reply = exc.frame_summary
                 continue
             except WeberBluetoothTelemetryError:
                 _LOGGER.warning("Ignored unauthenticated telemetry during Weber pairing")
@@ -1122,7 +1136,7 @@ async def async_pair(
         )
     except (BleakError, TimeoutError) as exc:
         if watch.lost.is_set():
-            raise _LinkLostError from exc
+            raise _LinkLostError(unusable_reply) from exc
         if isinstance(exc, TimeoutError):
             raise WeberBluetoothError(
                 "A Bluetooth operation timed out during pairing. Wake the hub and try again."

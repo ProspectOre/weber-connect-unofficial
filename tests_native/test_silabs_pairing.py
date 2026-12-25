@@ -338,6 +338,7 @@ class GattClient:
         self.response = SimpleNamespace(properties=properties or {"read"})
         self.command = SimpleNamespace(properties={"write"})
         self.services = SimpleNamespace(get_characteristic=self.characteristic)
+        self.is_connected = True
         self.disconnect = AsyncMock()
         self.callback = None
         self.start_notify = AsyncMock(side_effect=self.subscribe)

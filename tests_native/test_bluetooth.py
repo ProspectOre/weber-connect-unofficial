@@ -1376,6 +1376,61 @@ async def test_link_lost_after_confirmation_keeps_the_pairing(pairing_clock, pro
     assert result.appliance_id == bytes(range(16)).hex()
 
 
+async def test_link_lost_before_setup_can_watch_it_reconnects(pairing_clock):
+    """A local link can drop while the service list settles, before it is returned."""
+    dead = DroppingClient([], drop_at=0, proxy=False)
+    dead.is_connected = False
+    fresh = FakeClient([_pairing_required(), _pairing_confirmed()])
+    with patch.object(transport, "_connect", _connects(dead, fresh)):
+        result = await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert result.appliance_id == bytes(range(16)).hex()
+    assert dead.disconnected
+
+
+async def test_link_lost_with_the_greeting_reply_queued_reconnects(pairing_clock):
+    dropped = DroppingClient([], drop_at=1)
+    drop = dropped._drop
+
+    def reply_then_drop():
+        dropped.callbacks[transport.RESPONSE_UUID](None, bytearray(_pairing_required()))
+        drop()
+
+    dropped._drop = reply_then_drop
+    fresh = FakeClient([_pairing_required(), _pairing_confirmed()])
+    events = []
+    with patch.object(transport, "_connect", _connects(dropped, fresh)):
+        await transport.async_pair(
+            SimpleNamespace(), ADDRESS, IDENTITY, progress_callback=events.append
+        )
+    assert dropped.commands == 1
+    assert events.count(SupportEvent.REQUESTED) == 1
+
+
+@pytest.mark.parametrize("greeting", [True, False])
+async def test_link_lost_after_an_unusable_reply_keeps_its_frame_evidence(pairing_clock, greeting):
+    frame = _opaque_saber_greeting()
+    clients = [
+        DroppingClient([] if greeting else [_pairing_required()], drop_at=1 if greeting else 2)
+        for _ in range(3 if greeting else 1)
+    ]
+
+    def replying(client, drop):
+        def reply_then_drop():
+            client.callbacks[transport.RESPONSE_UUID](None, bytearray(frame))
+            drop()
+
+        return reply_then_drop
+
+    for client in clients:
+        client._drop = replying(client, client._drop)
+    with patch.object(transport, "_connect", _connects(*clients)):
+        with pytest.raises(
+            transport.WeberBluetoothError, match="closed the Bluetooth connection"
+        ) as caught:
+            await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert caught.value.frame_summary.received_bytes == len(frame)
+
+
 @pytest.mark.parametrize("command", [1, 2, 3])
 async def test_write_error_on_a_live_link_is_not_called_a_disconnect(pairing_clock, command):
     client = FakeClient([_pairing_required(), _pairing_confirmed()])
