@@ -54,13 +54,16 @@ FREE_SESSION_STATES = frozenset({"IDLE", "PROBED"})
 # What the device reports once a target or timer has started. A plan that was only
 # stored does not count.
 RUNNING_SESSION_STATES = frozenset({"ACTIVE", "ACTIVE_FIXED"})
-# A real Hub has taken 15 seconds to report a change.
-CONFIRM_TIMEOUT = 30.0
+# A real Hub has taken 18 seconds to report a change.
+CONFIRM_TIMEOUT = 45.0
 CONFIRM_READ_INTERVAL = 3.0
-FRESH_REPORT_TIMEOUT = 10.0
+# A Hub can take four or five seconds over each message and lose commands when more arrive
+# than it can handle. Give each read this long to be answered before the next.
+ANSWER_TIMEOUT = 10.0
+FRESH_REPORT_TIMEOUT = 20.0
 # Errors name no request, and one change can draw several. Treat any that arrive
 # this soon after a command as answers to it. Keep this longer than CONFIRM_TIMEOUT.
-COMMAND_ERROR_WINDOW = 35.0
+COMMAND_ERROR_WINDOW = 50.0
 TIMER_TOLERANCE_S = 5
 LIGHT_REFUSAL_WAIT = 2.0
 # How long a prepared shutdown, grill temperature or burner change can be confirmed.
@@ -221,6 +224,7 @@ class CookControls:
         self._report: CookReport | None = None
         self._report_at = 0.0
         self._waiting: tuple[Source, Match, asyncio.Future[bool]] | None = None
+        self._answered = asyncio.Event()
         self._next_report: tuple[Source, Match, asyncio.Future[CookReport | None]] | None = None
         self._errors_expected_until = 0.0
         self.reported_limits: tuple[TemperatureLimits, ...] = ()
@@ -233,6 +237,12 @@ class CookControls:
         self.confirmed_changes = 0
         self.unconfirmed_changes = 0
         self.unsent_changes = 0
+
+    @property
+    def changing(self) -> bool:
+        """Whether a change is running, so that other reads can wait for it."""
+
+        return self._lock.locked()
 
     # Called by the connection that receives the Hub's messages.
 
@@ -255,8 +265,10 @@ class CookControls:
                 self._deliver(report)
         if self._waiting is not None:
             wanted, matches, _finished = self._waiting
-            if source is wanted and matches(report):
-                self._finish(True)
+            if source is wanted:
+                self._answered.set()
+                if matches(report):
+                    self._finish(True)
 
     def receive_error(self) -> bool:
         """End a waiting change. Return False if the error answers a read.
@@ -285,6 +297,7 @@ class CookControls:
     def _finish(self, confirmed: bool) -> None:
         if self._waiting is not None and not self._waiting[2].done():
             self._waiting[2].set_result(confirmed)
+            self._answered.set()
 
     def permits(self, command: CookCommand) -> bool:
         """Whether the user's choice and the device's own reports allow a command."""
@@ -688,8 +701,10 @@ class CookControls:
         self._next_report = (source, accepts, received)
         try:
             async with asyncio.timeout(FRESH_REPORT_TIMEOUT):
-                await self._async_request(source)
-                report = await received
+                while not received.done():
+                    await self._async_request(source)
+                    await asyncio.wait({received}, timeout=ANSWER_TIMEOUT)
+            report = received.result()
         except Exception as exc:
             raise CookControlError(failure) from exc
         finally:
@@ -739,7 +754,11 @@ class CookControls:
                         nothing_sent = number == 0
                         raise
                 while not finished.done():
+                    self._answered.clear()
                     await self._async_request(source)
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout(ANSWER_TIMEOUT):
+                            await self._answered.wait()
                     await asyncio.wait({finished}, timeout=self._read_interval)
             confirmed = finished.result()
         except Exception as exc:

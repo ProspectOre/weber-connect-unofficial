@@ -512,7 +512,7 @@ def test_an_ignored_command_is_unconfirmed_and_never_resent():
     async def scenario(session):
         started = asyncio.get_running_loop().time()
         await refused(session.controls.async_start_timer(0, 5), "not_confirmed")
-        assert asyncio.get_running_loop().time() - started == pytest.approx(30)
+        assert asyncio.get_running_loop().time() - started == pytest.approx(45)
         assert session.controls.unconfirmed_changes == 1
         await asyncio.sleep(60)
 
@@ -597,7 +597,7 @@ def test_an_error_long_after_a_change_is_a_reading_failure_again():
 
     async def scenario(session):
         await session.controls.async_start_timer(0, 5)
-        await asyncio.sleep(36)
+        await asyncio.sleep(51)
         hub.push(0x87)
         await asyncio.sleep(0.1)
 
@@ -767,25 +767,50 @@ def test_a_closed_socket_refuses_a_settings_read():
     simulate(hub, scenario, errors=["Weber Cloud connection failed (TimeoutError): offline"])
 
 
-def test_a_settings_read_never_opens_a_second_socket():
-    hub = SimulatedHub()
+class SlowHub(SimulatedHub):
+    """A Hub that takes four seconds over each message and drops what it cannot hold."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.inbox: asyncio.Queue[bytes] = asyncio.Queue(maxsize=3)
+        self.dropped: list[int] = []
+
+    async def send(self, data: bytes) -> None:
+        try:
+            self.inbox.put_nowait(data)
+        except asyncio.QueueFull:
+            self.dropped.append(socket.decode_routed_message(data).type_value)
+
+    async def work(self) -> None:
+        while True:
+            data = await self.inbox.get()
+            await asyncio.sleep(4)
+            await super().send(data)
+
+
+def test_a_slow_hub_confirms_every_change_and_loses_no_message():
+    hub = SlowHub()
 
     async def scenario(session):
-        original = hub.send
-
-        async def closes_after_the_first_read(data):
-            await original(data)
-            session._connection = None
-
-        with (
-            patch.object(hub, "send", closes_after_the_first_read),
-            patch.object(session, "_async_connect", AsyncMock()) as connect,
-        ):
-            before = len(hub.reads)
-            await session.async_request_settings_report()
-        connect.assert_not_awaited()
-        assert hub.reads[before:] == [0x07, 0x05]
-        session._connection = hub
+        controls = session.controls
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(60)
+        hub.dropped.clear()  # A new connection asks for everything twice.
+        for name in ("Patio", "Hub"):
+            await controls.async_set_display_name(name)
+        for unit in ("fahrenheit", "celsius"):
+            await controls.async_set_temperature_unit(unit)
+        await controls.async_start_timer(0, 5)
+        await controls.async_cancel_timer(0)
+        await controls.async_set_probe_target(0, 60)
+        await controls.async_clear_probe_target(0)
+        assert (controls.confirmed_changes, controls.unconfirmed_changes) == (8, 0)
+        assert hub.dropped == []
+        assert not controls.changing
+        reads = len(hub.reads)
+        await asyncio.sleep(60)
+        assert 0x07 in hub.reads[reads:]  # Normal reading goes on afterwards.
+        worker.cancel()
 
     simulate(hub, scenario)
 
@@ -1054,8 +1079,9 @@ def test_a_grill_temperature_needs_a_recent_choice_each_time():
     assert kinds(hub) == [0x0C]
 
 
+@pytest.mark.parametrize("change", ["burner", "grill"])
 @pytest.mark.parametrize("clock", ["repeated", "missing"])
-def test_heat_is_never_changed_on_a_report_that_may_be_old(clock):
+def test_heat_is_never_changed_on_a_report_that_may_be_old(clock, change):
     """The grill's own clock must show that it made the report after the last one."""
 
     hub = simulated_grill(mode=MANUAL_MODE)
@@ -1072,9 +1098,12 @@ def test_heat_is_never_changed_on_a_report_that_may_be_old(clock):
             original(kind, payload)
 
         with patch.object(hub, "push", push):
-            await refused(change_burner(session, 0, 6), "report_age_unknown")
-            hub.mode, hub.grill_target = GRILL_MODE, 1200
-            await refused(change_grill(session, 150), "report_age_unknown")
+            if change == "burner":
+                attempt = change_burner(session, 0, 6)
+            else:
+                hub.mode, hub.grill_target = GRILL_MODE, 1200
+                attempt = change_grill(session, 150)
+            await refused(attempt, "report_age_unknown")
 
     simulate(hub, scenario, **OVERRIDE)
     assert hub.commands == []

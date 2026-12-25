@@ -57,6 +57,9 @@ Home Assistant retains no credential after the flow is discarded.
   for appliance status every 10 seconds, and for cook status only when no cook
   report has arrived for 10 seconds, because some hubs push reports and others
   only answer.
+- A real hub has taken four to five seconds over each message and lost commands when
+  more arrived. While a control runs, stop asking for appliance status. Repeat a
+  control's read only once it is answered, or after 10 seconds.
 - Replace the socket only when it fails, when a request cannot be sent, or when
   the bearer token is about to expire. A silent hub is not a failed socket: its
   pings detect a dead connection, and the hub can still push a report through it.

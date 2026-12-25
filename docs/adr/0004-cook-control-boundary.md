@@ -92,9 +92,11 @@ A burner command carries the level of every main burner, so all of them must be 
   then drops it.
 - If the connection refuses a command before writing it, Home Assistant says that nothing
   was sent and counts it apart from unconfirmed changes.
-- Only a later report that shows the change counts as success. After 30
+- Only a later report that shows the change counts as success. After 45
   seconds, a controller error or a closed socket, Home Assistant reports that the
   change was not confirmed. If an old target was already removed, it says so.
+- While a change runs, Home Assistant waits for each answer before it asks again. A real
+  Hub that was answering slowly lost commands when it was asked faster than that.
 - Replacing a target removes the old one, waits for the Hub to show that it is
   gone, then sends and starts the new one.
 - Targets stay within the probe limits the controller reports, or 60 to 220 °F
