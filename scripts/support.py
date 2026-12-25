@@ -51,7 +51,10 @@ IMPLEMENTATION_STATUSES = {
     "qualification_required",
     "not_supported",
 }
-CANDIDATE_STATUSES = {"pending_hardware_validation"}
+PENDING = "pending_hardware_validation"
+ACCEPTED = "physical_acceptance_complete"
+# The release checks run on the maintainer's Hub, so only its family can pass them.
+ACCEPTANCE_FAMILY = "connect_smart_grilling_hub"
 OBSERVATION_KINDS = {"community_verified", "maintainer_verified"}
 STAGES = {
     "discovery",
@@ -151,12 +154,18 @@ def validate_registry(registry: dict[str, Any], root: Path = ROOT) -> None:
     if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:rc\d+)?", version):
         raise SupportError("current_candidate.version must be an exact version")
     publication = candidate["publication_status"]
-    if publication not in ("unpublished", "published_beta"):
-        raise SupportError("Candidate publication status must be unpublished or published_beta")
+    if publication not in ("unpublished", "published_beta", "published_stable"):
+        raise SupportError(
+            "Candidate publication status must be unpublished, published_beta or published_stable"
+        )
     if publication == "published_beta" and not re.fullmatch(r"\d+\.\d+\.\d+rc[1-9]\d*", version):
         raise SupportError("A published beta must use an exact release-candidate version")
-    if candidate["hardware_status"] != "pending_hardware_validation":
-        raise SupportError("Current candidate hardware status must remain pending")
+    stable = "rc" not in version
+    if publication == "published_stable" and not stable:
+        raise SupportError("A published stable release must not use a release-candidate version")
+    expected_status = ACCEPTED if stable else PENDING
+    if candidate["hardware_status"] != expected_status:
+        raise SupportError(f"Current candidate hardware status must be {expected_status}")
     receipts = candidate["receipts"]
     _expect_keys(
         receipts,
@@ -184,8 +193,8 @@ def validate_registry(registry: dict[str, Any], root: Path = ROOT) -> None:
             raise SupportError("Candidate receipts do not match the current runtime fingerprint")
     if version not in readiness:
         raise SupportError("Readiness document does not refer to the current candidate")
-    if physical.get("status") != "pending_hardware_validation" or physical.get("verified"):
-        raise SupportError("Current candidate physical receipt is not pending and empty")
+    if physical.get("status") != expected_status or bool(physical.get("verified")) != stable:
+        raise SupportError("Current candidate physical receipt does not match its hardware status")
 
     families = registry["product_families"]
     if not isinstance(families, list):
@@ -209,7 +218,8 @@ def validate_registry(registry: dict[str, Any], root: Path = ROOT) -> None:
             raise SupportError("Product family IDs must be unique strings")
         if family["implementation_status"] not in IMPLEMENTATION_STATUSES:
             raise SupportError(f"Invalid implementation status for {family_id}")
-        if family["candidate_status"] not in CANDIDATE_STATUSES:
+        family_status = expected_status if family_id == ACCEPTANCE_FAMILY else PENDING
+        if family["candidate_status"] != family_status:
             raise SupportError(f"Invalid candidate status for {family_id}")
         if family["candidate_receipt"] != receipts["physical"]:
             raise SupportError(f"Candidate receipt mismatch for {family_id}")
@@ -306,7 +316,7 @@ def validate_registry(registry: dict[str, Any], root: Path = ROOT) -> None:
                         raise SupportError(f"Receipt does not verify {stage} for {observation_id}")
 
         if release == version and (
-            publication != "published_beta"
+            publication == "unpublished"
             or observation["verification_kind"] != "community_verified"
             or not any(
                 reference["kind"] == "url"
@@ -319,7 +329,7 @@ def validate_registry(registry: dict[str, Any], root: Path = ROOT) -> None:
             )
         ):
             raise SupportError(
-                "Current beta observations require a published beta and a reporter comment"
+                "Current release observations require a published build and a reporter comment"
             )
 
     feedback = registry["feedback"]
@@ -376,15 +386,22 @@ def render_markdown(registry: dict[str, Any], root: Path = ROOT) -> str:
     candidate = registry["current_candidate"]
     receipts = candidate["receipts"]
     version = candidate["version"]
-    build = (
-        f"Published beta [{version}]({RELEASES_URL}/tag/v{version})"
-        if candidate["publication_status"] == "published_beta"
-        else f"Unpublished candidate **{version}**"
+    release_link = f"[{version}]({RELEASES_URL}/tag/v{version})"
+    build = {
+        "published_stable": f"Stable {release_link}",
+        "published_beta": f"Published beta {release_link}",
+        "unpublished": f"Unpublished candidate **{version}**",
+    }[candidate["publication_status"]]
+    qualification = (
+        "The original Connect Smart Grilling Hub passed the release checks. "
+        "Other product lines have not completed them."
+        if candidate["hardware_status"] == ACCEPTED
+        else "Full hardware qualification is pending."
     )
     lines = [
         "# Product compatibility and hardware observations",
         "",
-        f"{build}. Full hardware qualification is pending.",
+        f"{build}. {qualification}",
         "",
         f"Use the [latest stable release]({RELEASES_URL}/latest) for everyday use. See the [hardware trial guide](support/hardware-trials.md) to share a result.",
         "",
@@ -402,8 +419,9 @@ def render_markdown(registry: dict[str, Any], root: Path = ROOT) -> str:
     for family in registry["product_families"]:
         summary = family["implementation_summary"].replace("|", "\\|")
         status = family["implementation_status"].replace("_", " ").capitalize()
+        result = "Passed" if family["candidate_status"] == ACCEPTED else "Pending"
         lines.append(
-            f"| {family['name']} | **{status}.** {summary} | Pending ({_md_link(family['candidate_receipt'])}) |"
+            f"| {family['name']} | **{status}.** {summary} | {result} ({_md_link(family['candidate_receipt'])}) |"
         )
     lines.extend(
         [
@@ -596,7 +614,7 @@ def _guidance(item: dict[str, Any], stages: list[str]) -> tuple[str, str]:
     if item["is_pull_request"] and number == 71:
         return (
             "Exact candidate release, full-cook readings, fuel unknowns, cloud-gap timings, app coexistence, restart/recovery, stable IDs and a separate current-candidate trial.",
-            "Maintainer: preserve prior cook results and use the hardware trial guide to request the missing evidence on the published beta.",
+            "Maintainer: preserve prior cook results and use the hardware trial guide to request the missing evidence on the latest published release.",
         )
     if stages == ["Unclassified; manual triage required"]:
         return (

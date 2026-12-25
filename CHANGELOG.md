@@ -9,6 +9,43 @@
   change was not confirmed, check the Hub before you try again.
 - If the controls are missing for your Hub, use **Reconfigure** to pair it again.
 
+## 3.3.0
+
+3.3.0rc18 plus better recovery from cloud and pairing errors. The release checks
+ran on the original Connect Smart Grilling Hub. See the
+[results](docs/validation/3.3.0-readiness.md) and the [tested models](docs/product-compatibility.md).
+
+Changes since 3.2.2:
+
+- **Check your automations.** Time remaining and elapsed for probes, cooks and
+  timers were 1,000 times too high. They are now correct, so remove any
+  adjustment you made for the old values.
+- Support setup over the newer Bluetooth pairing used by some controllers, and
+  find controllers that advertise only a name. **Check a nearby Bluetooth
+  device** can test one that is missing from the list. Setup on a Genesis grill
+  is not confirmed yet.
+- Pairing waits longer for the hub to appear and for its Bluetooth services, and
+  its support report shows where setup stopped.
+- Show the active probe target, including low and high limits for a range.
+- When a hub goes quiet, clear its readings after 30 seconds, keep one connection
+  open and recover without a reload. The hub can still go quiet for minutes at a
+  time. In the one case checked on the Connect Smart Grilling Hub, the Weber app
+  lost it too. On a SmokeFire, a tester's app kept updating during gaps on an
+  earlier beta. The causes are not known.
+- Recover better from cloud errors. One bad message no longer closes the
+  connection, a refused sign-in token is replaced once before you are asked to
+  pair again, and when no connection can be opened, it tries again at least every
+  10 seconds.
+- On controllers with the newer Bluetooth pairing, repeat an unanswered greeting
+  up to three times, and say so when the controller needs pairing again. The
+  Connect Smart Grilling Hub does not use this pairing, so this has been tested
+  only in simulation.
+- Turn the **Last successful update** sensor off by default on new entries, because
+  it filled the device's Activity list. Existing entries keep their setting. To
+  stop the entries there, open the sensor's settings and turn off **Enabled**.
+
+The beta entries below have the details.
+
 ## 3.3.0rc18 — Quieter Activity and calmer cloud recovery
 
 - Keep one cloud connection open when a hub goes quiet, and replace it only when

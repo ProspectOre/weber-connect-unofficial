@@ -7,18 +7,19 @@ down failures. A normal cook or probe session is enough to contribute. See the
 
 ## Install or roll back
 
-- Keep your existing Home Assistant entry and named entities. You can report
-  results on stable without upgrading. Make a Home Assistant backup before
-  trying the beta.
-- To try the beta, open **Weber Connect Unofficial → Redownload** in HACS, turn
+- Keep your existing Home Assistant entry and named entities. Test the latest
+  stable release, unless the README lists an open beta. Make a Home Assistant
+  backup before updating.
+- To try an open beta, go to **Weber Connect Unofficial → Redownload** in HACS, turn
   on **Show beta versions**, and choose the current beta from
   [GitHub Releases](https://github.com/ProspectOre/weber-connect-unofficial/releases).
 - Restart Home Assistant and confirm the installed `integration_version` in
   **Settings → Devices & services → Weber Connect → Download diagnostics**.
-- To roll back, return to **Redownload**, select the
-  [latest stable release](https://github.com/ProspectOre/weber-connect-unofficial/releases/latest),
-  and restart Home Assistant. Keep entries that already worked on stable.
-  If setup used beta-only support, the device may need the beta to load.
+- To roll back, return to **Redownload**, select the version you had before, and
+  restart Home Assistant. From stable 3.3.0, that is usually
+  [3.2.2](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.2.2).
+  Keep entries that already worked on it. A device set up with support added in
+  the newer version may need that version to load.
 
 If your controller is missing from the setup list, choose **Check a nearby
 Bluetooth device** and select your own controller. Home Assistant checks its
@@ -32,9 +33,9 @@ model and firmware.
 | --- | --- | --- |
 | EP-series WiFi Thermometer, SKU 4553721 | RC14 pairing, live readings, and restart recovery passed on USB with firmware 1.4.5_200. Keep a working entry. If you are already setting up over ESPHome, share whether approval, setup, and fresh readings work. | [#59](https://github.com/ProspectOre/weber-connect-unofficial/issues/59) |
 | Searwood 600, new setup | Try discovery first. If the controller is missing, choose **Check a nearby Bluetooth device**. Report the last setup step reached and share the reviewed support report if setup stops. | [#104](https://github.com/ProspectOre/weber-connect-unofficial/issues/104) |
-| Searwood 600, existing entry | Check whether HA reconnects at power-up and updates grill and probe temperatures during a normal beta cook with the Weber app open. | [#96](https://github.com/ProspectOre/weber-connect-unofficial/issues/96) |
-| SmokeFire EX4 Gen 2 | During a normal beta cook, watch for fuel going unknown while temperatures still update, false idle, or connection gaps. | [#71](https://github.com/ProspectOre/weber-connect-unofficial/pull/71) |
-| Genesis with built-in controller | For a pending setup retry on the beta, report the model and firmware, whether the approval prompt appeared, and the last step reached. | [#65](https://github.com/ProspectOre/weber-connect-unofficial/issues/65) |
+| Searwood 600, existing entry | Check whether HA reconnects at power-up and updates grill and probe temperatures during a normal cook with the Weber app open. | [#96](https://github.com/ProspectOre/weber-connect-unofficial/issues/96) |
+| SmokeFire EX4 Gen 2 | During a normal cook on 3.3.0, watch for fuel going unknown while temperatures still update, false idle, or connection gaps. | [#71](https://github.com/ProspectOre/weber-connect-unofficial/pull/71) |
+| Genesis with built-in controller | For a setup retry on 3.3.0, report the model and firmware, whether the approval prompt appeared, and the last step reached. | [#65](https://github.com/ProspectOre/weber-connect-unofficial/issues/65) |
 | Connect Smart Grilling Hub or another model | Check fresh readings, app coexistence, and recovery after restart. If you run it for an hour, include the runtime and longest gap you observed. | [Compatibility form](https://github.com/ProspectOre/weber-connect-unofficial/issues/new?template=compatibility_report.yml) |
 
 ## What to include

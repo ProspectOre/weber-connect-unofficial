@@ -1,0 +1,52 @@
+{
+  "candidate": "3.3.0",
+  "release_channel": "stable",
+  "evidence_date": "2026-12-24",
+  "runtime_sha256": "62b8ac5a16b8e1a4387b05cf9062f76826b4e2d6660a2912b6e90df679a78b17",
+  "change": "Since 3.3.0rc18: drop and count unreadable, misrouted or malformed cloud messages without closing the socket. Replace a refused bearer token once before reporting the sign-in as rejected. Retry at least every 10 seconds when no socket can be opened, and forget earlier failures once a socket has reported for 10 seconds. Send a SiLabs greeting up to three times. The release checks now accept a stable release in the compatibility registry.",
+  "tests": {
+    "status": "passed",
+    "scope": "Full native suite on both pinned Home Assistant lanes. Counts are per lane.",
+    "required_coverage_percent": 100,
+    "passed": 952,
+    "subtests_passed": 5,
+    "combined_statement_branch_coverage_percent": 100,
+    "failed": 0,
+    "statements": 3724,
+    "branches": 1048,
+    "end_to_end": "A scripted relay drives real Home Assistant entities. A new entry registers the timestamp sensor disabled; an entry that already had it keeps it enabled. The existing recovery and reload contract still passes. Pairing runs against Bleak's own BlueZ service-list code, fed the signals in the late order."
+  },
+  "home_assistant_lanes": [
+    {
+      "homeassistant": "2026.7.2",
+      "status": "passed",
+      "scope": "full_native_suite",
+      "passed": 952,
+      "subtests_passed": 5,
+      "combined_statement_branch_coverage_percent": 100
+    },
+    {
+      "homeassistant": "2026.10.4",
+      "status": "passed",
+      "scope": "full_native_suite",
+      "passed": 952,
+      "subtests_passed": 5,
+      "combined_statement_branch_coverage_percent": 100
+    }
+  ],
+  "latest_smoke": {
+    "homeassistant": "2026.12.0",
+    "modules_imported": 26,
+    "protocol_tests_passed": 44
+  },
+  "local_gates": {
+    "ruff": "passed",
+    "ruff_format": "passed",
+    "strict_mypy": "passed",
+    "bandit": "passed",
+    "uv_lock": "passed",
+    "dependency_audit": "passed",
+    "delivery_contract": "passed",
+    "support_registry_and_render": "passed"
+  }
+}
