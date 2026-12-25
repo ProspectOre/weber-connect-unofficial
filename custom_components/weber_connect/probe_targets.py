@@ -18,6 +18,10 @@ from .state import ACTIVE_SESSION_STATES
 PROGRAM_REFRESH_SECONDS = 30.0
 PROGRAM_MAX_AGE_SECONDS = 60.0
 PROGRAM_MAX_RETRY_SECONDS = 300.0
+REFUSED_RETRY_SECONDS = 300.0
+REFUSED_MAX_RETRY_SECONDS = 3600.0
+# The Weber app keeps showing the target of a finished cook.
+TARGET_SESSION_STATES = ACTIVE_SESSION_STATES | {"COMPLETE"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,7 +29,6 @@ class _SessionKey:
     session_id: int
     program_id: str
     plan_id: int
-    message_version: int
 
 
 @dataclass(slots=True)
@@ -37,6 +40,8 @@ class _Record:
     pending_until: float = 0.0
     # Reads in a row that brought no usable reply.
     misses: int = 0
+    # An unreadable reply arrived that may have been for this read.
+    in_doubt: bool = False
 
 
 class ProbeTargets:
@@ -48,9 +53,12 @@ class ProbeTargets:
         # owners even when an active session disappears or reuses its wire IDs.
         self._pending: dict[int, _Record] = {}
         self.requests_suspended = False
+        self._resume_at = 0.0
+        self._refusals = 0
         self._refused_once = False
         self.read_counts = dict.fromkeys(
-            ("requested", "matched", "mismatched", "late", "unreadable", "unanswered"), 0
+            ("requested", "matched", "mismatched", "late", "unreadable", "unanswered", "refused"),
+            0,
         )
 
     def clear(self) -> None:
@@ -73,10 +81,19 @@ class ProbeTargets:
                 delay = PROGRAM_REFRESH_SECONDS * 2 ** min(record.misses - 2, 8)
                 record.request_after = now + min(delay, PROGRAM_MAX_RETRY_SECONDS)
 
-    def sync(self, probes: list[dict[str, Any]], version: int, now: float) -> list[int]:
-        """Apply only current step targets and return bounded probe slots to read."""
+    def sync(
+        self, probes: list[dict[str, Any]], version: int, now: float, *, idle: bool = True
+    ) -> list[int]:
+        """Apply only current step targets and return bounded probe slots to read.
+
+        After a refusal, ask again only while no other read is open, so that a
+        second refusal can't be mistaken for one of theirs.
+        """
 
         self._release_missed(now)
+        if self.requests_suspended and now >= self._resume_at:
+            self.requests_suspended = False
+        may_ask = idle or not self._refusals
         active: dict[int, _Record] = {}
         due: list[int] = []
         for probe in probes:
@@ -92,29 +109,32 @@ class ProbeTargets:
             step_id = probe.get("step_id")
             if (
                 self.requests_suspended
-                or version not in SUPPORTED_PROGRAM_VERSIONS
+                or version < SUPPORTED_PROGRAM_VERSIONS[0]
                 or type(slot) is not int
                 or not 0 <= slot < MAX_PROBE_SLOTS
                 or slot in active
                 or type(session_id) is not int
                 or type(plan_id) is not int
                 or type(step_id) is not int
-                or probe.get("state") not in ACTIVE_SESSION_STATES
+                or probe.get("state") not in TARGET_SESSION_STATES
                 or not isinstance(program_id, str)
                 or len(program_id) != 32
                 or not all(char in "0123456789abcdef" for char in program_id)
             ):
                 continue
-            key = _SessionKey(session_id, program_id, plan_id, version)
+            key = _SessionKey(session_id, program_id, plan_id)
             record = self._records.get(slot)
             if record is None or record.key != key:
                 record = _Record(key)
             active[slot] = record
             if record.program is not None and now < record.expires_at:
-                target = record.program.targets.get(step_id)
+                targets = record.program.targets
+                if step_id not in targets and targets and probe["state"] == "COMPLETE":
+                    step_id = next(reversed(targets))
+                target = targets.get(step_id)
                 if target is not None:
                     self._apply(probe, target)
-            if now >= record.request_after and slot not in self._pending:
+            if may_ask and now >= record.request_after and slot not in self._pending:
                 due.append(slot)
         self._records = active
         return due
@@ -142,6 +162,7 @@ class ProbeTargets:
             record is not None
             and (
                 record.misses > 0
+                or record.in_doubt
                 or (self._pending.get(slot) is record and now >= record.pending_until)
             )
         )
@@ -150,12 +171,16 @@ class ProbeTargets:
         """Return whether an outstanding optional read could explain the error.
 
         Controller sequences do not echo requests and errors carry no request
-        identity. Preserve normal error/recovery handling, but do not repeatedly
-        disrupt required telemetry by retrying a potentially unsupported read.
-        Reloading the integration permits a new attempt.
+        identity, and a device that is starting up can refuse a read it later
+        answers. Stop asking for a while, longer after each refusal in a row.
         """
         if any(now < record.pending_until for record in self._pending.values()):
             self.requests_suspended = True
+            self._resume_at = now + min(
+                REFUSED_RETRY_SECONDS * 2 ** min(self._refusals, 8), REFUSED_MAX_RETRY_SECONDS
+            )
+            self._refusals += 1
+            self.read_counts["refused"] += 1
             self.clear()
             return True
         return False
@@ -164,7 +189,7 @@ class ProbeTargets:
         """Release reads that an error meant for a command might have answered.
 
         Read again after a pause. If that is refused too, the device does not
-        return target details, so stop asking.
+        return target details for now, so stop asking for a while.
         """
         outstanding = [record for record in self._pending.values() if now < record.pending_until]
         if not outstanding:
@@ -191,13 +216,11 @@ class ProbeTargets:
             self.read_counts["unreadable"] += 1
             for pending_record in self._pending.values():
                 pending_record.program = None
+                pending_record.in_doubt = True
             return
         pending = self._pending.get(program.slot)
         if pending is None:
             self.read_counts["late"] += 1
-            return
-        if pending.key.message_version != version:
-            self.read_counts["mismatched"] += 1
             return
         del self._pending[program.slot]
         record = self._records.get(program.slot)
@@ -205,11 +228,13 @@ class ProbeTargets:
             self.read_counts["late"] += 1
             return
         record.misses = 0
+        record.in_doubt = False
         if program.program_id != record.key.program_id or program.plan_id != record.key.plan_id:
             record.program = None
             self.read_counts["mismatched"] += 1
             return
         self.read_counts["matched"] += 1
         self._refused_once = False
+        self._refusals = 0
         record.program = program
         record.expires_at = now + PROGRAM_MAX_AGE_SECONDS

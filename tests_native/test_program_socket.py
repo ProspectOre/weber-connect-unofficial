@@ -116,24 +116,39 @@ async def test_live_status_fetches_program_and_advances_target_without_reconnect
     assert not connection.closed
 
 
+async def test_a_refused_target_read_keeps_the_connection():
+    connection = FakeConnection(
+        [message(0x80, active_probe()), message(0x87, sequence=869), message(0x80, active_probe())]
+    )
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
+    session._connection = connection
+    await session._async_receive_status(connection)
+    assert not session.program_reads_suspended
+    status = await session._async_receive_status(connection)
+    assert status["probes"][0]["target_temperature_c"] is None
+    assert session.program_reads_suspended
+    assert len(connection.sent) == 1 and not connection.closed
+
+
 async def test_ambiguous_error_surfaces_and_suspends_optional_reads_during_recovery():
     connection = FakeConnection([message(0x80, active_probe())])
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
     session._connection = connection
-    assert not session.program_reads_suspended
-    await session._async_receive_status(session._connection)
+    await session._async_receive_status(connection)
+    # A status read is open too, so the error may be about that one.
+    await session._async_send(0x07)
     connection.responses.append(message(0x87, sequence=869))
     with pytest.raises(socket.WeberCloudSocketError, match="rejected"):
-        await session._async_receive_status(session._connection)
+        await session._async_receive_status(connection)
     assert session.program_reads_suspended
     await session._async_close_connection()
     replacement = FakeConnection([message(0x80, active_probe()), message(0x87, sequence=900)])
     session._connection = replacement
-    status = await session._async_receive_status(session._connection)
+    status = await session._async_receive_status(replacement)
     assert status["probes"][0]["target_temperature_c"] is None
     assert not replacement.sent
     with pytest.raises(socket.WeberCloudSocketError, match="rejected"):
-        await session._async_receive_status(session._connection)
+        await session._async_receive_status(replacement)
 
 
 async def test_socket_rotation_discards_program_cache_and_request_correlation():

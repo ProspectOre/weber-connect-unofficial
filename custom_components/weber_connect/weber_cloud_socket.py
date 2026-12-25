@@ -28,6 +28,7 @@ from .cook_controls import (
 from .options import ControlAccess
 from .probe_targets import ProbeTargets
 from .programs import (
+    NEWEST_PROGRAM_VERSION,
     PROBE_SESSION,
     PROGRAM_REQUEST,
     PROGRAM_RESPONSE,
@@ -436,6 +437,10 @@ class WeberCloudSession:
             raise
         return await self._async_write(connection, type_value, payload, message_version)
 
+    @property
+    def _required_reads_answered(self) -> bool:
+        return self._unanswered.keys().isdisjoint((0x05, 0x07))
+
     def target_unreadable(self, slot: int) -> bool:
         """Whether a new target in this slot could not be read back."""
 
@@ -620,6 +625,9 @@ class WeberCloudSession:
                     self._probe_targets.command_error(time.monotonic(), COMMAND_ERROR_WINDOW)
                     continue
                 optional_read_pending = self._probe_targets.controller_error(time.monotonic())
+                if optional_read_pending and self._required_reads_answered:
+                    # Only the target read can have been refused. Telemetry is fine.
+                    continue
                 if self._reads_rejected:
                     # Each read in a round can be refused. One refusal is enough.
                     continue
@@ -755,13 +763,17 @@ class WeberCloudSession:
                         self._alternate_status_version = None
                 self._expire_inherited_fuel()
                 received_at = time.monotonic()
+                program_version = min(message.message_version, NEWEST_PROGRAM_VERSION)
                 for slot in self._probe_targets.sync(
-                    cook_status["probes"], message.message_version, received_at
+                    cook_status["probes"],
+                    program_version,
+                    received_at,
+                    idle=self._required_reads_answered,
                 ):
                     await self._async_send(
                         PROGRAM_REQUEST,
                         bytes([PROBE_SESSION, slot]),
-                        message_version=message.message_version,
+                        message_version=program_version,
                     )
                     self._probe_targets.requested(slot, time.monotonic())
                 if self._recovery_started_at is not None:

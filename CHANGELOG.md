@@ -1,16 +1,23 @@
 # Changelog
 
-## 3.4.0b4 — Probe targets come back
+## 3.4.0b4 — Probe targets that stay visible
 
-3.4.0b3 plus a fix for probe targets that stayed empty. **It has only been tested in
-simulation.**
+3.4.0b3 plus fixes for probe targets that never appeared or stayed empty. **It has only
+been tested in simulation.**
 
-- If the device's answer about a probe target is lost or can't be read, the integration
-  asks again within a minute or so. Before, that target stayed empty until the next
-  reconnection, and Home Assistant refused to set a new one.
-- Diagnostics now count how many target requests were answered, lost or unreadable.
+- If the device refuses one request for a target, Home Assistant asks again after five
+  minutes, waiting longer each time it is refused, up to an hour. Before, all targets
+  stayed off until the integration was reloaded.
+- A refused target request on its own no longer drops the connection.
+- If an answer is lost or can't be read, Home Assistant asks again. Before, that target
+  stayed empty until the next reconnection, and a new one was refused.
+- Home Assistant now accepts the same answers as the Weber app, including from devices
+  that leave out the program ID or use a newer message version.
+- A finished cook keeps showing its target, as in the Weber app.
+- Diagnostics count what happened to the target requests.
 
-A Searwood owner saw no probe targets on 3.3.0rc13. This may be why, but it isn't confirmed.
+A Searwood owner saw no probe targets on 3.3.0rc13. A request refused while the grill was
+starting up fits their report, but it isn't confirmed.
 
 ## 3.4.0b3 — Clearer controls
 

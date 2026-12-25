@@ -323,6 +323,7 @@ def test_target_needs_a_usable_probe_and_temperature():
         await refused(controls.async_set_probe_target(1, 60), "probe_missing", number="2")
         await refused(controls.async_set_probe_target(9, 60), "probe_missing", number="10")
         session._probe_targets.requests_suspended = True
+        session._probe_targets._resume_at = float("inf")
         await refused(controls.async_set_probe_target(0, 60), "target_unreadable")
 
     simulate(hub, scenario)
@@ -873,15 +874,10 @@ def test_a_hub_that_refuses_target_reads_is_found_out_and_left_alone():
         sent = len(hub.commands)
         await refused(controls.async_set_probe_target(0, 70), "target_unreadable")
         assert len(hub.commands) == sent
+        assert session.socket_connections == 1
 
-    simulate(
-        hub,
-        scenario,
-        errors=[
-            "Weber Cloud connection failed (WeberCloudRequestRejected): "
-            "The hub rejected the cloud request."
-        ],
-    )
+    # A refused target read alone never costs the connection.
+    simulate(hub, scenario)
 
 
 COMMANDS = (

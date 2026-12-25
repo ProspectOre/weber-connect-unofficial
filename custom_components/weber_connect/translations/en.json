@@ -423,7 +423,7 @@
       "message": "Choose a target from {minimum} to {maximum} °C ({minimum_f} to {maximum_f} °F). Nothing was sent."
     },
     "target_unreadable": {
-      "message": "Home Assistant can't read targets from this device, so it can't confirm a new one. Nothing was sent. Reload the integration to try again, or use the Weber app."
+      "message": "Home Assistant can't read targets from this device right now, so it can't confirm a new one. Nothing was sent. It keeps asking the device, so try again in a few minutes, or use the Weber app."
     },
     "probe_missing": {
       "message": "Probe {number} is not reporting a temperature. Plug it in, then set the target. Nothing was sent."

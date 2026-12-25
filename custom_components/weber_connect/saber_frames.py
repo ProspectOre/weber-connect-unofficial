@@ -536,7 +536,9 @@ def parse_probe_session_status_tlv(payload: bytes, *, strict: bool = False) -> d
         "probe_number": slot_index + 1 if slot_index is not None else None,
         "label": f"Probe {slot_index + 1}" if slot_index is not None else "Probe",
         "session_id": _u8(_last(fields, 2)),
-        "program_id_hex": bytes_to_hex(_last(fields, 3) or b"") or None,
+        # OEM ProbeSessionStatusKt reads a missing program ID as all zeros, the ID
+        # that a target set by hand uses.
+        "program_id_hex": bytes_to_hex(fields.get(3, [bytes(16)])[-1]) or None,
         "plan_id": _versioned_uint(fields, 16, 4, 4),
         "time_remaining_s": _ms_to_s(_last(fields, 5)),
         "time_elapsed_s": _ms_to_s(_last(fields, 6)),

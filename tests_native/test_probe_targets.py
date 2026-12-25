@@ -67,8 +67,8 @@ def test_oem_versioned_program_thresholds_and_ranges(version):
         ([(9, 300)], None),
         ([(2, 500), (225, 500), (0, 0)], None),
         ([(3, -32768)], ProbeTarget(-3276.8)),
-        ([(3, 500), (3, 600)], None),
-        ([(3, 500), (9, 300), (9, 400)], None),
+        ([(3, 500), (3, 600)], ProbeTarget(50)),
+        ([(3, 500), (9, 300), (9, 400)], ProbeTarget(50, 30)),
         ([(3, 500), (9, 600)], None),
         ([(3, 500), (3, 500)], ProbeTarget(50)),
         ([(3, 500), (9, 500)], ProbeTarget(50, 50)),
@@ -103,36 +103,37 @@ def test_prompt_triggers_belong_only_to_the_referenced_step(version):
         1: ProbeTarget(60),
     }
     unknown_step = frame[: -(width + 7)] + struct.pack("<" + count, 3) + frame[-7:]
-    with pytest.raises(ProgramDecodeError, match="unknown program step"):
-        parse_probe_program(unknown_step, version)
+    assert set(parse_probe_program(unknown_step, version).targets) == {0, 1}
 
 
-def test_program_decoder_rejects_every_truncated_prefix_and_extra_data():
+def test_program_decoder_rejects_every_truncated_prefix_and_ignores_extra_data():
     frame = program_frame(11, prompts=True)
     for length in range(len(frame)):
         with pytest.raises(ProgramDecodeError):
             parse_probe_program(frame[:length], 11)
-    with pytest.raises(ProgramDecodeError, match="trailing"):
-        parse_probe_program(frame + b"\x00", 11)
+    assert parse_probe_program(frame + b"\x00", 11) == parse_probe_program(frame, 11)
 
 
-@pytest.mark.parametrize("version", [0, 4, 12, 255])
+@pytest.mark.parametrize("version", [0, 4])
 def test_program_decoder_rejects_unknown_version(version):
     with pytest.raises(ProgramDecodeError, match="format"):
         parse_probe_program(program_frame(), version)
 
 
-def test_program_decoder_rejects_wrong_sessions_bad_text_counts_and_duplicate_steps():
+def test_program_decoder_accepts_what_the_weber_app_accepts():
+    frame = program_frame()
+    expected = parse_probe_program(frame, 10)
+    assert parse_probe_program(frame[:20] + b"\xff" + frame[21:], 10) == expected
+    repeated = program_frame(steps=[(0, [(3, 500)], 0), (0, [(3, 600)], 7)])
+    assert parse_probe_program(repeated, 10).targets == {0: ProbeTarget(50)}
+    assert parse_probe_program(program_frame(12), 12) == parse_probe_program(program_frame(11), 11)
+
+
+def test_program_decoder_rejects_wrong_sessions_and_counts():
     frame = program_frame()
     for bad in [b"\x02" + frame[1:], frame[:1] + b"\x10" + frame[2:]]:
         with pytest.raises(ProgramDecodeError, match="supported probe"):
             parse_probe_program(bad, 10)
-    with pytest.raises(ProgramDecodeError, match="text"):
-        parse_probe_program(frame[:20] + b"\xff" + frame[21:], 10)
-    with pytest.raises(ProgramDecodeError, match="Duplicate"):
-        parse_probe_program(program_frame(steps=[(0, [], 1), (0, [], 2)]), 10)
-    with pytest.raises(ProgramDecodeError, match="requirement"):
-        parse_probe_program(program_frame(steps=[(0, [], 0)]), 10)
     wide = program_frame(11, steps=[])
     with pytest.raises(ProgramDecodeError, match="steps"):
         parse_probe_program(wide[:28] + b"\xff\xff" + wide[30:], 11)
@@ -178,7 +179,6 @@ def test_current_step_changes_between_single_range_and_absent_target():
         {"session_id": None},
         {"plan_id": None},
         {"step_id": None},
-        {"state": "COMPLETE"},
         {"state": "PROBED"},
         {"program_id_hex": None},
         {"program_id_hex": "1"},
@@ -211,7 +211,7 @@ def test_oem_manual_alert_uses_zero_uuid_with_active_session_identity():
 def test_unsupported_version_duplicate_slots_reconnect_and_retired_replies():
     cache = ProbeTargets()
     row = probe()
-    assert cache.sync([row], 12, 0) == []
+    assert cache.sync([row], 4, 0) == []
     assert cache.sync([row, probe()], 10, 0) == [2]
     cache.requested(2, 0)
     row["session_id"] = 8
@@ -220,10 +220,7 @@ def test_unsupported_version_duplicate_slots_reconnect_and_retired_replies():
     assert cache.sync([row], 10, 2) == [2]
     assert row["target_temperature_c"] is None
     cache.requested(2, 2)
-    cache.receive(program_frame(11), 11, 3)
-    cache.sync([row], 10, 4)
-    assert row["target_temperature_c"] is None
-    cache.receive(program_frame(), 10, 4)
+    cache.receive(program_frame(11), 11, 3)  # The reply says how to read itself.
     cache.sync([row], 10, 5)
     assert row["target_temperature_c"] == 50
     cache.clear()
@@ -386,7 +383,45 @@ def test_a_missed_reply_is_read_again_without_reconnecting(reply):
         "late": 1,
         "unreadable": int(reply is not None),
         "unanswered": 1,
+        "refused": 0,
     }
+
+
+def test_a_finished_cook_keeps_the_target_of_its_last_step():
+    cache = ProbeTargets()
+    row = probe(state="COMPLETE", step_id=9)
+    assert cache.sync([row], 10, 0) == [2]
+    cache.requested(2, 0)
+    cache.receive(program_frame(), 10, 1)
+    cache.sync([row], 10, 2)
+    assert (row["target_lower_temperature_c"], row["target_upper_temperature_c"]) == (40, 60)
+    row.update(state="ACTIVE")
+    cache.sync([row], 10, 3)
+    assert row["target_upper_temperature_c"] is None
+
+
+def test_refused_reads_resume_later_and_only_while_nothing_else_is_open():
+    cache = ProbeTargets()
+    now, waits = 0, []
+    for _ in range(6):
+        assert cache.sync([probe()], 10, now) == [2]
+        cache.requested(2, now)
+        assert cache.controller_error(now)
+        refused_at = now
+        while cache.sync([probe()], 10, now) == []:
+            now += 100
+        waits.append(now - refused_at)
+    assert waits == [300, 600, 1200, 2400, 3600, 3600]
+    assert cache.sync([probe()], 10, now, idle=False) == []
+    assert cache.sync([probe()], 10, now) == [2]
+    cache.requested(2, now)
+    cache.receive(program_frame(), 10, now + 1)
+    row = probe()
+    cache.sync([row], 10, now + 2, idle=False)
+    assert row["target_temperature_c"] == 50
+    assert cache.read_counts["refused"] == 6
+    # Once a read works, the next one no longer waits for the others.
+    assert cache.sync([row], 10, now + 30, idle=False) == [2]
 
 
 def test_an_unreadable_reply_leaves_other_reads_their_window():
@@ -396,6 +431,7 @@ def test_an_unreadable_reply_leaves_other_reads_their_window():
     for slot in (1, 2):
         cache.requested(slot, 0)
     cache.receive(b"unreadable", 10, 1)
+    assert cache.unreadable(1, 1) and cache.unreadable(2, 1)
     # The first reply is still due, so a session with the same IDs must wait for it.
     assert cache.sync([probe(slot_index=1, session_id=8), rows[1]], 10, 2) == []
     cache.receive(program_frame(slot=1), 10, 3)
@@ -404,6 +440,7 @@ def test_an_unreadable_reply_leaves_other_reads_their_window():
     assert cache.sync([replacement, rows[1]], 10, 4) == [1]
     assert replacement["target_temperature_c"] is None
     assert rows[1]["target_temperature_c"] == 50
+    assert not cache.unreadable(2, 4)
     assert cache.read_counts["late"] == 1
 
 

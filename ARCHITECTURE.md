@@ -94,7 +94,8 @@ Home Assistant retains no credential after the flow is discarded.
   they are never published as Home Assistant telemetry.
 - Active probe programs use a narrowly scoped read (`0x0B`, probe type and slot)
   on the same authenticated socket. Responses must come from the authenticated
-  controller and match the current in-flight probe, program, plan and version.
+  controller and match the current in-flight probe, program and plan. Each reply is read in the
+  layout its own version names, as in the Weber app.
   The controller assigns independent response sequences; it does not echo
   request or session IDs. Session changes discard targets but retain the original
   outstanding read owner until its reply is consumed, its 30-second window ends
@@ -104,9 +105,11 @@ Home Assistant retains no credential after the flow is discarded.
   The current step selects a single
   target or a range. Program data refreshes at most every 30 seconds per active
   probe and expires after 60 seconds; session changes and reconnects discard it.
-  Controller errors retain normal failure/recovery behavior. An error while a
-  program read is pending suspends optional reads until the entry is reloaded,
-  preventing repeated optional-read failures from disrupting temperature updates.
+  An error while a program read is pending suspends optional reads for five
+  minutes, doubling after each refusal in a row to at most an hour, and then only
+  while no status read is open. If every status read was already answered, only the
+  program read can have been refused, so the connection is kept. Otherwise normal
+  failure/recovery applies.
   An error within 50 seconds of a command may answer either one, so the read is
   tried once more, and only a second refusal suspends it.
 
