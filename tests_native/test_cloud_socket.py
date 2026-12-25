@@ -141,7 +141,9 @@ async def test_a_target_refusal_is_not_counted_as_a_status_rejection() -> None:
     session = socket.WeberCloudSession(
         FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=11, subscribe_delay=0
     )
-    session._connection = FakeConnection([routed_version(0x80, 11), routed(0x87), routed(0x87)])
+    session._connection = FakeConnection(
+        [routed_version(0x80, 11), *[routed_version(0x87, 11, tlv(0, b"\x00"))] * 2]
+    )
     await read_once(session)
     with patch.object(session._probe_targets, "refused", side_effect=[True, False]):
         with pytest.raises(socket.WeberCloudRequestRejected):
@@ -156,7 +158,7 @@ async def test_both_unconfirmed_versions_retry_and_success_keeps_working_version
     )
     for expected_version, reply in [(9, 0x87), (10, 0x87), (9, 0x80), (9, 0x87)]:
         assert session.message_version == expected_version
-        frame = routed_version(reply, expected_version) if reply == 0x80 else routed(reply)
+        frame = routed_version(reply, expected_version, tlv(0, b"\x00") if reply == 0x87 else b"")
         session._connection = FakeConnection([frame])
         if reply == 0x87:
             with pytest.raises(socket.WeberCloudRequestRejected):
@@ -763,7 +765,7 @@ async def test_reconnect_preserves_cached_appliance_status() -> None:
 
 @pytest.mark.asyncio
 async def test_text_frames_are_ignored_and_rejection_is_actionable() -> None:
-    connection = FakeConnection(["text", routed(0x87)])
+    connection = FakeConnection(["text", routed(0x87, tlv(0, b"\x00"))])
     session = socket.WeberCloudSession(
         FakeHass(),  # type: ignore[arg-type]
         FakeCloudClient(),

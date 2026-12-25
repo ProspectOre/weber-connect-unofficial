@@ -596,7 +596,7 @@ def test_an_error_long_after_a_change_is_a_reading_failure_again():
     async def scenario(session):
         await session.controls.async_start_timer(0, 5)
         await asyncio.sleep(51)
-        hub.push(0x87)
+        hub.push(0x87, b"\x00\x01\x00")
         await asyncio.sleep(0.1)
 
     rejected = "The hub rejected the cloud request."

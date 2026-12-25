@@ -135,7 +135,7 @@ async def test_a_refused_target_read_keeps_the_connection(status_read_open):
     assert session.program_read_error == "INVALID_APPLIANCE_STATE"
     assert session.message_version == 11 and not connection.closed
     # With no target read open, an error is about telemetry.
-    connection.responses.append(message(0x87, sequence=870))
+    connection.responses.append(message(0x87, tlv(0, b"\x00"), sequence=870, version=11))
     with pytest.raises(socket.WeberCloudSocketError, match="rejected"):
         await session._async_receive_status(connection)
 
@@ -207,7 +207,9 @@ async def test_run_consumes_program_and_session_changes_between_polls():
 
 
 async def test_telemetry_error_between_polls_is_reported():
-    connection = FakeConnection([message(0x80, active_probe()), message(0x87), message(0x87)])
+    connection = FakeConnection(
+        [message(0x80, active_probe()), *[message(0x87, tlv(0, b"\x00"))] * 2]
+    )
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
     session._connection = connection
     errors = []

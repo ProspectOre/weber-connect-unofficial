@@ -68,9 +68,13 @@ Home Assistant retains no credential after the flow is discarded.
   last reading reaches the 30-second limit, or after 15 seconds when no reading
   has ever arrived, and repeat it every 15 seconds until a report arrives. When
   the hub says it is connected again, ask for cook status at once.
-- While no cook report has confirmed the read version, silence or a rejection
-  switches to the other supported version and repeats the initial requests on the
-  same socket.
+- A device that refuses a message version names the one it wants in the refusal. Use
+  that version and repeat the initial requests at once on the same socket. While no
+  cook report has confirmed the read version, silence, or a refusal that names no
+  other version, switches to the other supported version.
+- A refusal for any other reason means that the device can't answer now, for example
+  while it shuts down. It changes nothing: a device that sends no reports is already
+  reported as silent.
 - Replace a socket that was delivering reports immediately and without an error.
   If the replacement fails before it has worked for 10 seconds, report the error
   and use increasing delays. A manual wake reads at once, or retries at once when

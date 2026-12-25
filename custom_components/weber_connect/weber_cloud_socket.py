@@ -640,8 +640,24 @@ class WeberCloudSession:
                     # Whoever sent the command was told. If a status read was refused
                     # instead of the target read, the next one is refused too.
                     continue
+                reason = parse_error_payload(message.payload)["error_type"]
+                if reason != "UNSUPPORTED_MESSAGE_VERSION":
+                    # The device can't answer now. A silent one is reported as such.
+                    LOGGER.debug("The hub refused a request: %s", reason)
+                    continue
                 if self._reads_rejected:
                     # Each read in a round can be refused. One refusal is enough.
+                    continue
+                if (
+                    message.message_version in SUPPORTED_PROGRAM_VERSIONS
+                    and message.message_version != self.message_version
+                ):
+                    # The device names the version it wants in the refusal itself.
+                    self._alternate_status_version = self.message_version
+                    self.message_version = message.message_version
+                    await self._async_subscribe(rounds=1)
+                    # Refusals of the reads sent before this can still arrive.
+                    self._reads_rejected = True
                     continue
                 self._reads_rejected = True
                 if self._alternate_status_version is not None:
