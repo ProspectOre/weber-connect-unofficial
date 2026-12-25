@@ -13,8 +13,9 @@ phone secret, MQTT broker or packet capture is required.
 | Channel | Use it for | What's available |
 | --- | --- | --- |
 | [Stable 3.3.0](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.3.0) | Everyday use | Physically approved Bluetooth setup and read-only Weber Cloud readings on supported controllers. The original Smart Grilling Hub is the main supported device. |
+| [Beta 3.4.0rc1](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.4.0rc1) | Trying the first controls | Adds timers, probe targets and grill controls that you allow in the integration's settings. It stays read-only until you do. No control has been tested on a real grill. |
 
-There is no open beta right now. The release checks for 3.3.0 ran on the original
+The release checks for 3.3.0 and the control tests for 3.4.0rc1 ran on the original
 Smart Grilling Hub. Other models are still being tested. See
 [all published releases](https://github.com/ProspectOre/weber-connect-unofficial/releases)
 and the [tested models and firmware](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/product-compatibility.md).
