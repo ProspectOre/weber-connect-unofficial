@@ -11,6 +11,7 @@ import asyncio
 import math
 from collections.abc import Callable
 from enum import Enum
+from itertools import count
 from typing import Any, Protocol
 
 from .capabilities import ReportedControls, TemperatureLimits
@@ -93,8 +94,7 @@ class CookCommandLink(Protocol):
     @property
     def cook_commands_ready(self) -> bool: ...
 
-    @property
-    def program_reads_suspended(self) -> bool: ...
+    def target_unreadable(self, slot: int) -> bool: ...
 
     async def async_send_cook_command(self, command: CookCommand) -> None: ...
 
@@ -350,7 +350,7 @@ class CookControls:
                 )
             if probe.get("probe_temp_c") is None:
                 raise CookControlError("probe_missing", number=number)
-            if self._link.program_reads_suspended:
+            if self._link.target_unreadable(slot):
                 raise CookControlError("target_unreadable")
             replacing = await self._async_remove_target(probe, slot)
             previous = probe.get("plan_id")
@@ -444,8 +444,12 @@ class CookControls:
             await self._async_current_report()
             if not self.permits(ToggleLight()):
                 raise CookControlError("light_not_supported")
-            # The next answer shows only that the device did not refuse.
-            await self._async_change(lambda _report: True, ToggleLight(), source=Source.SETTINGS)
+            # An answer shows only that the device did not refuse. The first one may
+            # belong to a read sent before the command, so wait for the second.
+            answers = count(1)
+            await self._async_change(
+                lambda _report: next(answers) > 1, ToggleLight(), source=Source.SETTINGS
+            )
 
     async def async_set_grill_temperature(self, celsius: float) -> None:
         """Change the target of a grill that is already cooking in grill mode."""
@@ -525,15 +529,12 @@ class CookControls:
                 raise CookControlError("burner_unclear")
 
             def burner_is_set(report: CookReport) -> bool:
-                burner = next(
-                    (row for row in report["burners"] if row["index"] == index),
-                    {"state": None, "target_intensity": None},
-                )
-                if level == 0:
-                    # A flame that is still there must not count as off.
-                    return _is_off(burner)
-                # Without a flame, gas may be flowing unlit.
-                return _is_lit(burner) and bool(burner["target_intensity"] == level)
+                # Every burner was sent, so check every flame. A lit burner without
+                # one may be letting gas out.
+                burners = main_burners(report) or []
+                return [_is_lit(row) for row in burners] == [
+                    burner.is_on for burner in command.burners
+                ] and (level == 0 or burners[index]["target_intensity"] == level)
 
             await self._async_change(burner_is_set, command, failure="burner_not_confirmed")
 
@@ -557,6 +558,7 @@ class CookControls:
                 lambda report: report["device_state"] is not None,
                 failure="shutdown_not_sent",
             )
+            await self._async_current_report(failure="shutdown_not_sent")
             if status["device_state"] != "active" or not self.permits(ShutDown()):
                 raise CookControlError("shutdown_not_cooking")
             await self._async_change(

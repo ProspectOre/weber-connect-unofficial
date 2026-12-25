@@ -103,6 +103,8 @@ Home Assistant retains no credential after the flow is discarded.
   Controller errors retain normal failure/recovery behavior. An error while a
   program read is pending suspends optional reads until the entry is reloaded,
   preventing repeated optional-read failures from disrupting temperature updates.
+  An error within 20 seconds of a command may answer either one, so the read is
+  tried once more, and only a second refusal suspends it.
 
 The coordinator normalizes cloud status into one stable state shape. Probe
 1 and Probe 2 form the baseline entity set. Probe 3, Probe 4, and other

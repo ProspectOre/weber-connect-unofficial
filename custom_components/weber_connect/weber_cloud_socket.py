@@ -409,6 +409,11 @@ class WeberCloudSession:
             raise
         return await self._async_write(connection, type_value, payload, message_version)
 
+    def target_unreadable(self, slot: int) -> bool:
+        """Whether a new target in this slot could not be read back."""
+
+        return self._probe_targets.unreadable(slot, time.monotonic())
+
     async def async_send_cook_command(self, command: CookCommand) -> None:
         """Send one command over the socket that is already open, or refuse."""
 

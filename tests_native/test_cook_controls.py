@@ -708,6 +708,23 @@ def test_a_settings_read_never_opens_a_second_socket():
     simulate(hub, scenario)
 
 
+def test_a_target_is_kept_when_its_slot_can_no_longer_be_read():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        controls = session.controls
+        await controls.async_set_probe_target(0, 60)
+        hub.ignored = {0x0B}  # The next read of this slot gets no answer.
+        await asyncio.sleep(70)
+        assert session.target_unreadable(0) and not session.target_unreadable(1)
+        assert not session.program_reads_suspended
+        sent = len(hub.commands)
+        await refused(controls.async_set_probe_target(0, 70), "target_unreadable")
+        assert len(hub.commands) == sent
+
+    simulate(hub, scenario)
+
+
 def test_a_hub_that_refuses_target_reads_is_found_out_and_left_alone():
     hub = SimulatedHub()
     hub.refused = {0x0B}
@@ -1087,8 +1104,8 @@ def test_the_connection_itself_refuses_a_stale_or_unsafe_burner_command():
     assert hub.commands == []
 
 
-@pytest.mark.parametrize(("level", "flame"), [(0, 1), (1, 0)])
-def test_a_burner_whose_flame_does_not_match_is_not_confirmed(level, flame):
+@pytest.mark.parametrize(("level", "at", "flame"), [(0, 0, 1), (1, 0, 0), (1, 1, 0), (1, 2, 1)])
+def test_a_burner_change_is_not_confirmed_unless_every_flame_matches(level, at, flame):
     hub = simulated_grill(mode=MANUAL_MODE)
 
     async def scenario(session):
@@ -1096,7 +1113,7 @@ def test_a_burner_whose_flame_does_not_match_is_not_confirmed(level, flame):
 
         def wrong_flame(payload):
             original(payload)
-            hub.burners[0][6] = flame
+            hub.burners[at][6] = flame
 
         with patch.object(hub, "set_mode", wrong_flame):
             await refused(change_burner(session, 0, level), "burner_not_confirmed")
@@ -1198,6 +1215,34 @@ def test_shutdown_is_sent_only_to_a_grill_that_is_cooking(state):
 
     simulate(hub, scenario, **GRILL)
     assert hub.commands == []
+
+
+def test_shutdown_uses_the_mode_the_grill_reports_now():
+    hub = simulated_grill(mode=0)
+
+    async def scenario(session):
+        hub.mode = GRILL_MODE  # Started since the last report.
+        session.controls.prepare_shutdown()
+        await session.controls.async_shut_down()
+
+    simulate(hub, scenario, **GRILL)
+    assert kinds(hub) == [0x0C]
+
+
+def test_an_answer_already_on_its_way_does_not_confirm_the_light():
+    hub = simulated_grill()
+
+    async def scenario(session):
+        with patch.object(session, "async_send_cook_command") as send:
+
+            async def crossed(_command):
+                session.controls.receive_settings({})
+                session.controls.receive_error()
+
+            send.side_effect = crossed
+            await refused(session.controls.async_toggle_light(), "not_confirmed")
+
+    simulate(hub, scenario, **GRILL)
 
 
 def test_shutdown_is_not_sent_when_the_grill_does_not_answer():

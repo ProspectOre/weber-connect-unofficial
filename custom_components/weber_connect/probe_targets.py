@@ -110,6 +110,14 @@ class ProbeTargets:
         record.pending_until = record.request_after
         self._pending[slot] = record
 
+    def unreadable(self, slot: int, now: float) -> bool:
+        """Whether this slot's target can't be read until the next connection."""
+
+        record = self._pending.get(slot)
+        return self.requests_suspended or (
+            record is not None and (record.pending_until is None or now >= record.pending_until)
+        )
+
     def controller_error(self, now: float) -> bool:
         """Return whether an outstanding optional read could explain the error.
 
