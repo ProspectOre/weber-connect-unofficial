@@ -1,7 +1,7 @@
 {
   "candidate": "3.4.0b2",
   "release_channel": "prerelease",
-  "evidence_date": "2026-12-24",
+  "evidence_date": "2026-12-25",
   "runtime_sha256": "300a92fea233466372f58a4fa3f724940655f6302f59e596269924b782529f3e",
   "change": "Since 3.4.0rc1: pairing on the Connect Hub protocol notices a dropped Bluetooth link. It reconnects if approval has not been requested, stops at once if it has, and keeps a pairing the controller already confirmed. The setup page tells people to be at the device. The controls are unchanged.",
   "tests": {
