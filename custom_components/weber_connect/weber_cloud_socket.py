@@ -21,7 +21,6 @@ from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE
 from .cook_commands import CookCommand, encode_cook_command
 from .cook_controls import (
     ANSWER_TIMEOUT,
-    COMMAND_ERROR_WINDOW,
     CommandNotSentError,
     CookControls,
 )
@@ -219,6 +218,7 @@ class WeberCloudSession:
         self.cook_only_retries = 0
         self._appliance_status: dict[str, Any] = {}
         self._probe_targets = ProbeTargets()
+        self._program_version = MESSAGE_VERSION
         self.controls = CookControls(self)
         self.sent_cook_commands = 0
         self._fuel_sample_times: dict[str, float] = {}
@@ -237,10 +237,6 @@ class WeberCloudSession:
             "reserved": 0,
         }
         self.fuel_level_invalid_field_count = 0
-
-    @property
-    def program_reads_suspended(self) -> bool:
-        return self._probe_targets.requests_suspended
 
     @property
     def program_read_counts(self) -> dict[str, int]:
@@ -437,14 +433,21 @@ class WeberCloudSession:
             raise
         return await self._async_write(connection, type_value, payload, message_version)
 
-    @property
-    def _required_reads_answered(self) -> bool:
-        return self._unanswered.keys().isdisjoint((0x05, 0x07))
-
     def target_unreadable(self, slot: int) -> bool:
         """Whether a new target in this slot could not be read back."""
 
-        return self._probe_targets.unreadable(slot, time.monotonic())
+        return self._probe_targets.unreadable(slot)
+
+    async def _async_read_next_target(self) -> None:
+        """Ask for one probe's target, unless an answer is still expected."""
+
+        slot = self._probe_targets.next_read(time.monotonic())
+        if slot is not None:
+            await self._async_send(
+                PROGRAM_REQUEST,
+                bytes([PROBE_SESSION, slot]),
+                message_version=self._program_version,
+            )
 
     async def async_send_cook_command(self, command: CookCommand) -> None:
         """Send one command over the socket that is already open, or refuse."""
@@ -620,19 +623,18 @@ class WeberCloudSession:
             self.received_cook_statuses += message.type_value == 0x80
             self._receive_window_types = [*self._receive_window_types[-19:], message.type_value]
             if message.type_value == 0x87:
+                read_refused = self._probe_targets.refused(time.monotonic())
                 if self.controls.receive_error():
                     # Report it to whoever sent the command.
-                    self._probe_targets.command_error(time.monotonic(), COMMAND_ERROR_WINDOW)
                     continue
-                optional_read_pending = self._probe_targets.controller_error(time.monotonic())
-                if optional_read_pending and self._required_reads_answered:
-                    # Only the target read can have been refused. Telemetry is fine.
+                if read_refused:
+                    # A refused status read is refused again at the next poll.
                     continue
                 if self._reads_rejected:
                     # Each read in a round can be refused. One refusal is enough.
                     continue
                 self._reads_rejected = True
-                if self._alternate_status_version is not None and not optional_read_pending:
+                if self._alternate_status_version is not None:
                     self.message_version, self._alternate_status_version = (
                         self._alternate_status_version,
                         self.message_version,
@@ -645,6 +647,7 @@ class WeberCloudSession:
                     message.message_version,
                     time.monotonic(),
                 )
+                await self._async_read_next_target()
                 continue
             if message.type_value == CAPABILITIES_RESPONSE:
                 self.capabilities_received = True
@@ -763,19 +766,11 @@ class WeberCloudSession:
                         self._alternate_status_version = None
                 self._expire_inherited_fuel()
                 received_at = time.monotonic()
-                program_version = min(message.message_version, NEWEST_PROGRAM_VERSION)
-                for slot in self._probe_targets.sync(
-                    cook_status["probes"],
-                    program_version,
-                    received_at,
-                    idle=self._required_reads_answered,
-                ):
-                    await self._async_send(
-                        PROGRAM_REQUEST,
-                        bytes([PROBE_SESSION, slot]),
-                        message_version=program_version,
-                    )
-                    self._probe_targets.requested(slot, time.monotonic())
+                self._program_version = min(message.message_version, NEWEST_PROGRAM_VERSION)
+                self._probe_targets.apply(
+                    cook_status["probes"], self._program_version, cook_status["boot_count"]
+                )
+                await self._async_read_next_target()
                 if self._recovery_started_at is not None:
                     recovery_seconds = max(0.0, received_at - self._recovery_started_at)
                     self.last_recovery_seconds = recovery_seconds

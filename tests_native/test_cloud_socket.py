@@ -137,19 +137,15 @@ async def test_cloud_status_reads_use_the_saved_controller_version(saved, expect
 
 
 @pytest.mark.asyncio
-async def test_ambiguous_program_rejection_preserves_the_status_version() -> None:
+async def test_a_target_refusal_is_not_counted_as_a_status_rejection() -> None:
     session = socket.WeberCloudSession(
         FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=11, subscribe_delay=0
     )
     session._connection = FakeConnection([routed_version(0x80, 11), routed(0x87), routed(0x87)])
     await read_once(session)
-    with patch.object(session._probe_targets, "controller_error", return_value=True):
+    with patch.object(session._probe_targets, "refused", side_effect=[True, False]):
         with pytest.raises(socket.WeberCloudRequestRejected):
             await read_once(session)
-    assert session.message_version == 11
-
-    with pytest.raises(socket.WeberCloudRequestRejected):
-        await read_once(session)
     assert session.message_version == 10
 
 
@@ -489,10 +485,10 @@ async def test_incomplete_cook_status_cannot_replace_live_snapshot(nested_tag):
     )
     with (
         patch.object(socket, "connect", AsyncMock(return_value=connection)) as connect,
-        patch.object(session._probe_targets, "sync", return_value=[]) as sync,
+        patch.object(session._probe_targets, "apply") as apply,
     ):
         assert (await read_once(session))["cook_mode_value"] == 1
-        sync.assert_called_once()
+        apply.assert_called_once()
         connect.assert_awaited_once()
     assert session.malformed_cook_statuses == 1
     assert session.received_cook_statuses == 2

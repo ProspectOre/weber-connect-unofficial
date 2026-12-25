@@ -1,4 +1,4 @@
-"""Match optional program replies to the current physical probe sessions."""
+"""Read each probe session's program once and keep its targets for the session."""
 
 from __future__ import annotations
 
@@ -15,11 +15,12 @@ from .programs import (
 )
 from .state import ACTIVE_SESSION_STATES
 
-PROGRAM_REFRESH_SECONDS = 30.0
-PROGRAM_MAX_AGE_SECONDS = 60.0
-PROGRAM_MAX_RETRY_SECONDS = 300.0
-REFUSED_RETRY_SECONDS = 300.0
-REFUSED_MAX_RETRY_SECONDS = 3600.0
+# How long the Weber app waits for a reply.
+READ_WINDOW_SECONDS = 30.0
+MAX_RETRY_SECONDS = 300.0
+# The Weber app never reads a program twice. Look again now and then in case a
+# device changes one without giving it new IDs.
+RECHECK_SECONDS = 300.0
 # The Weber app keeps showing the target of a finished cook.
 TARGET_SESSION_STATES = ACTIVE_SESSION_STATES | {"COMPLETE"}
 
@@ -33,69 +34,51 @@ class _SessionKey:
 
 @dataclass(slots=True)
 class _Record:
+    slot: int
     key: _SessionKey
     program: ProbeProgram | None = None
-    expires_at: float = 0.0
-    request_after: float = 0.0
-    pending_until: float = 0.0
-    # Reads in a row that brought no usable reply.
+    asked_at: float = 0.0
+    read_after: float = 0.0
+    # When a reply to the last read stops being accepted.
+    reply_until: float = 0.0
+    # Reads in a row that failed.
     misses: int = 0
-    # An unreadable reply arrived that may have been for this read.
-    in_doubt: bool = False
 
 
 class ProbeTargets:
-    """Keep bounded program reads separate from the required temperature stream."""
+    """Keep what each session's program says, reading one slot at a time.
+
+    Replies and errors don't say which request they answer. With one read open,
+    a failure always belongs to that read. Every failure is handled the same way:
+    keep what is already known and ask again later.
+    """
 
     def __init__(self) -> None:
         self._records: dict[int, _Record] = {}
-        # The record object is a local session generation. Retain outstanding
-        # owners even when an active session disappears or reuses its wire IDs.
-        self._pending: dict[int, _Record] = {}
-        self.requests_suspended = False
-        self._resume_at = 0.0
-        self._refusals = 0
-        self._refused_once = False
+        # Kept until its reply or the end of its window, even if the session ends
+        # first, so that the reply can't be taken for the next session's.
+        self._reading: _Record | None = None
+        self._boot_count: int | None = None
         self.read_counts = dict.fromkeys(
             ("requested", "matched", "mismatched", "late", "unreadable", "unanswered", "refused"),
             0,
         )
 
     def clear(self) -> None:
+        """Forget everything, because sessions may have changed unseen."""
+
         self._records.clear()
-        self._pending.clear()
+        self._reading = None
 
-    def _release_missed(self, now: float) -> None:
-        """Let a slot be read again after a lost or unreadable reply.
+    def apply(self, probes: list[dict[str, Any]], version: int, boot_count: int | None) -> None:
+        """Follow the reported sessions and fill in the targets known for them."""
 
-        Ask again when the reply window ends, as the Weber app does. Wait longer
-        after each further miss, up to PROGRAM_MAX_RETRY_SECONDS.
-        """
-        for slot, record in list(self._pending.items()):
-            if now < record.pending_until:
-                continue
-            del self._pending[slot]
-            self.read_counts["unanswered"] += 1
-            record.misses += 1
-            if record.misses > 1:
-                delay = PROGRAM_REFRESH_SECONDS * 2 ** min(record.misses - 2, 8)
-                record.request_after = now + min(delay, PROGRAM_MAX_RETRY_SECONDS)
-
-    def sync(
-        self, probes: list[dict[str, Any]], version: int, now: float, *, idle: bool = True
-    ) -> list[int]:
-        """Apply only current step targets and return bounded probe slots to read.
-
-        After a refusal, ask again only while no other read is open, so that a
-        second refusal can't be mistaken for one of theirs.
-        """
-
-        self._release_missed(now)
-        if self.requests_suspended and now >= self._resume_at:
-            self.requests_suspended = False
-        may_ask = idle or not self._refusals
+        if boot_count is not None:
+            if self._boot_count not in (None, boot_count):
+                # A restarted device can give a new session the IDs of an old one.
+                self.clear()
+            self._boot_count = boot_count
         active: dict[int, _Record] = {}
-        due: list[int] = []
         for probe in probes:
             probe["target_temperature_c"] = None
             probe["target_lower_temperature_c"] = None
@@ -108,8 +91,7 @@ class ProbeTargets:
             plan_id = probe.get("plan_id")
             step_id = probe.get("step_id")
             if (
-                self.requests_suspended
-                or version < SUPPORTED_PROGRAM_VERSIONS[0]
+                version < SUPPORTED_PROGRAM_VERSIONS[0]
                 or type(slot) is not int
                 or not 0 <= slot < MAX_PROBE_SLOTS
                 or slot in active
@@ -125,19 +107,16 @@ class ProbeTargets:
             key = _SessionKey(session_id, program_id, plan_id)
             record = self._records.get(slot)
             if record is None or record.key != key:
-                record = _Record(key)
+                record = _Record(slot, key)
             active[slot] = record
-            if record.program is not None and now < record.expires_at:
+            if record.program is not None:
                 targets = record.program.targets
                 if step_id not in targets and targets and probe["state"] == "COMPLETE":
                     step_id = next(reversed(targets))
                 target = targets.get(step_id)
                 if target is not None:
                     self._apply(probe, target)
-            if may_ask and now >= record.request_after and slot not in self._pending:
-                due.append(slot)
         self._records = active
-        return due
 
     @staticmethod
     def _apply(probe: dict[str, Any], target: ProbeTarget) -> None:
@@ -147,94 +126,71 @@ class ProbeTargets:
             probe["target_lower_temperature_c"] = target.lower_c
             probe["target_upper_temperature_c"] = target.upper_c
 
-    def requested(self, slot: int, now: float) -> None:
-        record = self._records[slot]
-        record.request_after = now + PROGRAM_REFRESH_SECONDS
-        record.pending_until = record.request_after
-        self._pending[slot] = record
-        self.read_counts["requested"] += 1
+    def next_read(self, now: float) -> int | None:
+        """Open the read that has waited longest, if none is open."""
 
-    def unreadable(self, slot: int, now: float) -> bool:
-        """Whether the last finished read of this slot's session brought no usable reply."""
+        if self._reading is not None:
+            if now < self._reading.reply_until:
+                return None
+            self._failed("unanswered")
+        due = [record for record in self._records.values() if now >= record.read_after]
+        if not due:
+            return None
+        record = self._reading = min(due, key=lambda record: record.read_after)
+        record.asked_at = now
+        record.reply_until = now + READ_WINDOW_SECONDS
+        self.read_counts["requested"] += 1
+        return record.slot
+
+    def _failed(self, outcome: str) -> None:
+        """Close the open read and ask again later, more slowly each time."""
+
+        self.read_counts[outcome] += 1
+        record, self._reading = self._reading, None
+        if record is not None:
+            record.misses += 1
+            delay = READ_WINDOW_SECONDS * 2 ** min(record.misses - 1, 8)
+            record.read_after = record.asked_at + min(delay, MAX_RETRY_SECONDS)
+
+    def unreadable(self, slot: int) -> bool:
+        """Whether the last finished read of this slot's session failed."""
 
         record = self._records.get(slot)
-        return self.requests_suspended or (
-            record is not None
-            and (
-                record.misses > 0
-                or record.in_doubt
-                or (self._pending.get(slot) is record and now >= record.pending_until)
-            )
-        )
+        return record is not None and record.misses > 0
 
-    def controller_error(self, now: float) -> bool:
-        """Return whether an outstanding optional read could explain the error.
+    def refused(self, now: float) -> bool:
+        """Whether an error can be the answer to the open read, which then failed.
 
-        Controller sequences do not echo requests and errors carry no request
-        identity, and a device that is starting up can refuse a read it later
-        answers. Stop asking for a while, longer after each refusal in a row.
+        If the error was for something else, the reply is still accepted.
         """
-        if any(now < record.pending_until for record in self._pending.values()):
-            self.requests_suspended = True
-            self._resume_at = now + min(
-                REFUSED_RETRY_SECONDS * 2 ** min(self._refusals, 8), REFUSED_MAX_RETRY_SECONDS
-            )
-            self._refusals += 1
-            self.read_counts["refused"] += 1
-            self.clear()
-            return True
-        return False
-
-    def command_error(self, now: float, retry_after: float) -> None:
-        """Release reads that an error meant for a command might have answered.
-
-        Read again after a pause. If that is refused too, the device does not
-        return target details for now, so stop asking for a while.
-        """
-        outstanding = [record for record in self._pending.values() if now < record.pending_until]
-        if not outstanding:
-            return
-        if self._refused_once:
-            self.controller_error(now)
-            return
-        self._refused_once = True
-        for record in outstanding:
-            record.request_after = now + retry_after
-        self._pending.clear()
+        if self._reading is None or now >= self._reading.reply_until:
+            return False
+        self._failed("refused")
+        return True
 
     def receive(self, payload: bytes, version: int, now: float) -> None:
-        """Match embedded identity during the current request's bounded window.
+        """Keep a program that matches the session it was asked for."""
 
-        The controller uses an independent inbound sequence. Neither that
-        sequence nor the response payload echoes our request/session ID.
-        """
         try:
             program = parse_probe_program(payload, version)
         except ProgramDecodeError:
-            # It names no slot that can be trusted, so drop every target being
-            # read, but leave each read its own window.
-            self.read_counts["unreadable"] += 1
-            for pending_record in self._pending.values():
-                pending_record.program = None
-                pending_record.in_doubt = True
+            self._failed("unreadable")
             return
-        pending = self._pending.get(program.slot)
-        if pending is None:
-            self.read_counts["late"] += 1
-            return
-        del self._pending[program.slot]
+        reading = self._reading
         record = self._records.get(program.slot)
-        if record is not pending or now >= pending.pending_until:
+        if record is None or now >= record.reply_until:
             self.read_counts["late"] += 1
+            if reading is not None and reading.slot == program.slot and reading is not record:
+                self._reading = None
             return
-        record.misses = 0
-        record.in_doubt = False
         if program.program_id != record.key.program_id or program.plan_id != record.key.plan_id:
-            record.program = None
-            self.read_counts["mismatched"] += 1
+            if reading is record:
+                self._failed("mismatched")
             return
         self.read_counts["matched"] += 1
-        self._refused_once = False
-        self._refusals = 0
+        if reading is record:
+            self._reading = None
         record.program = program
-        record.expires_at = now + PROGRAM_MAX_AGE_SECONDS
+        record.reply_until = 0.0
+        record.misses = 0
+        record.read_after = now + RECHECK_SECONDS

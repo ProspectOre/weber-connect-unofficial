@@ -146,11 +146,6 @@ async def async_get_config_entry_diagnostics(
             }
             for number in state.get("reported_burner_numbers", ())
         ],
-        "probe_program_reads_suspended": (
-            coordinator.cloud_session.program_reads_suspended
-            if coordinator.cloud_session is not None
-            else False
-        ),
         "probe_program_read_counts": (
             coordinator.cloud_session.program_read_counts
             if coordinator.cloud_session is not None

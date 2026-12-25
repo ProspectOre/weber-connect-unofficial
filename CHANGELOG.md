@@ -2,15 +2,16 @@
 
 ## 3.4.0b4 — Probe targets that stay visible
 
-3.4.0b3 plus fixes for probe targets that never appeared or stayed empty. **It has only
-been tested in simulation.**
+3.4.0b3 with a new way of reading probe targets, for targets that never appeared or went
+missing. **It has only been tested in simulation.**
 
-- If the device refuses one request for a target, Home Assistant asks again after five
-  minutes, waiting longer each time it is refused, up to an hour. Before, all targets
-  stayed off until the integration was reloaded.
-- A refused target request on its own no longer drops the connection.
-- If an answer is lost or can't be read, Home Assistant asks again. Before, that target
-  stayed empty until the next reconnection, and a new one was refused.
+- Home Assistant now reads a target once and keeps it for the whole cook, as the Weber app
+  does. Before, it asked again every 30 seconds and forgot the target after a minute without
+  an answer.
+- If the device refuses, or its answer is lost or can't be read, a target already showing
+  stays. Home Assistant asks again after 30 seconds, slowing to every five minutes. Before,
+  one refusal turned all targets off until the integration was reloaded.
+- A refused target request no longer drops the connection.
 - Home Assistant now accepts the same answers as the Weber app, including from devices
   that leave out the program ID or use a newer message version.
 - A finished cook keeps showing its target, as in the Weber app.

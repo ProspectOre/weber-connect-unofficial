@@ -57,7 +57,6 @@ class FakeTransport:
                 "occurred_at": "2026-11-12T08:00:00+00:00",
             }
         ]
-        self.program_reads_suspended = False
         self.program_read_counts = {"requested": 3, "matched": 2}
         self.controls = CookControls(self)  # type: ignore[arg-type]
         self.sent_cook_commands = 0
@@ -444,13 +443,10 @@ async def test_cloud_close_releases_socket_then_discards_token(hass: object) -> 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("suspended", [False, True])
 async def test_diagnostics_are_minimal_and_redact_legacy_and_current_secrets(
     hass: object,
-    suspended: bool,
 ) -> None:
     coordinator, _transport = _coordinator(hass, cloud=True)
-    _transport.program_reads_suspended = suspended
     _transport.subscription_renewals = 2
     coordinator._async_status(
         {
@@ -532,7 +528,6 @@ async def test_diagnostics_are_minimal_and_redact_legacy_and_current_secrets(
     assert diagnostics["probe_slots"][1]["target_temperature_c"] is None
     assert diagnostics["probe_slots"][1]["target_lower_temperature_c"] == 60.0
     assert diagnostics["probe_slots"][1]["target_upper_temperature_c"] == 75.0
-    assert diagnostics["probe_program_reads_suspended"] is suspended
     assert diagnostics["probe_program_read_counts"] == {"requested": 3, "matched": 2}
     assert diagnostics["cloud_socket_received_types"] == [0x80]
     assert diagnostics["cloud_socket_received_messages"] == 2

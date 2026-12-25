@@ -143,31 +143,67 @@ def test_program_decoder_rejects_wrong_sessions_and_counts():
         parse_probe_program(b"\x00" * 65534, 10)
 
 
-def test_current_step_changes_between_single_range_and_absent_target():
+def poll(cache, rows, now, version=10, boot_count=None):
+    """Handle one cook report and return the slot that is asked about."""
+
+    cache.apply(rows, version, boot_count)
+    return cache.next_read(now)
+
+
+def target(row):
+    return row["target_temperature_c"]
+
+
+def test_a_target_is_read_once_and_kept_for_the_whole_cook():
     cache = ProbeTargets()
     row = probe(program_id_hex=PROGRAM_ID.hex(":"))
-    assert cache.sync([row], 10, 0) == [2]
-    assert row["target_temperature_c"] is None
-    cache.requested(2, 0)
-    assert cache.sync([row], 10, 1) == []
+    assert poll(cache, [row], 0) == 2
+    assert target(row) is None
+    assert poll(cache, [row], 1) is None
     cache.receive(program_frame(), 10, 1)
-    assert cache.sync([row], 10, 2) == []
-    assert row["target_temperature_c"] == 50
+    assert poll(cache, [row], 2) is None
+    assert target(row) == 50
     row["step_id"] = 1
-    cache.sync([row], 10, 3)
-    assert row["target_temperature_c"] is None
+    poll(cache, [row], 3)
+    assert target(row) is None
     assert (row["target_lower_temperature_c"], row["target_upper_temperature_c"]) == (40, 60)
     row["step_id"] = 2
-    cache.sync([row], 10, 4)
-    assert row["target_lower_temperature_c"] is None
-    assert row["target_upper_temperature_c"] is None
-    assert cache.sync([row], 10, 30) == [2]
-    cache.requested(2, 30)
-    cache.receive(program_frame(steps=[(2, [(9, 500), (3, 500)], 2)]), 10, 31)
-    cache.sync([row], 10, 32)
-    assert row["target_temperature_c"] == 50
-    cache.sync([row], 10, 91)
-    assert row["target_temperature_c"] is None
+    poll(cache, [row], 4)
+    assert row["target_lower_temperature_c"] is row["target_upper_temperature_c"] is None
+    # An occasional second look also finds a program changed under the same IDs.
+    assert poll(cache, [row], 300) is None
+    assert poll(cache, [row], 301) == 2
+    cache.receive(program_frame(steps=[(2, [(9, 500), (3, 500)], 2)]), 10, 302)
+    poll(cache, [row], 303)
+    assert target(row) == 50
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        "refused",
+        b"short",
+        program_frame(plan=1),
+        program_frame()[:2] + b"\xff" * 16 + program_frame()[18:],
+    ],
+)
+def test_no_failure_can_take_away_a_target_that_was_read(answer):
+    cache = ProbeTargets()
+    row = probe()
+    poll(cache, [row], 0)
+    cache.receive(program_frame(), 10, 1)
+    now = 301
+    for _ in range(20):
+        assert poll(cache, [row], now) == 2
+        if answer == "refused":
+            assert cache.refused(now)
+        elif answer is not None:
+            cache.receive(answer, 10, now)
+        now += 330
+        cache.apply([row], 10, None)
+        assert target(row) == 50
+    assert cache.unreadable(2)
 
 
 @pytest.mark.parametrize(
@@ -185,138 +221,111 @@ def test_current_step_changes_between_single_range_and_absent_target():
         {"program_id_hex": "g" * 32},
     ],
 )
-def test_invalid_or_finished_session_does_not_request_or_retain_targets(change):
+def test_a_probe_without_a_usable_session_is_not_read(change):
     cache = ProbeTargets()
     row = probe(**change, target_temperature_c=50)
-    assert cache.sync([row], 10, 0) == []
-    assert row["target_temperature_c"] is None
+    assert poll(cache, [row], 0) is None
+    assert target(row) is None
 
 
 def test_oem_manual_alert_uses_zero_uuid_with_active_session_identity():
     # Connect Hub firmware 2.0.3_7398 reports an all-zero UUID for manual alerts.
     cache = ProbeTargets()
     row = probe(program_id_hex=bytes(16).hex(":"), step_id=2, state="ACTIVE_FIXED")
-    assert cache.sync([row], 10, 0) == [2]
-    cache.requested(2, 0)
+    assert poll(cache, [row], 0) == 2
     frame = program_frame(steps=[(2, [(3, 489)], 2)])
-    frame = frame[:2] + bytes(16) + frame[18:]
-    cache.receive(frame, 10, 1)
-    cache.sync([row], 10, 2)
-    assert row["target_temperature_c"] == 48.9
+    cache.receive(frame[:2] + bytes(16) + frame[18:], 10, 1)
+    poll(cache, [row], 2)
+    assert target(row) == 48.9
     row["state"] = "PROBED"
-    assert cache.sync([row], 10, 3) == []
-    assert row["target_temperature_c"] is None
+    assert poll(cache, [row], 3) is None
+    assert target(row) is None
 
 
-def test_unsupported_version_duplicate_slots_reconnect_and_retired_replies():
+def test_old_versions_and_duplicate_slots_are_ignored():
+    cache = ProbeTargets()
+    assert poll(cache, [probe()], 0, version=4) is None
+    first, second = probe(), probe(session_id=9)
+    assert poll(cache, [first, second], 0) == 2
+    cache.receive(program_frame(11), 11, 1)  # The reply says how to read itself.
+    poll(cache, [first, second], 2)
+    assert (target(first), target(second)) == (50, None)
+
+
+def test_unseen_changes_forget_every_target():
     cache = ProbeTargets()
     row = probe()
-    assert cache.sync([row], 4, 0) == []
-    assert cache.sync([row, probe()], 10, 0) == [2]
-    cache.requested(2, 0)
-    row["session_id"] = 8
-    assert cache.sync([row], 10, 1) == []
-    cache.receive(program_frame(), 10, 2)  # Retired owner; no new read overlaps it.
-    assert cache.sync([row], 10, 2) == [2]
-    assert row["target_temperature_c"] is None
-    cache.requested(2, 2)
-    cache.receive(program_frame(11), 11, 3)  # The reply says how to read itself.
-    cache.sync([row], 10, 5)
-    assert row["target_temperature_c"] == 50
-    cache.clear()
-    cache.receive(program_frame(), 10, 6)
-    assert cache.sync([row], 10, 6) == [2]
-    assert row["target_temperature_c"] is None
-    cache.requested(2, 6)
-    cache.sync([], 10, 7)
-    cache.receive(program_frame(), 10, 8)
-
-
-def test_ambiguous_error_suspends_optional_reads_across_reconnect():
-    cache = ProbeTargets()
-    row = probe()
-    assert not cache.controller_error(0)
-    assert not cache.requests_suspended
-    cache.sync([row], 10, 0)
-    cache.controller_error(1)
-    assert not cache.requests_suspended
-    cache.requested(2, 1)
-    cache.controller_error(31)
-    assert not cache.requests_suspended
-    cache.receive(program_frame(), 10, 31)  # Drain the expired read before retrying.
-    cache.requested(2, 31)
-    assert cache.controller_error(32)
-    assert cache.requests_suspended
-    cache.clear()
-    assert cache.sync([row], 10, 33) == []
-    assert row["target_temperature_c"] is None
-
-
-def test_an_error_during_a_command_retries_the_read_once_then_stops():
-    cache = ProbeTargets()
-    row = probe()
-    cache.sync([row], 10, 0)
-    cache.command_error(0, 5)  # Nothing was being read.
-    cache.requested(2, 0)
-    cache.command_error(1, 5)
-    cache.receive(program_frame(), 10, 2)  # Too late to be trusted.
-    assert cache.sync([row], 10, 5) == []
-    assert row["target_temperature_c"] is None
-    assert cache.sync([row], 10, 6) == [2]
-    cache.requested(2, 6)
-    cache.receive(program_frame(), 10, 7)
-    assert not cache.requests_suspended
-
-    # A good answer in between starts the count again.
-    for now, suspended in ((40, False), (50, True)):
-        cache.requested(2, now)
-        cache.command_error(now + 1, 5)
-        assert cache.requests_suspended is suspended
-
-
-@pytest.mark.parametrize(
-    "bad",
-    [
-        b"short",
-        program_frame(plan=1),
-        program_frame()[:2] + b"\xff" * 16 + program_frame()[18:],
-    ],
-)
-def test_malformed_or_wrong_program_cannot_supply_a_target(bad):
-    cache = ProbeTargets()
-    row = probe()
-    cache.sync([row], 10, 0)
-    cache.requested(2, 0)
+    poll(cache, [row], 0, boot_count=1)
     cache.receive(program_frame(), 10, 1)
-    cache.sync([row], 10, 2)
-    assert row["target_temperature_c"] == 50
-    cache.sync([row], 10, 30)
-    cache.requested(2, 30)
-    cache.receive(bad, 10, 31)
-    assert cache.sync([row], 10, 31) == []
-    assert row["target_temperature_c"] is None
-    cache.receive(program_frame(), 10, 32)
-    assert cache.sync([row], 10, 33) == []
-    # An unreadable reply may have been for another probe, so this read is still open.
-    assert row["target_temperature_c"] == (50 if bad == b"short" else None)
+    for boot_count in (1, None, 1):
+        assert poll(cache, [row], 2, boot_count=boot_count) is None
+        assert target(row) == 50
+    # A restarted device can reuse every ID for another cook.
+    assert poll(cache, [row], 3, boot_count=2) == 2
+    assert target(row) is None
+    cache.receive(program_frame(), 10, 4)
+    cache.clear()  # The connection was replaced.
+    assert poll(cache, [row], 5, boot_count=2) == 2
+    assert target(row) is None
 
 
-def test_unrequested_slots_expired_windows_and_duplicates_do_not_replace_targets():
+def test_probes_are_read_one_at_a_time_and_a_failure_does_not_hold_up_the_next():
+    cache = ProbeTargets()
+    rows = [probe(slot_index=slot) for slot in range(3)]
+    assert poll(cache, rows, 0) == 0
+    assert poll(cache, rows, 1) is None
+    assert cache.refused(1)
+    assert not cache.refused(1)  # A second error is about something else.
+    assert cache.next_read(1) == 1
+    cache.receive(b"unreadable", 10, 2)
+    assert cache.next_read(2) == 2
+    cache.receive(program_frame(slot=2), 10, 3)
+    assert cache.next_read(3) is None
+    poll(cache, rows, 4)
+    assert [target(row) for row in rows] == [None, None, 50]
+    assert [cache.unreadable(slot) for slot in range(4)] == [True, True, False, False]
+    assert cache.next_read(30) == 0
+
+
+def test_an_error_that_was_not_about_the_read_does_not_lose_its_reply():
+    cache = ProbeTargets()
+    rows = [probe(slot_index=1), probe()]
+    assert poll(cache, rows, 0) == 1
+    assert cache.refused(1)
+    assert cache.next_read(1) == 2
+    cache.receive(program_frame(slot=1, plan=5), 10, 2)
+    cache.receive(program_frame(slot=1), 10, 2)
+    assert not cache.unreadable(1)
+    assert cache.next_read(2) is None  # The other read is still open.
+    poll(cache, rows, 3)
+    assert [target(row) for row in rows] == [50, None]
+    assert not cache.refused(31)  # Its window is over.
+
+
+def test_unrequested_expired_and_repeated_replies_do_not_replace_targets():
     cache = ProbeTargets()
     row = probe()
-    cache.sync([row], 10, 0)
     cache.receive(b"short", 10, 0)
-    cache.requested(2, 0)
+    cache.receive(program_frame(), 10, 0)
+    assert poll(cache, [row], 0) == 2
     cache.receive(program_frame(slot=1), 10, 1)
     cache.receive(program_frame(), 10, 30)
-    cache.receive(b"short", 10, 30)
-    cache.sync([row], 10, 30)
-    assert row["target_temperature_c"] is None
-    cache.requested(2, 30)
+    cache.apply([row], 10, None)
+    assert target(row) is None
+    assert cache.next_read(30) == 2
     cache.receive(program_frame(), 10, 31)
     cache.receive(program_frame(steps=[(0, [(3, 900)], 2)]), 10, 32)
-    cache.sync([row], 10, 33)
-    assert row["target_temperature_c"] == 50
+    poll(cache, [row], 33)
+    assert target(row) == 50
+    assert cache.read_counts == {
+        "requested": 2,
+        "matched": 1,
+        "mismatched": 0,
+        "late": 4,
+        "unreadable": 1,
+        "unanswered": 1,
+        "refused": 0,
+    }
 
 
 def test_modern_zero_ids_override_legacy_fields_and_invalid_widths_do_not_fallback():
@@ -339,147 +348,60 @@ def test_modern_zero_ids_override_legacy_fields_and_invalid_widths_do_not_fallba
 
 
 @pytest.mark.parametrize("transition", ["replace", "disappear", "reuse_all_ids"])
-def test_retired_session_reply_is_drained_before_requesting_replacement(transition):
+def test_a_reply_for_an_ended_session_is_never_used_for_the_next(transition):
     cache = ProbeTargets()
-    row = probe()
-    cache.sync([row], 10, 0)
-    cache.requested(2, 0)
+    assert poll(cache, [probe()], 0) == 2
     if transition != "replace":
-        cache.sync([], 10, 1)
+        assert poll(cache, [], 1) is None
     replacement = probe(session_id=7 if transition == "reuse_all_ids" else 8)
-    assert cache.sync([replacement], 10, 2) == []
+    assert poll(cache, [replacement], 2) is None
     cache.receive(program_frame(), 10, 3)
-    assert cache.sync([replacement], 10, 4) == [2]
-    assert replacement["target_temperature_c"] is None
-    cache.requested(2, 4)
+    assert poll(cache, [replacement], 4) == 2
+    assert target(replacement) is None
     cache.receive(program_frame(steps=[(0, [(3, 600)], 2)]), 10, 5)
-    cache.sync([replacement], 10, 6)
-    assert replacement["target_temperature_c"] == 60
-
-
-@pytest.mark.parametrize("reply", [None, b"unreadable"])
-def test_a_missed_reply_is_read_again_without_reconnecting(reply):
-    cache = ProbeTargets()
-    row = probe()
-    assert cache.sync([row], 10, 0) == [2]
-    cache.requested(2, 0)
-    if reply is not None:
-        cache.receive(reply, 10, 1)
-    assert cache.sync([row], 10, 29) == []
-    assert cache.unreadable(2, 30)
-    assert cache.sync([row], 10, 30) == [2]
-    assert cache.unreadable(2, 30)
-    cache.receive(program_frame(), 10, 30)  # Late, and nothing is in flight.
-    cache.requested(2, 30)
-    assert cache.unreadable(2, 31)
-    cache.receive(program_frame(), 10, 31)
-    cache.sync([row], 10, 32)
-    assert row["target_temperature_c"] == 50
-    assert not cache.unreadable(2, 32)
-    assert cache.read_counts == {
-        "requested": 2,
-        "matched": 1,
-        "mismatched": 0,
-        "late": 1,
-        "unreadable": int(reply is not None),
-        "unanswered": 1,
-        "refused": 0,
-    }
+    poll(cache, [replacement], 6)
+    assert target(replacement) == 60
 
 
 def test_a_finished_cook_keeps_the_target_of_its_last_step():
     cache = ProbeTargets()
     row = probe(state="COMPLETE", step_id=9)
-    assert cache.sync([row], 10, 0) == [2]
-    cache.requested(2, 0)
+    assert poll(cache, [row], 0) == 2
     cache.receive(program_frame(), 10, 1)
-    cache.sync([row], 10, 2)
+    poll(cache, [row], 2)
     assert (row["target_lower_temperature_c"], row["target_upper_temperature_c"]) == (40, 60)
     row.update(state="ACTIVE")
-    cache.sync([row], 10, 3)
+    poll(cache, [row], 3)
     assert row["target_upper_temperature_c"] is None
 
 
-def test_refused_reads_resume_later_and_only_while_nothing_else_is_open():
-    cache = ProbeTargets()
-    now, waits = 0, []
-    for _ in range(6):
-        assert cache.sync([probe()], 10, now) == [2]
-        cache.requested(2, now)
-        assert cache.controller_error(now)
-        refused_at = now
-        while cache.sync([probe()], 10, now) == []:
-            now += 100
-        waits.append(now - refused_at)
-    assert waits == [300, 600, 1200, 2400, 3600, 3600]
-    assert cache.sync([probe()], 10, now, idle=False) == []
-    assert cache.sync([probe()], 10, now) == [2]
-    cache.requested(2, now)
-    cache.receive(program_frame(), 10, now + 1)
-    row = probe()
-    cache.sync([row], 10, now + 2, idle=False)
-    assert row["target_temperature_c"] == 50
-    assert cache.read_counts["refused"] == 6
-    # Once a read works, the next one no longer waits for the others.
-    assert cache.sync([row], 10, now + 30, idle=False) == [2]
-
-
-def test_an_unreadable_reply_leaves_other_reads_their_window():
-    cache = ProbeTargets()
-    rows = [probe(slot_index=1), probe()]
-    cache.sync(rows, 10, 0)
-    for slot in (1, 2):
-        cache.requested(slot, 0)
-    cache.receive(b"unreadable", 10, 1)
-    assert cache.unreadable(1, 1) and cache.unreadable(2, 1)
-    # The first reply is still due, so a session with the same IDs must wait for it.
-    assert cache.sync([probe(slot_index=1, session_id=8), rows[1]], 10, 2) == []
-    cache.receive(program_frame(slot=1), 10, 3)
-    cache.receive(program_frame(), 10, 3)
-    replacement = probe(slot_index=1, session_id=8)
-    assert cache.sync([replacement, rows[1]], 10, 4) == [1]
-    assert replacement["target_temperature_c"] is None
-    assert rows[1]["target_temperature_c"] == 50
-    assert not cache.unreadable(2, 4)
-    assert cache.read_counts["late"] == 1
-
-
 @pytest.mark.parametrize("after", [[], [probe(state="PROBED")], [probe(session_id=8)]])
-def test_a_missed_read_does_not_outlive_its_session(after):
+def test_a_failed_read_does_not_outlive_its_session(after):
     cache = ProbeTargets()
-    for now in (0, 30):
-        cache.sync([probe()], 10, now)
-        cache.requested(2, now)
-    cache.sync([probe()], 10, 60)
-    assert cache.unreadable(2, 60)
-    due = cache.sync(after, 10, 61)
-    assert not cache.unreadable(2, 61)
-    assert cache.sync([probe(session_id=8)], 10, 62) == [2]
-    assert due == ([2] if after and after[0]["state"] == "ACTIVE" else [])
+    assert poll(cache, [probe()], 0) == 2
+    assert cache.refused(1)
+    assert cache.unreadable(2)
+    due = poll(cache, after, 2)
+    assert not cache.unreadable(2)
+    # A new session is read without the wait.
+    assert due == (2 if after and after[0]["state"] == "ACTIVE" else None)
 
 
-def test_reads_slow_down_while_replies_stay_missing_and_recover():
+@pytest.mark.parametrize("answer", [None, "refused", b"unreadable"])
+def test_every_failure_is_retried_more_slowly_and_recovers(answer):
     cache = ProbeTargets()
     asked = []
     for now in range(0, 2000, 5):
-        if cache.sync([probe()], 10, now):
+        if poll(cache, [probe()], now) is not None:
             asked.append(now)
-            cache.requested(2, now)
+            if answer == "refused":
+                assert cache.refused(now)
+            elif answer is not None:
+                cache.receive(answer, 10, now)
     gaps = [later - earlier for earlier, later in pairwise(asked)]
-    assert gaps[:7] == [30, 60, 90, 150, 270, 330, 330]
-    # A target set meanwhile starts a new session, which is read without that wait.
-    cache = ProbeTargets()
-    for now in (0, 30):
-        assert cache.sync([probe()], 10, now) == [2]
-        cache.requested(2, now)
-    assert cache.sync([probe()], 10, 60) == []
-    assert cache.sync([probe(session_id=8)], 10, 61) == [2]
-
-
-def test_controller_error_recognizes_pending_read_for_disappeared_session():
-    cache = ProbeTargets()
-    cache.sync([probe()], 10, 0)
-    cache.requested(2, 0)
-    cache.sync([], 10, 1)
-    cache.controller_error(2)
-    assert cache.requests_suspended
+    assert gaps[:6] == [30, 60, 120, 240, 300, 300]
+    row = probe()
+    assert poll(cache, [row], asked[-1] + 300) == 2
+    cache.receive(program_frame(), 10, asked[-1] + 301)
+    poll(cache, [row], asked[-1] + 302)
+    assert target(row) == 50 and not cache.unreadable(2)

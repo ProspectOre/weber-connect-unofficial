@@ -322,9 +322,6 @@ def test_target_needs_a_usable_probe_and_temperature():
             )
         await refused(controls.async_set_probe_target(1, 60), "probe_missing", number="2")
         await refused(controls.async_set_probe_target(9, 60), "probe_missing", number="10")
-        session._probe_targets.requests_suspended = True
-        session._probe_targets._resume_at = float("inf")
-        await refused(controls.async_set_probe_target(0, 60), "target_unreadable")
 
     simulate(hub, scenario)
     assert hub.commands == []
@@ -532,7 +529,6 @@ def test_a_controller_error_ends_the_change_without_disturbing_readings():
         await refused(session.controls.async_start_timer(0, 5), "not_confirmed")
         assert asyncio.get_running_loop().time() - started < 1
         assert session.message_version == 10
-        assert not session.program_reads_suspended
         assert session.cook_commands_ready
         hub.refused = set()
         await session.controls.async_start_timer(0, 5)
@@ -586,7 +582,6 @@ def test_two_late_errors_for_one_change_never_count_as_failed_reads():
         await asyncio.sleep(1)
         assert kinds(hub) == [0x04, 0x01]
         assert session.message_version == 9
-        assert not session.program_reads_suspended
         await asyncio.sleep(30)
         hub.push(0x87)
         await asyncio.sleep(1)
@@ -843,40 +838,42 @@ def test_a_late_report_that_the_old_target_is_gone_does_not_lose_the_new_one():
     simulate(hub, scenario)
 
 
-def test_a_target_is_kept_when_its_slot_can_no_longer_be_read():
+@pytest.mark.parametrize("fault", ["ignored", "refused"])
+def test_a_target_is_kept_when_its_slot_can_no_longer_be_read(fault):
     hub = SimulatedHub()
 
     async def scenario(session):
         controls = session.controls
         await controls.async_set_probe_target(0, 60)
-        hub.ignored = {0x0B}  # The next read of this slot gets no answer.
-        await asyncio.sleep(70)
+        setattr(hub, fault, {0x0B})
+        await asyncio.sleep(345)  # Past the next look at the target.
         assert session.target_unreadable(0) and not session.target_unreadable(1)
-        assert not session.program_reads_suspended
         sent = len(hub.commands)
         await refused(controls.async_set_probe_target(0, 70), "target_unreadable")
         assert len(hub.commands) == sent
+        setattr(hub, fault, set())
+        await asyncio.sleep(120)
+        await controls.async_set_probe_target(0, 70)
+        assert session.socket_connections == 1
 
     simulate(hub, scenario)
 
 
-def test_a_hub_that_refuses_target_reads_is_found_out_and_left_alone():
+def test_a_hub_that_refuses_target_reads_is_found_out():
     hub = SimulatedHub()
     hub.refused = {0x0B}
 
     async def scenario(session):
         controls = session.controls
         await refused(controls.async_set_probe_target(0, 60), "not_confirmed")
-        assert not session.program_reads_suspended
-        # The read is tried again once an error can no longer belong to the change.
-        await asyncio.sleep(60)
-        assert session.program_reads_suspended
+        await asyncio.sleep(3600)
         sent = len(hub.commands)
         await refused(controls.async_set_probe_target(0, 70), "target_unreadable")
         assert len(hub.commands) == sent
+        assert hub.reads.count(0x0B) < 20
         assert session.socket_connections == 1
 
-    # A refused target read alone never costs the connection.
+    # A refused target read never costs the connection.
     simulate(hub, scenario)
 
 

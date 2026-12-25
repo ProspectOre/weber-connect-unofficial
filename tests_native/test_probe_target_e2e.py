@@ -62,12 +62,17 @@ class _Grill:
         if message.type_value == 0x05:
             self.report()
         elif message.type_value == 0x07:
+            if self.faults[:1] == ["refused before status"]:
+                return  # Still open when the refusal arrives.
             self.push(0x83, tlv(4, b"\x03") + tlv(15, b"\x02"))
         elif message.type_value == 0x0B:
             self.target_reads += 1
             fault = self.faults.pop(0) if self.faults else None
             if fault == "refused":
                 self.push(0x87, b"\x01")
+            elif fault == "refused before status":
+                self.push(0x87, b"\x01")
+                self.push(0x83, tlv(4, b"\x03") + tlv(15, b"\x02"))
             elif fault == "unreadable":
                 self.push(0x86, b"\x01")
             elif fault != "lost":
@@ -101,6 +106,8 @@ class _Grill:
         (10, ["lost", "lost"], True),
         (10, ["unreadable"], True),
         (10, ["refused"], True),
+        (10, ["refused", "refused"], True),
+        (10, ["refused before status", "refused"], True),
         (11, ["refused", "refused", "lost", "unreadable"], True),
     ],
 )
@@ -126,8 +133,8 @@ async def test_targets_set_in_the_weber_app_reach_home_assistant(
         patch(f"{MODULE}.coordinator.WeberCloudClient", _ScriptedCloudClient),
         patch(f"{MODULE}.weber_cloud_socket.connect", connect),
         patch(f"{MODULE}.weber_cloud_socket.STATUS_INTERVAL", 0.05),
-        patch(f"{MODULE}.probe_targets.PROGRAM_REFRESH_SECONDS", 0.2),
-        patch(f"{MODULE}.probe_targets.REFUSED_RETRY_SECONDS", 0.2),
+        patch(f"{MODULE}.probe_targets.READ_WINDOW_SECONDS", 0.2),
+        patch(f"{MODULE}.probe_targets.RECHECK_SECONDS", 0.1),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         registry = er.async_get(hass)
@@ -141,6 +148,12 @@ async def test_targets_set_in_the_weber_app_reach_home_assistant(
                     )
             await _wait_for_state(hass, entity_id, expected)
         assert not grill.faults
+        # Later failures must not take a target away again.
+        grill.faults = ["refused", "lost", "unreadable", "refused"]
+        async with asyncio.timeout(5):
+            while grill.faults:
+                await asyncio.sleep(0.02)
+                assert hass.states.get(entity_id).state == "95.0"
         # A grill that starts up badly must not cost the temperature stream.
         assert connect.await_count == 1 and not grill.closed
         assert await hass.config_entries.async_unload(entry.entry_id)

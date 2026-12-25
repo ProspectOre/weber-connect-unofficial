@@ -2,7 +2,7 @@
   "candidate": "3.4.0b4",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-25",
-  "runtime_sha256": "ddb64a5fc3a1809eefddaa2a693537e69650a65033ad3ec644a84e20d722db00",
+  "runtime_sha256": "08b30861f15d5803b801e37fbca1fe34899f447dcaf27c8326bd77c81d62ca9a",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},

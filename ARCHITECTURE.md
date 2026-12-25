@@ -93,25 +93,20 @@ Home Assistant retains no credential after the flow is discarded.
   status frames are structurally checksummed but not peer-authenticated, so
   they are never published as Home Assistant telemetry.
 - Active probe programs use a narrowly scoped read (`0x0B`, probe type and slot)
-  on the same authenticated socket. Responses must come from the authenticated
-  controller and match the current in-flight probe, program and plan. Each reply is read in the
-  layout its own version names, as in the Weber app.
-  The controller assigns independent response sequences; it does not echo
-  request or session IDs. Session changes discard targets but retain the original
-  outstanding read owner until its reply is consumed, its 30-second window ends
-  or the connection resets. A lost or undecodable reply leaves the target
-  unknown until the slot is read again: first when the window ends, then after
-  30 seconds, doubling to at most five minutes until a reply can be used.
-  The current step selects a single
-  target or a range. Program data refreshes at most every 30 seconds per active
-  probe and expires after 60 seconds; session changes and reconnects discard it.
-  An error while a program read is pending suspends optional reads for five
-  minutes, doubling after each refusal in a row to at most an hour, and then only
-  while no status read is open. If every status read was already answered, only the
-  program read can have been refused, so the connection is kept. Otherwise normal
-  failure/recovery applies.
-  An error within 50 seconds of a command may answer either one, so the read is
-  tried once more, and only a second refusal suspends it.
+  on the same authenticated socket. A program is a fact about a probe session, so
+  it is read once and kept until the session's IDs leave the cook report, the
+  device restarts or the connection is replaced. The current step selects a single
+  target or a range. As a safeguard it is read again every five minutes.
+  Only one of these reads is open at a time, because neither replies nor errors
+  name the request they answer. An open read ends with its reply, an error or its
+  30-second window. Its slot stays reserved if the session ends first, so a reply
+  is never used for the next session.
+  Every failure (refused, unreadable, mismatched or unanswered) is handled the same
+  way: known targets stay, and the slot is read again after 30 seconds, doubling to
+  at most five minutes. An error while a target read is open never counts against
+  the connection. If a status read was refused instead, the next one is refused too
+  and normal recovery applies.
+  Each reply is read in the layout its own version names, as in the Weber app.
 
 The coordinator normalizes cloud status into one stable state shape. Probe
 1 and Probe 2 form the baseline entity set. Probe 3, Probe 4, and other
