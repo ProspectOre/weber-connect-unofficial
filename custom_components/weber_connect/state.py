@@ -85,6 +85,10 @@ def normalize_state(
         else None
     )
     hardware_errors = raw.get("hardware_error_codes")
+    # Reports are merged, so an earlier update's progress and version can still be here.
+    update_status = _text(raw.get("firmware_update_status"))
+    update_moving = update_status in {"downloading", "installing"}
+    update_pending = update_status not in {None, "unknown", "up_to_date", "checking"}
 
     state: dict[str, Any] = {
         "updated_at": _utc_now(),
@@ -124,9 +128,13 @@ def normalize_state(
         "software_version": _text(raw.get("software_version")),
         "hardware_version": _text(raw.get("hardware_version")),
         "hardware_error_codes": hardware_errors if isinstance(hardware_errors, list) else None,
-        "firmware_update_status": _text(raw.get("firmware_update_status")),
-        "firmware_update_progress": _percent(raw.get("firmware_update_progress")),
-        "firmware_update_version": _text(raw.get("firmware_update_version")),
+        "firmware_update_status": update_status,
+        "firmware_update_progress": (
+            _percent(raw.get("firmware_update_progress")) if update_moving else None
+        ),
+        "firmware_update_version": (
+            _text(raw.get("firmware_update_version")) if update_pending else None
+        ),
     }
     probes = raw.get("probes")
     if not isinstance(probes, list):

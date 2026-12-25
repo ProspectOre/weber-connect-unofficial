@@ -18,6 +18,7 @@ right. The commands that change a device are the same. **It has only been tested
 - A new **Alert** event tells automations when a probe is disconnected, a cook or timer is
   finished, the grill reaches its temperature or the device reports an error. It relies on
   the device sending the alert, and no real Hub or grill has been seen sending one yet.
+  Devices that use a message version before 10 never fire it.
 - New readings for devices that report them: whether the grill is heating, cooling or at
   temperature, the time left in a cleaning, hardware problems and the firmware update
   status. **None of these has been tested on a real grill.** If you have one, please report

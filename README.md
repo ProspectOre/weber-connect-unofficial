@@ -79,8 +79,9 @@ show unknown readings. Local telemetry without authenticated peer setup is disab
 From 3.4.0b5 an **Alert** event fires when the device reports that a probe is
 disconnected, a cook or timer is finished, the grill has reached its temperature or there
 is a device error. An error comes as a number, because the device sends no explanation.
-Don't rely on it for safety: alerts have not been seen from a real device yet, and one
-sent while the connection is down is missed.
+Devices that use a message version before 10 send alerts in a form Home Assistant doesn't
+read, so the event never fires for them. Don't rely on it for safety: alerts have not
+been seen from a real device yet, and one sent while the connection is down is missed.
 
 Also from 3.4.0b5, a device that reports them gets **Heating status**, **Cleaning time
 remaining**, **Hardware problem** and **Firmware update**. They have never been tested on a

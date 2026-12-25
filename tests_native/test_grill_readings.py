@@ -176,6 +176,37 @@ async def test_partial_appliance_reports_keep_and_clear_grill_readings() -> None
     assert states[1]["firmware_update_version"] == "2.1.0"
 
 
+@pytest.mark.parametrize(
+    ("status", "progress", "version"),
+    [
+        ("downloading", 40, "2.1.0"),
+        ("installing", 40, "2.1.0"),
+        ("available", None, "2.1.0"),
+        ("awaiting_restart", None, "2.1.0"),
+        ("failed", None, "2.1.0"),
+        # The device can leave out both once it is done, so the old ones are still known.
+        ("up_to_date", None, None),
+        ("checking", None, None),
+        ("unknown", None, None),
+        (None, None, None),
+    ],
+)
+def test_finished_update_drops_its_progress_and_version(
+    status: str | None, progress: int | None, version: str | None
+) -> None:
+    state = normalize_state(
+        {
+            "firmware_update_status": status,
+            "firmware_update_progress": 40,
+            "firmware_update_version": "2.1.0",
+        },
+        source="cloud",
+        connected=True,
+    )
+    assert state["firmware_update_progress"] == progress
+    assert state["firmware_update_version"] == version
+
+
 def test_a_hub_without_these_readings_reports_none() -> None:
     state = cook_state(b"")
     assert {key: state[key] for key in KEYS} == dict.fromkeys(KEYS)
