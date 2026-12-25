@@ -5,9 +5,8 @@
 3.4.0b3 with a new way of reading probe targets, for targets that never appeared or went
 missing. **It has only been tested in simulation.**
 
-- Home Assistant now reads a target once and keeps it for the whole cook, as the Weber app
-  does. Before, it asked again every 30 seconds and forgot the target after a minute without
-  an answer.
+- Home Assistant now keeps a target for the whole cook, as the Weber app does, and checks it
+  again every minute. Before, it forgot the target after a minute without an answer.
 - If the device refuses, or its answer is lost or can't be read, a target already showing
   stays. Home Assistant asks again after 30 seconds, slowing to every five minutes. Before,
   one refusal turned all targets off until the integration was reloaded.

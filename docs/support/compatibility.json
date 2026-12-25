@@ -2,7 +2,7 @@
   "schema_version": 1,
   "current_candidate": {
     "version": "3.4.0b4",
-    "publication_status": "unpublished",
+    "publication_status": "published_beta",
     "hardware_status": "pending_hardware_validation",
     "receipts": {
       "readiness": "docs/validation/3.4.0b4-readiness.md",
@@ -405,7 +405,7 @@
       "status": "instrumented",
       "product_families": ["connect_smart_grilling_hub", "smokefire", "genesis_smart", "portable_probes"],
       "sources": ["docs/validation/3.4.0b4-rc-automated.json", "docs/validation/3.4.0b4-rc-physical.json", "docs/validation/3.4.0b3-rc-automated.json", "docs/validation/3.4.0b3-rc-physical.json", "docs/validation/3.4.0b2-rc-automated.json", "docs/validation/3.4.0b2-rc-physical.json", "docs/validation/3.4.0rc1-rc-automated.json", "docs/validation/3.4.0rc1-rc-physical.json", "docs/validation/3.3.0-rc-automated.json", "docs/validation/3.3.0-rc-physical.json", "docs/validation/3.3.0rc18-rc-automated.json", "docs/validation/3.3.0rc18-rc-physical.json", "docs/validation/3.3.0rc17-rc-automated.json", "docs/validation/3.3.0rc17-rc-physical.json", "docs/validation/3.3.0rc16-connect-hub-trial.md", "docs/validation/3.3.0rc15-readiness.md", "docs/validation/3.2.2rc6-live-observation.json"],
-      "disposition": "3.4.0b4 reads each probe target once and keeps it for the cook, reads the replies the Weber app reads, and has not run on a real device. 3.4.0b3 changed how the controls are named and shown, and has not run on a real device either. A normal pairing passed on 3.4.0b2. The 3.4.0rc1 Hub control test applies to 3.4.0rc1, because 3.4.0b2 changes Bluetooth pairing. The 3.3.0 Hub trials apply to 3.3.0. The RC18 Hub trials apply to RC18, because 3.3.0 adds cloud and pairing recovery changes. The RC17 Hub trials apply to RC17. The RC16 Hub trial and Searwood reports apply to RC16."
+      "disposition": "3.4.0b4 keeps each probe target for the cook and rechecks it every minute, reads the replies the Weber app reads, and has not run on a real device. 3.4.0b3 changed how the controls are named and shown, and has not run on a real device either. A normal pairing passed on 3.4.0b2. The 3.4.0rc1 Hub control test applies to 3.4.0rc1, because 3.4.0b2 changes Bluetooth pairing. The 3.3.0 Hub trials apply to 3.3.0. The RC18 Hub trials apply to RC18, because 3.3.0 adds cloud and pairing recovery changes. The RC17 Hub trials apply to RC17. The RC16 Hub trial and Searwood reports apply to RC16."
     },
     {
       "id": "hacs-read-only-cloud-boundary",
