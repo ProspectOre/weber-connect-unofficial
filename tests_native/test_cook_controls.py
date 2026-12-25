@@ -322,8 +322,6 @@ def test_target_needs_a_usable_probe_and_temperature():
             )
         await refused(controls.async_set_probe_target(1, 60), "probe_missing", number="2")
         await refused(controls.async_set_probe_target(9, 60), "probe_missing", number="10")
-        session._probe_targets.requests_suspended = True
-        await refused(controls.async_set_probe_target(0, 60), "target_unreadable")
 
     simulate(hub, scenario)
     assert hub.commands == []
@@ -531,7 +529,6 @@ def test_a_controller_error_ends_the_change_without_disturbing_readings():
         await refused(session.controls.async_start_timer(0, 5), "not_confirmed")
         assert asyncio.get_running_loop().time() - started < 1
         assert session.message_version == 10
-        assert not session.program_reads_suspended
         assert session.cook_commands_ready
         hub.refused = set()
         await session.controls.async_start_timer(0, 5)
@@ -585,7 +582,6 @@ def test_two_late_errors_for_one_change_never_count_as_failed_reads():
         await asyncio.sleep(1)
         assert kinds(hub) == [0x04, 0x01]
         assert session.message_version == 9
-        assert not session.program_reads_suspended
         await asyncio.sleep(30)
         hub.push(0x87)
         await asyncio.sleep(1)
@@ -842,46 +838,72 @@ def test_a_late_report_that_the_old_target_is_gone_does_not_lose_the_new_one():
     simulate(hub, scenario)
 
 
-def test_a_target_is_kept_when_its_slot_can_no_longer_be_read():
+@pytest.mark.parametrize("fault", ["ignored", "refused"])
+def test_a_target_is_kept_when_its_slot_can_no_longer_be_read(fault):
     hub = SimulatedHub()
 
     async def scenario(session):
         controls = session.controls
         await controls.async_set_probe_target(0, 60)
-        hub.ignored = {0x0B}  # The next read of this slot gets no answer.
-        await asyncio.sleep(70)
+        setattr(hub, fault, {0x0B})
+        await asyncio.sleep(105)  # Past the next look at the target.
         assert session.target_unreadable(0) and not session.target_unreadable(1)
-        assert not session.program_reads_suspended
         sent = len(hub.commands)
         await refused(controls.async_set_probe_target(0, 70), "target_unreadable")
         assert len(hub.commands) == sent
+        setattr(hub, fault, set())
+        await asyncio.sleep(120)
+        await controls.async_set_probe_target(0, 70)
+        assert session.socket_connections == 1
 
     simulate(hub, scenario)
 
 
-def test_a_hub_that_refuses_target_reads_is_found_out_and_left_alone():
+@pytest.mark.parametrize("fault", ["ignored", "refused"])
+def test_a_probe_that_cannot_be_read_does_not_stop_a_change_to_another(fault):
+    hub = SimulatedHub()
+    hub.probes[1] = {"state": ACTIVE, "temperature": 250, "program": ZERO, "plan": 1}
+    faulty = {"ignored": None, "refused": 0x87}[fault]
+    answer = hub.send
+
+    async def send(data):
+        message = socket.decode_routed_message(data)
+        if (message.type_value, message.payload) == (0x0B, b"\x01\x01"):
+            if faulty is not None:
+                # A slow refusal can arrive after the next command.
+                asyncio.get_running_loop().call_later(2, hub.push, faulty, b"\x00\x01\x01")
+            return
+        await answer(data)
+
+    hub.send = send
+
+    async def scenario(session):
+        # Start the changes at different points of the other probe's reads.
+        for number in range(60):
+            await session.controls.async_set_probe_target(0, 60 + number % 2)
+            await asyncio.sleep(7)
+        assert session.target_unreadable(1) and not session.target_unreadable(0)
+        assert session.socket_connections == 1
+
+    simulate(hub, scenario)
+
+
+def test_a_hub_that_refuses_target_reads_is_found_out():
     hub = SimulatedHub()
     hub.refused = {0x0B}
 
     async def scenario(session):
         controls = session.controls
         await refused(controls.async_set_probe_target(0, 60), "not_confirmed")
-        assert not session.program_reads_suspended
-        # The read is tried again once an error can no longer belong to the change.
-        await asyncio.sleep(60)
-        assert session.program_reads_suspended
+        await asyncio.sleep(3600)
         sent = len(hub.commands)
         await refused(controls.async_set_probe_target(0, 70), "target_unreadable")
         assert len(hub.commands) == sent
+        assert hub.reads.count(0x0B) < 20
+        assert session.socket_connections == 1
 
-    simulate(
-        hub,
-        scenario,
-        errors=[
-            "Weber Cloud connection failed (WeberCloudRequestRejected): "
-            "The hub rejected the cloud request."
-        ],
-    )
+    # A refused target read never costs the connection.
+    simulate(hub, scenario)
 
 
 COMMANDS = (
@@ -994,6 +1016,19 @@ def test_display_content_needs_the_device_to_support_it():
 
     simulate(hub, scenario)
     assert hub.commands == [(0x09, b"\x16\x01\x03")]
+
+
+def test_a_refused_light_is_reported_while_a_target_read_is_open():
+    hub = simulated_grill()
+    hub.probes[0].update(state=ACTIVE, plan=1)
+    hub.ignored = {0x0B}
+    hub.refused = {0x09}
+
+    async def scenario(session):
+        assert session._probe_targets._reading is not None
+        await refused(session.controls.async_toggle_light(), "not_confirmed")
+
+    simulate(hub, scenario, **GRILL)
 
 
 @pytest.mark.parametrize("refuse", [False, True])

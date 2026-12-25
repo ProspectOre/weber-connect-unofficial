@@ -116,24 +116,28 @@ async def test_live_status_fetches_program_and_advances_target_without_reconnect
     assert not connection.closed
 
 
-async def test_ambiguous_error_surfaces_and_suspends_optional_reads_during_recovery():
+@pytest.mark.parametrize("status_read_open", [False, True])
+async def test_a_refused_target_read_keeps_the_connection(status_read_open):
     connection = FakeConnection([message(0x80, active_probe())])
-    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
+    session = socket.WeberCloudSession(
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=11
+    )
     session._connection = connection
-    assert not session.program_reads_suspended
-    await session._async_receive_status(session._connection)
-    connection.responses.append(message(0x87, sequence=869))
-    with pytest.raises(socket.WeberCloudSocketError, match="rejected"):
-        await session._async_receive_status(session._connection)
-    assert session.program_reads_suspended
-    await session._async_close_connection()
-    replacement = FakeConnection([message(0x80, active_probe()), message(0x87, sequence=900)])
-    session._connection = replacement
-    status = await session._async_receive_status(session._connection)
+    await session._async_receive_status(connection)
+    if status_read_open:
+        await session._async_send(0x07)
+    connection.responses.extend(
+        [message(0x87, tlv(0, b"\x01"), sequence=869), message(0x80, active_probe())]
+    )
+    status = await session._async_receive_status(connection)
     assert status["probes"][0]["target_temperature_c"] is None
-    assert not replacement.sent
+    assert session.target_unreadable(2)
+    assert session.program_read_error == "INVALID_APPLIANCE_STATE"
+    assert session.message_version == 11 and not connection.closed
+    # With no target read open, an error is about telemetry.
+    connection.responses.append(message(0x87, sequence=870))
     with pytest.raises(socket.WeberCloudSocketError, match="rejected"):
-        await session._async_receive_status(session._connection)
+        await session._async_receive_status(connection)
 
 
 async def test_socket_rotation_discards_program_cache_and_request_correlation():
@@ -202,8 +206,8 @@ async def test_run_consumes_program_and_session_changes_between_polls():
     ]
 
 
-async def test_program_error_between_polls_is_reported():
-    connection = FakeConnection([message(0x80, active_probe()), message(0x87)])
+async def test_telemetry_error_between_polls_is_reported():
+    connection = FakeConnection([message(0x80, active_probe()), message(0x87), message(0x87)])
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
     session._connection = connection
     errors = []
@@ -216,7 +220,6 @@ async def test_program_error_between_polls_is_reported():
     await asyncio.wait_for(session.async_run(lambda _: None, error), timeout=1)
     assert len(errors) == 1
     assert "rejected" in errors[0]
-    assert session.program_reads_suspended
     assert connection.closed
 
 
