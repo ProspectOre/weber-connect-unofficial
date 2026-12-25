@@ -109,9 +109,10 @@ def test_hardware_status_must_match_the_channel(registry_for, version: str, stat
         validate_registry(registry, ROOT)
 
 
-def test_published_stable_rejects_a_release_candidate(registry_for) -> None:
-    with pytest.raises(SupportError, match="must not use a release-candidate version"):
-        validate_registry(registry_for(BETA, "published_stable"), ROOT)
+@pytest.mark.parametrize("version", [BETA, "3.4.0b2"])
+def test_published_stable_rejects_a_prerelease(registry_for, version: str) -> None:
+    with pytest.raises(SupportError, match="must not use a beta or release-candidate version"):
+        validate_registry(registry_for(version, "published_stable"), ROOT)
 
 
 @pytest.mark.parametrize("change", [{"verified": {}}, {"status": PENDING}])
@@ -218,12 +219,12 @@ def test_candidate_hardware_claim_requires_a_reporter_comment(
         validate_registry(registry, ROOT)
 
 
-def test_published_beta_requires_a_release_candidate_version() -> None:
+def test_published_beta_requires_a_prerelease_version() -> None:
     registry = json.loads((ROOT / "docs/support/compatibility.json").read_text())
     candidate = registry["current_candidate"]
     candidate.update(version="3.3.0", publication_status="published_beta")
     with pytest.raises(
-        SupportError, match="published beta must use an exact release-candidate version"
+        SupportError, match="published beta must use an exact beta or release-candidate version"
     ):
         validate_registry(registry, ROOT)
 
