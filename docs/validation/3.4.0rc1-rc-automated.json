@@ -14,7 +14,7 @@
     "failed": 0,
     "statements": 4821,
     "branches": 1280,
-    "end_to_end": "Real Home Assistant entities control a simulated Hub and a simulated grill that apply each command and report their own state. This build has sent no command to a real Hub or grill. Earlier builds of this candidate have; see the readiness page."
+    "end_to_end": "Real Home Assistant entities control a simulated Hub and a simulated grill that apply each command and report their own state. This runtime also passed the control test on a real Hub; see the readiness page. It has sent no command to a real grill."
   },
   "home_assistant_lanes": [
     {

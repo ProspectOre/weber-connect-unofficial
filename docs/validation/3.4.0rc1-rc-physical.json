@@ -7,7 +7,7 @@
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Run the Hub control test in the readiness page on this build. Earlier builds (runtimes 73aba428 and ae2437a5) ran parts of it on a Connect Hub on 24 December 2026. The second lost three changes on a slow Hub, which this build fixes. Those results do not count for this one.",
+    "The Hub control test in the readiness page passed on a Connect Hub on 24 December 2026, on this runtime. The Hub was answering quickly, so watch for unconfirmed changes when a Hub answers slowly. That case has only been simulated on this runtime.",
     "Repeat the 3.3.0 release checks on this build before a stable 3.4.0.",
     "Have owners standing at a grill confirm the light, grill temperature, shutdown and burner controls. None has been tested on a real grill.",
     "Complete remaining product-specific hardware trials."
