@@ -516,15 +516,28 @@ async def test_options_use_registered_slots_and_preserve_hidden_names(hass: Any)
         options=WeberOptions(probe_names=("", "", "Hidden", "Spare")).as_dict(),
     )
     entry.add_to_hass(hass)
-    er.async_get(hass).async_get_or_create(
-        "sensor", DOMAIN, f"{ADDRESS}_probe_4_temperature", config_entry=entry
-    )
+    for number, suffix in ((4, "temperature"), (5, "reading_status"), (16, "temperature")):
+        er.async_get(hass).async_get_or_create(
+            "sensor", DOMAIN, f"{ADDRESS}_probe_{number}_{suffix}", config_entry=entry
+        )
     result = await hass.config_entries.options.async_init(entry.entry_id)
     schema = result["data_schema"]
     validated = schema({CONF_PROBES: {}, "controls": {}})
     fields = schema.schema[CONF_PROBES].schema.schema
     suggested = {str(field): field.description["suggested_value"] for field in fields}
-    assert suggested == {"probe_name_1": "", "probe_name_2": "", "probe_name_4": "Spare"}
+    assert suggested == {
+        "probe_name_1": "",
+        "probe_name_2": "",
+        "probe_name_4": "Spare",
+        "probe_name_5": "",
+        "probe_name_16": "",
+    }
+    for path in (_STRINGS_PATH, _STRINGS_PATH.parent / "translations" / "en.json"):
+        strings = json.loads(await hass.async_add_executor_job(path.read_text))
+        labels = strings["options"]["step"]["init"]["sections"]["probes"]["data"]
+        assert suggested.keys() <= labels.keys()
+        for number in range(1, 17):
+            assert labels[f"probe_name_{number}"] == f"Probe {number} nickname"
     assert validated[CONF_PROBES] == {}
     # Reported while the form is open, so the form never showed its name.
     er.async_get(hass).async_get_or_create(

@@ -124,7 +124,19 @@
               "probe_name_1": "Probe 1 nickname",
               "probe_name_2": "Probe 2 nickname",
               "probe_name_3": "Probe 3 nickname",
-              "probe_name_4": "Probe 4 nickname"
+              "probe_name_4": "Probe 4 nickname",
+              "probe_name_5": "Probe 5 nickname",
+              "probe_name_6": "Probe 6 nickname",
+              "probe_name_7": "Probe 7 nickname",
+              "probe_name_8": "Probe 8 nickname",
+              "probe_name_9": "Probe 9 nickname",
+              "probe_name_10": "Probe 10 nickname",
+              "probe_name_11": "Probe 11 nickname",
+              "probe_name_12": "Probe 12 nickname",
+              "probe_name_13": "Probe 13 nickname",
+              "probe_name_14": "Probe 14 nickname",
+              "probe_name_15": "Probe 15 nickname",
+              "probe_name_16": "Probe 16 nickname"
             }
           },
           "controls": {
