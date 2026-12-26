@@ -2020,7 +2020,13 @@ def test_unknown_display_setting_blocks_changes_until_recognized(
         with patch.object(session, "async_send_cook_command", setting_changed):
             await refused(change(choice), "setting_unreadable")
         assert hub.commands == []
-        await change(choice)
+
+        async def unrelated_report(command):
+            session.controls.receive_settings({key: None, "battery_level": 50})
+            await send(command)
+
+        with patch.object(session, "async_send_cook_command", unrelated_report):
+            await change(choice)
 
     simulate(hub, scenario)
     assert hub.commands == [(0x09, bytes([tag, 1, expected]))]

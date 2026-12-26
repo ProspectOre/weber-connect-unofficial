@@ -336,12 +336,12 @@ async def _connect(
     except BleakOutOfConnectionSlotsError as exc:
         raise WeberBluetoothError(
             "Every Bluetooth proxy connection slot is busy. No pairing request was sent. "
-            "Select Retry pairing when a slot is free."
+            "Free a slot before you try again."
         ) from exc
     except (BleakError, TimeoutError) as exc:
         raise WeberBluetoothError(
             "The Bluetooth connection could not be established. No pairing request was sent. "
-            "Select Retry pairing when the device is in range."
+            "Make sure the device is in range before you try again."
         ) from exc
 
 

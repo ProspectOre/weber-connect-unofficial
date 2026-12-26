@@ -328,7 +328,8 @@ class CookControls:
         elif settings.get("device_state") is not None:
             self._active_at = None
             self._stop_grill()
-        self._settings = settings
+        # A partial report leaves out settings it says nothing about.
+        self._settings |= {key: value for key, value in settings.items() if value is not None}
         self._receive(Source.SETTINGS, settings)
 
     def _receive(self, source: Source, report: CookReport) -> None:
