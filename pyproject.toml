@@ -28,6 +28,8 @@ asyncio_mode = "auto"
 pythonpath = ["."]
 testpaths = ["tests_native"]
 timeout = 60
+# Home Assistant must alias httpx before respx is imported.
+addopts = "-p no:respx"
 
 [tool.coverage.run]
 branch = true

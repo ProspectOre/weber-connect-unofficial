@@ -57,7 +57,6 @@ def test_ci_runs_every_pull_request_on_safe_runners() -> None:
         "attribution",
         "matrix",
         "validate",
-        "latest-smoke",
         "hassfest",
         "hacs",
     }

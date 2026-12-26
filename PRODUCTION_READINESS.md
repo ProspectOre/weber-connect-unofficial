@@ -14,8 +14,8 @@ hardware results with their exact setup and source as they arrive. See the
 
 ## Checks for both channels
 
-CI runs the pinned Home Assistant suites at 100% statement and branch coverage,
-the latest Home Assistant smoke lane, lint and type checks, security and
+CI runs the full suite at 100% statement and branch coverage on the oldest
+supported and the newest released Home Assistant, plus lint and type checks, security and
 dependency checks, release and support validation, HACS, and Hassfest. The PR
 also needs CodeQL and shared review. See the [contributor checks](CONTRIBUTING.md#development-setup).
 

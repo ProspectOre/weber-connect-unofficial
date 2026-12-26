@@ -16,7 +16,6 @@ from homeassistant.const import CONF_ADDRESS
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.weber_connect import async_setup_entry
 from custom_components.weber_connect import bluetooth as transport
@@ -33,6 +32,7 @@ from custom_components.weber_connect.models import CompanionIdentity, PairingRes
 from custom_components.weber_connect.options import ConnectionMode, ControlAccess, WeberOptions
 from custom_components.weber_connect.support import SupportJournal
 from custom_components.weber_connect.weber_cloud import CloudConfig
+from tests_native.ha_testing import MockConfigEntry
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
+from homeassistant.helpers import storage as ha_storage
 from homeassistant.helpers.storage import Store as HomeAssistantStore
 
 from custom_components.weber_connect import pairing_storage
@@ -24,6 +25,8 @@ from custom_components.weber_connect.silabs_secure import (
 _REAL_STORE_ASYNC_LOAD = HomeAssistantStore._async_load
 _REAL_STORE_ASYNC_WRITE_DATA = HomeAssistantStore._async_write_data
 _REAL_STORE_ASYNC_REMOVE = HomeAssistantStore.async_remove
+# From 2026.11 the test package replaces this class instead of the methods above.
+_REAL_FILE_STORE_IO = getattr(ha_storage, "_FileStoreIO", None)
 
 
 def tlv(tag: int, value: bytes) -> bytes:
@@ -293,12 +296,20 @@ async def test_secret_credentials_repr_and_diagnostics_do_not_expose_pairing_mat
         assert secret not in serialized
 
 
+@pytest.fixture
+def hass_config_dir(hass_tmp_config_dir: str) -> str:
+    """Give the test that writes real files a folder of its own."""
+    return hass_tmp_config_dir
+
+
 async def test_real_ha_private_storage_permissions_and_reload(
     hass: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Generated test keys verify private file permissions, never device credentials."""
 
     monkeypatch.setattr(pairing_storage, "Store", HomeAssistantStore)
+    if _REAL_FILE_STORE_IO is not None:
+        monkeypatch.setattr(ha_storage, "_FileStoreIO", _REAL_FILE_STORE_IO)
     record = credentials()
     reference = record.companion_id.hex()
     store = pairing_storage.PairingKeyStore(hass, reference)
