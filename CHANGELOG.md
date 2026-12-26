@@ -1,5 +1,35 @@
 # Changelog
 
+## 3.4.0b9 — Controls after a restart, setup messages and pairing
+
+Grill and burner controls have still never been tried on a real grill. Stay beside it.
+
+**What works differently**
+
+- If a grill lists a burner without any levels, the other burners can now be changed while that
+  one is off. While it is lit, every burner change is refused, because its level is unknown.
+- When Bluetooth or Weber cloud can't be reached, the message says what to try and no longer shows
+  the names of your adapters or proxies, or text from the network.
+
+**Fixed**
+
+- Light, shutdown, grill and burner controls come back after a grill restarts, however many replies
+  are lost. Until the grill says what it supports, they stay unavailable.
+- Thousands of alerts within a minute no longer slow Home Assistant.
+- A device that goes back to the older kind of firmware report no longer keeps its earlier status.
+- One unreadable reply no longer ends pairing early.
+
+## 3.4.0b8 — Starts again on Home Assistant 2026.11 and later
+
+Update if you run 3.4.0b7. Grill and burner controls have still never been tried on a real grill.
+Stay beside it.
+
+**Fixed**
+
+- On Home Assistant 2026.11 and later, 3.4.0b7 could fail to start after an update or a restart if
+  controls were turned on, which left every Weber entity unavailable. It starts again, and the
+  timer lengths you set in an earlier beta are kept. You don't need to set anything up again.
+
 ## 3.4.0b7 — Pairing, timer and display fixes
 
 Grill and burner controls have still never been tried on a real grill. Stay beside it.
