@@ -59,6 +59,26 @@ def test_probe_with_disjoint_reported_limits_cannot_be_set():
     assert hub.commands == []
 
 
+def test_old_equal_duration_timer_cannot_confirm_a_new_start():
+    hub = SimulatedHub()
+    reasons = []
+
+    async def scenario(session):
+        original = hub.apply
+
+        def other_timer(kind, payload):
+            if kind == 0x02:
+                hub.timers[payload[0]] = (ACTIVE, 10_000, 290_000)
+            else:
+                original(kind, payload)
+
+        hub.apply = other_timer
+        reasons.append(await refusal_reason(session.controls.async_start_timer(0, 5)))
+
+    simulate(hub, scenario)
+    assert reasons == ["not_confirmed"]
+
+
 def test_probe_limit_selection_and_bounds():
     from types import SimpleNamespace
 
@@ -188,3 +208,70 @@ def test_probe_must_still_accept_target_after_storing_the_plan(fault):
 
     simulate(hub, scenario)
     assert kinds(hub) == [1, 4]
+
+
+def test_timer_confirmation_counts_time_from_the_actual_write():
+    import asyncio
+    from unittest.mock import patch
+
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        send = session.async_send_cook_command
+
+        async def delayed(command):
+            await asyncio.sleep(8)
+            await send(command)
+
+        def earlier_timer(_kind, _payload):
+            hub.timers[0] = (ACTIVE, 290_000, 10_000)
+            hub.report()
+            hub.timers.clear()
+
+        with (
+            patch.object(hub, "apply", earlier_timer),
+            patch.object(session, "async_send_cook_command", delayed),
+        ):
+            assert await refusal_reason(session.controls.async_start_timer(0, 5)) == "not_confirmed"
+
+    simulate(hub, scenario)
+    assert kinds(hub) == [2]
+
+
+def test_a_running_timer_report_replaces_the_idle_preflight_answer():
+    from unittest.mock import patch
+
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        report = hub.report
+
+        def both():
+            report()
+            hub.timers[0] = (ACTIVE, 290_000, 10_000)
+            report()
+
+        with patch.object(hub, "report", both):
+            assert await refusal_reason(session.controls.async_start_timer(0, 5)) is not None
+
+    simulate(hub, scenario)
+    assert not hub.commands
+
+
+@pytest.mark.parametrize("version", [9, 10, 11])
+def test_unclocked_device_can_still_start_timers_and_set_targets(version):
+    from unittest.mock import patch
+
+    hub = SimulatedHub(version)
+    push = hub.push
+
+    def no_clock(kind, payload=b""):
+        push(kind, payload[16:] if kind == 0x80 else payload)
+
+    async def scenario(session):
+        await session.controls.async_start_timer(0, 5)
+        await session.controls.async_set_probe_target(0, 60)
+
+    with patch.object(hub, "push", no_clock):
+        simulate(hub, scenario)
+    assert kinds(hub) == [2, 4, 1]

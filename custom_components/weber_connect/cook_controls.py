@@ -639,6 +639,7 @@ class CookControls:
                     and remaining is not None
                     and elapsed is not None
                     and abs(remaining + elapsed - minutes * 60) <= TIMER_TOLERANCE_S
+                    and elapsed <= self._report_at - self._sent_at + TIMER_TOLERANCE_S
                 )
 
             await self._async_change(timer_is_running, StartTimer(slot, minutes))
