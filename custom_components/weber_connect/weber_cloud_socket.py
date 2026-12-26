@@ -494,13 +494,13 @@ class WeberCloudSession:
     async def async_send_cook_command(self, command: CookCommand) -> None:
         """Send one command over the socket that is already open, or refuse."""
 
-        if not self.controls.permits(command):
-            raise CommandNotSentError("This change is not allowed for this device.")
-        type_value, payload = encode_cook_command(command, self.message_version)
         connection = self._connection
         if connection is None or not self.cook_commands_ready:
             raise CommandNotSentError("The Hub is not connected.")
-        await self._async_write(connection, type_value, payload, self.message_version)
+        type_value, payload = encode_cook_command(command, self.message_version)
+        await self._async_write(
+            connection, type_value, payload, self.message_version, command=command
+        )
         self.sent_cook_commands += 1
 
     async def async_request_cook_report(self) -> None:
@@ -529,19 +529,24 @@ class WeberCloudSession:
         type_value: int,
         payload: bytes,
         message_version: int,
+        *,
+        command: CookCommand | None = None,
     ) -> int:
         sequence = self._next_sequence()
+        frame = encode_routed_message(
+            self.cloud_client.config.device_id,
+            self.appliance_id,
+            sequence,
+            type_value,
+            payload,
+            message_version=message_version,
+        )
+        if command is not None:
+            if connection is not self._connection or not self.cook_commands_ready:
+                raise CommandNotSentError("The Hub is not connected.")
+            self.controls.authorize_send(command)
         try:
-            await connection.send(
-                encode_routed_message(
-                    self.cloud_client.config.device_id,
-                    self.appliance_id,
-                    sequence,
-                    type_value,
-                    payload,
-                    message_version=message_version,
-                )
-            )
+            await connection.send(frame)
         except Exception:
             self.last_failure_phase = "send"
             raise
@@ -739,7 +744,12 @@ class WeberCloudSession:
                     LOGGER.debug("Ignored a malformed appliance status")
                     continue
                 appliance_status = parse_appliance_status_payload(message.payload)
-                self.controls.receive_settings(appliance_status)
+                # A partial reply can omit state. An ambiguous state cannot authorize a change.
+                states = fields.get(17, [])
+                if states and (len(states) != 1 or len(states[0]) != 1):
+                    self.controls.receive_settings({**appliance_status, "device_state": "unknown"})
+                else:
+                    self.controls.receive_settings(appliance_status)
                 # Preserve each reply's own fields before merging partial statuses.
                 connections = {}
                 for name, tag in (("cloud", 4), ("wifi", 15)):

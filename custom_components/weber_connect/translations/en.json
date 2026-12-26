@@ -476,6 +476,15 @@
     "choice_changed": {
       "message": "The choice changed just now. Nothing was sent. Check the new choice and confirm again in two seconds."
     },
+    "grill_state_changed": {
+      "message": "The grill state changed before the request could be sent. Nothing was sent. Check the grill before trying again."
+    },
+    "grill_state_stale": {
+      "message": "The last grill report is too old. Nothing was sent. Use the controls at the grill."
+    },
+    "report_unclear": {
+      "message": "The Weber device sent conflicting or incomplete readings. Nothing was sent. Check the device and try again."
+    },
     "probe_limits_unavailable": {
       "message": "The probe temperature range is unclear. Nothing was sent. Check the target on the Weber device."
     },
