@@ -732,8 +732,7 @@ def test_settings_are_sent_once_and_confirmed_by_the_hub():
         await controls.async_set_display_name("Patio")
         assert hub.settings == {6: b"\x01", 7: b"Patio"}
         await controls.async_set_temperature_unit("celsius")
-        for name in (" ", "a\nb", "é" * 125):
-            await refused(controls.async_set_display_name(name), "name_invalid")
+        await refused(controls.async_set_display_name(""), "name_invalid")
 
     simulate(hub, scenario)
     assert kinds(hub) == [0x09] * 3
@@ -1917,7 +1916,12 @@ async def test_home_assistant_entities_control_the_simulated_hub(hass):
         unit, name = entity_id("select", "temperature_unit"), entity_id("text", "display_name")
         assert (hass.states.get(unit).state, hass.states.get(name).state) == ("celsius", "Hub")
         await call("select", "select_option", "temperature_unit", option="fahrenheit")
-        await call("text", "set_value", "display_name", value=" Patio ")
+        with pytest.raises(HomeAssistantError, match="printable characters"):
+            await call("text", "set_value", "display_name", value=" Patio ")
+        with pytest.raises(HomeAssistantError, match=r"248 bytes.*[Aa]ccented.*emoji"):
+            await call("text", "set_value", "display_name", value="é" * 125)
+        assert hass.states.get(name).state == "Hub"
+        await call("text", "set_value", "display_name", value="Patio")
         assert hub.commands[-2:] == [(0x09, b"\x06\x01\x01"), (0x09, b"\x07\x05Patio")]
         assert (hass.states.get(unit).state, hass.states.get(name).state) == ("fahrenheit", "Patio")
         hub.settings[7] = b"N" * 255
@@ -2060,3 +2064,24 @@ async def test_display_selectors_show_unknown_until_known_values_arrive(hass):
                 None if value == "unknown" else value for value in expected
             ]
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["a" * 248, "é" * 124, "🔥" * 62, "A B" + "é" * 122 + "C"],
+    ids=["ascii", "accent", "emoji", "mixed"],
+)
+def test_display_name_byte_limit_never_truncates(name):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        change = session.controls.async_set_display_name
+        await change(name)
+        await refused(change(name + "a"), "name_invalid")
+        await refused(change(name + "é"), "name_invalid")
+        await refused(change(name + "🔥"), "name_invalid")
+        for invalid in (" ", " Hub", "Hub ", "a\tb", "a\nb", "\tHub", "Hub\n", "\x00", "\ud800"):
+            await refused(change(invalid), "name_invalid_characters")
+
+    simulate(hub, scenario)
+    assert hub.commands == [(0x09, b"\x07\xf8" + name.encode())]

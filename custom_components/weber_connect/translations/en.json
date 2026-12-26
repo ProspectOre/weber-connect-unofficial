@@ -525,7 +525,10 @@
       "message": "The Weber device did not report clearly what timer {number} is doing, so nothing was sent. Check the device or the Weber app."
     },
     "name_invalid": {
-      "message": "Use a shorter name with at least one character and no line breaks. Nothing was sent."
+      "message": "Use a name of 1 to 248 bytes in UTF-8. Accented letters and emoji use more than one byte each. Nothing was sent."
+    },
+    "name_invalid_characters": {
+      "message": "Use printable characters only. Remove line breaks, tabs and spaces at the start or end. Nothing was sent."
     },
     "setting_unreadable": {
       "message": "The Weber device did not report this setting, so nothing was sent. Try again when readings are updating."

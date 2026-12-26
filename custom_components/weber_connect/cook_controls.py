@@ -38,7 +38,7 @@ from .cook_commands import (
     StartTimer,
     ToggleLight,
     burner_intensity,
-    valid_display_name,
+    display_name_error,
 )
 from .options import ControlAccess, WeberOptions
 from .report_clock import clock_is_newer
@@ -698,9 +698,8 @@ class CookControls:
     async def async_set_display_name(self, name: str) -> None:
         """Rename the controller."""
 
-        name = name.strip()
-        if not valid_display_name(name):
-            raise CookControlError("name_invalid")
+        if error := display_name_error(name):
+            raise CookControlError(error)
         await self._async_set("display_name", name, SetDisplayName(name))
 
     async def async_set_temperature_unit(self, unit: str) -> None:
