@@ -9,7 +9,6 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from homeassistant.data_entry_flow import FlowResultType
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.weber_connect import bluetooth as transport
 from custom_components.weber_connect.config_flow import WeberConnectConfigFlow
@@ -29,6 +28,7 @@ from custom_components.weber_connect.support import (
     start_pairing_service_lists,
     support_report,
 )
+from tests_native.ha_testing import MockConfigEntry
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 SECRET = "secret-token-with-private-address@example.com"

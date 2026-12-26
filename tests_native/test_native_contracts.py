@@ -953,7 +953,8 @@ def test_retained_sensor_exposes_connection_context_and_last_update() -> None:
 @pytest.mark.parametrize("suffix", ["temperature", "reading_status"])
 async def test_known_optional_probe_recovers_after_restart(hass: object, suffix: str) -> None:
     from homeassistant.helpers import entity_registry as er
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from tests_native.ha_testing import MockConfigEntry
 
     entry = MockConfigEntry(domain=DOMAIN, unique_id="hub", data={"address": "AA:BB:CC:DD:EE:FF"})
     entry.add_to_hass(hass)

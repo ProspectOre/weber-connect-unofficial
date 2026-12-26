@@ -7,9 +7,10 @@ lists results by model, firmware, and integration version.
 
 ## Development setup
 
-Use Python 3.14.2 or newer. The [test matrix](.github/ha-test-matrix.json)
-pins matching Home Assistant, test plugin and transport dependencies for the
-minimum and current full-suite lanes. Install each in a separate environment:
+Use Python 3.14.2 or newer. The full suite runs on the oldest supported Home
+Assistant, pinned in the [test matrix](.github/ha-test-matrix.json), and on the
+newest release, which is looked up on every run. Install each in a separate
+environment:
 
 ```bash
 python3.14 -m venv .venv
@@ -19,9 +20,9 @@ python -m pip install -r requirements-runtime.txt -r /tmp/weber-ha-requirements.
   bandit==1.9.4 mypy==1.19.1 pip-audit==2.10.0 ruff==0.15.22
 ```
 
-Repeat with `--lane current` in a separate environment. The `latest` lane runs
-imports and pure-protocol smoke checks when the full HA test plugin lags behind
-the latest core release; it does not establish full-suite compatibility.
+Repeat with `--lane stable` in a separate environment. Import test helpers from
+`tests_native.ha_testing`: Home Assistant replaced its test package in 2026.11,
+and the two versions need different ones.
 
 Install `jq` for the CI-helper regression tests, then run the local gate:
 
@@ -48,6 +49,18 @@ merge requirements. Physical pairing and appliance acceptance are separate.
 
 Leave AI attribution out of commits and PR text; `ci` warns about
 commits and fork PRs, and the maintainer strips any left at merge.
+
+## New Home Assistant versions
+
+A pull request must pass on the newest Home Assistant release, so a new release
+can turn an unrelated pull request red. Fix `main` first, then update the branch.
+
+The daily [compatibility watch](.github/workflows/compatibility-watch.yml) runs
+the suite and the type check on `main` against the oldest supported version, the
+newest release, the beta when there is one, and the dev branch. It opens one
+`ha-compatibility` issue when a supported version fails, which blocks the next
+release, and a separate early warning for beta or dev. Each closes by itself when
+its tests pass.
 
 ## Design constraints
 

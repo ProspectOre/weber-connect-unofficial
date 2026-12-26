@@ -1,8 +1,11 @@
 name: Home Assistant compatibility watch
 
+# Runs the full suite on main against the oldest supported and the newest
+# released Home Assistant, the current beta and the dev branch. Versions are
+# looked up each day, so nobody has to change one here. A failure opens an issue.
 on:
   schedule:
-    - cron: '23 11 * * 1'
+    - cron: '23 11 * * *'
   workflow_dispatch:
 
 permissions:
@@ -14,12 +17,11 @@ concurrency:
 
 jobs:
   resolve:
-    name: Resolve stable HA and exact plugin versions
+    name: Resolve Home Assistant versions
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
-      full_matrix: ${{ steps.resolve.outputs.full_matrix }}
-      latest_matrix: ${{ steps.resolve.outputs.latest_matrix }}
-      coverage_note: ${{ steps.resolve.outputs.coverage_note }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -29,95 +31,62 @@ jobs:
           python-version: '3.14'
       - id: resolve
         run: |
-          python scripts/ha_compatibility.py matrix --refresh \
-            --github-output "$GITHUB_OUTPUT" \
-            --resolved-config "$RUNNER_TEMP/ha-test-matrix.json" \
-            --coverage-file "$RUNNER_TEMP/ha-coverage-scope.txt"
-          cp "$RUNNER_TEMP/ha-test-matrix.json" ha-test-matrix-resolved.json
-          cp "$RUNNER_TEMP/ha-coverage-scope.txt" ha-coverage-scope.txt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: ha-compatibility-resolution
-          path: |
-            ha-test-matrix-resolved.json
-            ha-coverage-scope.txt
-          if-no-files-found: error
-          retention-days: 30
+          dev="$(git ls-remote https://github.com/home-assistant/core refs/heads/dev | cut -f1)"
+          python scripts/ha_compatibility.py matrix --lanes minimum,stable,beta,dev --dev-commit "$dev" >> "$GITHUB_OUTPUT"
 
-  full-suite:
+  suite:
     name: ${{ matrix.label }}
     needs: [resolve]
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.resolve.outputs.full_matrix) }}
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: 'false'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: ha-compatibility-resolution
-          path: ${{ runner.temp }}/ha-compatibility
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.14'
           cache: pip
-      - name: Show resolved coverage scope
-        run: cat "$RUNNER_TEMP/ha-compatibility/ha-coverage-scope.txt" >> "$GITHUB_STEP_SUMMARY"
-      - name: Install exact HA and plugin lane
+      - name: Install this Home Assistant version
         env:
           LANE: ${{ matrix.lane }}
+          VERSION: ${{ matrix.version }}
         run: |
           python -m pip install --upgrade pip
-          python scripts/ha_compatibility.py --config "$RUNNER_TEMP/ha-compatibility/ha-test-matrix-resolved.json" requirements --lane "$LANE" > "$RUNNER_TEMP/ha-requirements.txt"
-          python -m pip install --requirement requirements-runtime.txt --requirement "$RUNNER_TEMP/ha-requirements.txt"
-      - name: Run complete native suite with coverage
+          python scripts/ha_compatibility.py requirements --lane "$LANE" --version "$VERSION" > "$RUNNER_TEMP/ha-requirements.txt"
+          cat "$RUNNER_TEMP/ha-requirements.txt"
+          python -m pip install --requirement requirements-runtime.txt --requirement "$RUNNER_TEMP/ha-requirements.txt" mypy==1.19.1
+      - name: Run the full suite
         env:
           PYTHONASYNCIODEBUG: '1'
           PYTHONWARNINGS: error::RuntimeWarning
-        run: pytest -q --asyncio-mode=auto tests_native --cov=custom_components/weber_connect --cov-branch --cov-report=term-missing --cov-fail-under=100
-      - name: Record selected lane in job summary
-        if: always()
-        env:
-          LANE: ${{ matrix.lane }}
-        run: |
-          python scripts/ha_compatibility.py --config "$RUNNER_TEMP/ha-compatibility/ha-test-matrix-resolved.json" requirements --lane "$LANE" >> "$GITHUB_STEP_SUMMARY"
+        run: pytest -q --asyncio-mode=auto tests_native
+      # Finds Home Assistant functions that were removed or changed, even where no test calls them.
+      - name: Check types against this version
+        if: ${{ !cancelled() }}
+        run: mypy --python-version 3.14 --strict --ignore-missing-imports custom_components/weber_connect
 
-  latest-smoke:
-    name: ${{ matrix.label }}
-    needs: [resolve]
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.resolve.outputs.latest_matrix) }}
+  report:
+    name: Report failures in an issue
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    needs: [resolve, suite]
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: 'false'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: ha-compatibility-resolution
-          path: ${{ runner.temp }}/ha-compatibility
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.14'
-          cache: pip
-      - name: Report scope and resolved versions
-        run: cat "$RUNNER_TEMP/ha-compatibility/ha-coverage-scope.txt" >> "$GITHUB_STEP_SUMMARY"
-      - name: Install latest stable HA runtime
-        run: |
-          python -m pip install --upgrade pip
-          python scripts/ha_compatibility.py --config "$RUNNER_TEMP/ha-compatibility/ha-test-matrix-resolved.json" requirements --lane latest > "$RUNNER_TEMP/ha-requirements.txt"
-          python -m pip install --requirement requirements-runtime.txt --requirement "$RUNNER_TEMP/ha-requirements.txt"
-      - name: Run latest stable import and pure-protocol smoke
-        run: python scripts/ha_compatibility.py --config "$RUNNER_TEMP/ha-compatibility/ha-test-matrix-resolved.json" smoke
-      - name: Record latest lane pins
-        if: always()
-        run: python scripts/ha_compatibility.py --config "$RUNNER_TEMP/ha-compatibility/ha-test-matrix-resolved.json" requirements --lane latest >> "$GITHUB_STEP_SUMMARY"
+      - name: Open, update or close the compatibility issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/ha-watch-issue.py
 
   support-triage:
     name: Read-only support triage

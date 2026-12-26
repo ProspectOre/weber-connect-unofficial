@@ -6,10 +6,10 @@ from unittest.mock import patch
 
 import pytest
 from homeassistant.data_entry_flow import FlowResultType
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.weber_connect.const import DOMAIN
 from custom_components.weber_connect.repairs import async_create_fix_flow
+from tests_native.ha_testing import MockConfigEntry
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 

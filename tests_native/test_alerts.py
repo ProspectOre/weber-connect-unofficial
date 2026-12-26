@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.weber_connect import weber_cloud_socket
 from custom_components.weber_connect.alerts import Alert, parse_alert
@@ -21,6 +20,7 @@ from custom_components.weber_connect.const import (
     DOMAIN,
 )
 from custom_components.weber_connect.weber_cloud_socket import decode_routed_message
+from tests_native.ha_testing import MockConfigEntry
 from tests_native.test_cloud_recovery_e2e import (
     _connected_status,
     _probe_report,
