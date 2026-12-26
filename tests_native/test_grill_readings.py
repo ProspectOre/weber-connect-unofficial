@@ -404,3 +404,27 @@ async def test_partial_update_details_can_arrive_in_either_order():
     assert [s["firmware_update_progress"] for s in states[:3]] == [33] * 3
     assert [s["firmware_update_version"] for s in states[2:]] == ["A"] * 3 + [None] * 3
     assert all(s["firmware_update_progress"] is None for s in states[3:])
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_truncated_cleaning_session_discards_only_its_time(strict):
+    parts = [
+        tlv(1, b"\0"),
+        tlv(12, b"\x05"),
+        tlv(5, (600_000).to_bytes(4, "little")),
+        tlv(6, (9000).to_bytes(4, "little")),
+    ]
+    payload = tlv(3, b"\x0c") + tlv(13, (850).to_bytes(2, "little"))
+    session = b"".join(parts)
+    for index, part in enumerate(parts):
+        for cut in range(1, len(part)):
+            torn = b"".join(parts[:index]) + part[:cut]
+            raw = parse_cook_session_status_payload(payload + tlv(16, torn), strict=strict)
+            state = update_state(raw)
+            assert state["cleaning_time_remaining"] is None
+            assert (state["cook_mode"], state["grill_temperature"]) == ("clean", 85)
+            assert raw.get("control_evidence_valid", True)
+    assert cook_state(payload + tlv(16, session))["cleaning_time_remaining"] == 600
+    for extra in (tlv(6, b"\x01"), parts[2], tlv(12, b"\x05\x05")):
+        assert cook_state(payload + tlv(16, session + extra))["cleaning_time_remaining"] is None
+    assert cook_state(payload + tlv(16, session) * 2)["cleaning_time_remaining"] is None
