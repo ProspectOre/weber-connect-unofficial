@@ -10,6 +10,7 @@ from .control_entity import async_remove_disallowed_controls
 from .coordinator import WeberCoordinator
 from .models import WeberRuntimeData
 from .pairing_storage import PairingKeyStore
+from .timer_lengths import TimerLengths
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -22,6 +23,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # the entity platforms are ready.
     coordinator.async_set_updated_data(coordinator.initial_state())
     entry.runtime_data = WeberRuntimeData(coordinator=coordinator)
+    await coordinator.timer_lengths.async_load()
     async_remove_disallowed_controls(hass, entry, coordinator.options)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     coordinator.async_start()
@@ -41,7 +43,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Remove the private pairing record only when its entry is deleted."""
+    """Remove saved lengths and pairing keys when deleting an entry."""
+
+    await TimerLengths(hass, entry).store.async_remove()
 
     reference = entry.data.get(CONF_PAIRING_KEY_REF)
     if reference is not None:

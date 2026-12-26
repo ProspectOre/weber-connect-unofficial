@@ -213,19 +213,12 @@ class WeberTimerDuration(WeberSlotControl, RestoreNumber):
 
     @property
     def native_value(self) -> int:
-        return self.coordinator.timer_minutes[self._slot]
-
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        restored = await self.async_get_last_number_data()
-        value = restored.native_value if restored is not None else None
-        if value is not None and MIN_TIMER_MINUTES <= value <= MAX_TIMER_MINUTES:
-            self.coordinator.timer_minutes[self._slot] = int(value)
+        return self.coordinator.timer_lengths.minutes[self._slot]
 
     async def async_set_native_value(self, value: float) -> None:
         if not value.is_integer():
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="timer_length_not_whole"
             )
-        self.coordinator.timer_minutes[self._slot] = int(value)
+        await self.coordinator.timer_lengths.async_set(self._slot, int(value))
         self.async_write_ha_state()

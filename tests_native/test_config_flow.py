@@ -352,6 +352,7 @@ async def test_options_flow_saves_and_reloads_through_home_assistant(hass: objec
         options=WeberOptions(),
         async_set_updated_data=Mock(),
         async_start=lambda: None,
+        timer_lengths=AsyncMock(),
         data={},
         successful_updates=0,
         failed_updates=0,

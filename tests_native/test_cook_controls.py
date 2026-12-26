@@ -1929,3 +1929,60 @@ async def test_home_assistant_entities_control_the_simulated_hub(hass):
         assert hass.states.get(target).state == "unavailable"
         assert hass.states.get(minutes).state == "7"
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize(
+    ("saved", "disabled", "expected"),
+    [(25, True, 25), (45.0, False, 45), (None, True, 5), (9.5, False, 5), (1441, True, 5)],
+)
+async def test_timer_start_uses_saved_whole_minutes(hass, saved, disabled, expected):
+    entry = controlled_entry(hass, ControlAccess.CONTROLS, version=10)
+    registry = er.async_get(hass)
+    duration = registry.async_get_or_create(
+        "number",
+        DOMAIN,
+        f"{ADDRESS}_timer_2_duration",
+        config_entry=entry,
+        disabled_by=er.RegistryEntryDisabler.USER if disabled else None,
+        suggested_object_id="custom_length",
+    ).entity_id
+    start = registry.async_get_or_create(
+        "button", DOMAIN, f"{ADDRESS}_timer_2_start", config_entry=entry
+    ).entity_id
+    if saved is not None:
+        stored = NumberExtraStoredData(1440, 1, 1, "min", saved)
+        mock_restore_cache_with_extra_data(hass, [(State(duration, str(saved)), stored.as_dict())])
+
+    hub = SimulatedHub()
+    with connected_to(hub):
+        await set_up(hass, entry)
+        if disabled:
+            assert hass.states.get(duration) is None
+        else:
+            assert float(hass.states.get(duration).state) == expected
+        await hass.services.async_call("button", "press", {"entity_id": start}, blocking=True)
+        assert hub.commands == [(2, b"\x01\x01" + (expected * 60_000).to_bytes(4, "little"))]
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_changed_length_survives_disabled_entity_and_empty_restore_cache(hass):
+    entry = controlled_entry(hass, ControlAccess.CONTROLS, version=10)
+    registry = er.async_get(hass)
+    hub = SimulatedHub()
+    with connected_to(hub):
+        await set_up(hass, entry)
+        duration = registry.async_get_entity_id("number", DOMAIN, f"{ADDRESS}_timer_1_duration")
+        start = registry.async_get_entity_id("button", DOMAIN, f"{ADDRESS}_timer_1_start")
+        await hass.services.async_call(
+            "number", "set_value", {"entity_id": duration, "value": 45}, blocking=True
+        )
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        registry.async_update_entity(duration, disabled_by=er.RegistryEntryDisabler.USER)
+        mock_restore_cache_with_extra_data(hass, [])
+        await set_up(hass, entry)
+        assert registry.async_get(duration).disabled
+        await hass.services.async_call("button", "press", {"entity_id": start}, blocking=True)
+        assert hub.commands == [(2, b"\x00\x01" + (45 * 60_000).to_bytes(4, "little"))]
+        assert await hass.config_entries.async_unload(entry.entry_id)
