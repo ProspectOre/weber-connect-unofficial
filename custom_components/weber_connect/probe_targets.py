@@ -155,7 +155,9 @@ class ProbeTargets:
             probe["target_lower_temperature_c"] = target.lower_c
             probe["target_upper_temperature_c"] = target.upper_c
 
-    def next_read(self, now: float, *, first_only: bool = False) -> int | None:
+    def next_read(
+        self, now: float, *, first_only: bool = False, slot: int | None = None
+    ) -> int | None:
         """Open the read that has waited longest, if none is open.
 
         With first_only, leave out sessions that were already asked about.
@@ -169,6 +171,7 @@ class ProbeTargets:
             record
             for record in self._records.values()
             if now >= max(record.read_after, self._reserved_until.get(record.slot, 0.0))
+            and (slot is None or record.slot == slot)
             and not (first_only and record.reads)
         ]
         if not due:

@@ -6,6 +6,8 @@ import pytest
 
 from custom_components.weber_connect.cook_controls import CookControlError
 from tests_native.test_cook_controls import (
+    ACTIVE,
+    GUIDED,
     MANUAL_MODE,
     OVERRIDE,
     SimulatedHub,
@@ -55,6 +57,28 @@ def test_conflicting_preparations_cannot_be_confirmed(burner):
 
     simulate(hub, scenario, **OVERRIDE)
     assert kinds(hub) == [0x0C]
+
+
+def test_new_unrelated_probe_read_cannot_abort_timer_confirmation():
+    hub = SimulatedHub()
+    hub.refused = {0x0B}
+    apply = hub.apply
+
+    def delayed_timer(kind, payload):
+        hub.probes[1].update(state=ACTIVE, program=GUIDED, plan=2, temperature=300)
+        hub.report()
+        asyncio.get_running_loop().call_later(6, apply, kind, payload)
+
+    hub.apply = delayed_timer
+
+    async def scenario(session):
+        await session.controls.async_start_timer(0, 5)
+        assert 0x0B not in hub.reads
+        await asyncio.sleep(15)
+        assert 0x0B in hub.reads
+
+    simulate(hub, scenario)
+    assert kinds(hub) == [2]
 
 
 def test_double_confirm_sends_the_prepared_choice_only_once():

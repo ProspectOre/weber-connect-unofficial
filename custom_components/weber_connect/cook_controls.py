@@ -233,6 +233,7 @@ class CookControls:
         self._lock = asyncio.Lock()
         self._report: CookReport | None = None
         self._report_at = 0.0
+        self.confirming_probe: int | None = None
         self._waiting: tuple[Source, Match, asyncio.Future[bool]] | None = None
         self._report_shows_change = True
         self._answered = asyncio.Event()
@@ -860,6 +861,8 @@ class CookControls:
         loop = asyncio.get_running_loop()
         finished: asyncio.Future[bool] = loop.create_future()
         self._waiting = (source, matches, finished)
+        last = commands[-1]
+        self.confirming_probe = last.slot if isinstance(last, StartProbeTarget) else None
         self._report_shows_change = report_shows_change
         confirmed = nothing_sent = False
         try:
@@ -887,6 +890,7 @@ class CookControls:
             raise CookControlError(failure if keep else unsent) from exc
         finally:
             self._waiting = None
+            self.confirming_probe = None
             self.confirmed_changes += confirmed
             self.unsent_changes += nothing_sent
             self.unconfirmed_changes += not confirmed and not nothing_sent

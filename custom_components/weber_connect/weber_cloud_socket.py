@@ -230,8 +230,8 @@ class WeberCloudSession:
         self._appliance_status: dict[str, Any] = {}
         self._probe_targets = ProbeTargets()
         self._program_version = MESSAGE_VERSION
-        # Whether the open target read was sent during a change.
-        self._read_for_change = False
+        # Identify the probe whose program was requested by the waiting change.
+        self._read_for_change: int | None = None
         self._target_read_due = False
         # The reason given for the last refused target read.
         self.program_read_error: str | None = None
@@ -468,9 +468,12 @@ class WeberCloudSession:
 
         # A refusal during a change would end it, so only ask what the change needs.
         changing = self.controls.changing
-        slot = self._probe_targets.next_read(time.monotonic(), first_only=changing)
+        wanted = self.controls.confirming_probe
+        if changing and wanted is None:
+            return
+        slot = self._probe_targets.next_read(time.monotonic(), first_only=changing, slot=wanted)
         if slot is not None:
-            self._read_for_change = changing
+            self._read_for_change = wanted
             await self._async_send(
                 PROGRAM_REQUEST,
                 bytes([PROBE_SESSION, slot]),
@@ -656,7 +659,10 @@ class WeberCloudSession:
                 if read_refused:
                     self.program_read_error = parse_error_payload(message.payload)["error_type"]
                 # A read that no change asked for was sent before any waiting command.
-                earlier_read = read_refused and not self._read_for_change
+                earlier_read = read_refused and (
+                    self._read_for_change is None
+                    or self._read_for_change != self.controls.confirming_probe
+                )
                 if self.controls.receive_error(may_answer_read=earlier_read) or read_refused:
                     # Whoever sent the command was told. If a status read was refused
                     # instead of the target read, the next one is refused too.
