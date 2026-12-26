@@ -62,6 +62,10 @@ CONFIRM_READ_INTERVAL = 3.0
 # than it can handle. Give each read this long to be answered before the next.
 ANSWER_TIMEOUT = 10.0
 FRESH_REPORT_TIMEOUT = 20.0
+# A Hub ignores a start that arrives before it has stored the plan. Wait this long for a
+# report of the stored plan, then start anyway, in case a device never reports one.
+PLAN_STORED_TIMEOUT = 15.0
+PLAN_READ_INTERVAL = 1.0
 # Errors name no request, and one change can draw several. Treat any that arrive
 # this soon after a command as answers to it. Keep this longer than CONFIRM_TIMEOUT.
 COMMAND_ERROR_WINDOW = 50.0
@@ -590,13 +594,44 @@ class CookControls:
         limits = self.limits(command.slot)
         temperature = probe.get("probe_temp_c")
         return (
-            probe.get("state") in FREE_SESSION_STATES
+            (
+                probe.get("state") in FREE_SESSION_STATES
+                or (isinstance(command, StartProbeTarget) and self._plan_is_stored(command))
+            )
             and limits is not None
             and limits.minimum_dc <= command.target_dc <= limits.maximum_dc
             and temperature is not None
             and command.target_dc > round(temperature * 10)
             and not self._link.target_unreadable(command.slot)
         )
+
+    def _plan_is_stored(self, command: StartProbeTarget) -> bool:
+        """Whether the latest report shows this plan waiting to be started."""
+        if self._report is None or not self._report_valid:
+            return False
+        probe = _row(self._report["probes"], command.slot)
+        return (
+            probe.get("state") == "READY"
+            and _is_simple_target(probe)
+            and probe["plan_id"] == command.plan_id
+        )
+
+    async def _async_wait_for_plan(
+        self, command: StartProbeTarget, finished: asyncio.Future[bool]
+    ) -> None:
+        """Read reports until one shows the stored plan, for a limited time."""
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + PLAN_STORED_TIMEOUT
+        while loop.time() < deadline:
+            self._answered.clear()
+            await self._async_request(Source.COOK)
+            with suppress(TimeoutError):
+                async with asyncio.timeout_at(deadline):
+                    await self._answered.wait()
+            if finished.done() or self._plan_is_stored(command):
+                return
+            await asyncio.wait({finished}, timeout=PLAN_READ_INTERVAL)
 
     def _validate_probe_target(self, probe: dict[str, Any], slot: int, target_dc: int) -> None:
         """Validate the reported probe and its current limits before a change."""
@@ -1002,6 +1037,8 @@ class CookControls:
         try:
             async with asyncio.timeout(self._confirm_timeout):
                 for number, command in enumerate(commands):
+                    if isinstance(command, StartProbeTarget):
+                        await self._async_wait_for_plan(command, finished)
                     if finished.done():
                         break
                     self._approved = (command, self._report, self._stops)

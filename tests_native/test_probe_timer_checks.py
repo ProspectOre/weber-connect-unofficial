@@ -155,6 +155,13 @@ def test_probe_write_gate_checks_each_command_and_current_state():
     assert controls._probe_command_allowed(remove)
     assert not controls._probe_command_allowed(RemoveProbeTarget(0, 2))
     assert not controls._probe_command_allowed(send)
+    # Only this plan, shown as stored by a report that is not late, can be started.
+    probe["state"] = "READY"
+    for valid in (False, True):
+        controls._report_valid = valid
+        assert controls._probe_command_allowed(start) is valid
+        assert not controls._probe_command_allowed(send)
+    assert not controls._probe_command_allowed(StartProbeTarget(0, 2, 600))
     probe.update(state="PROBED", probe_temp_c=60)
     assert not controls._probe_command_allowed(start)
     probe["probe_temp_c"] = None
