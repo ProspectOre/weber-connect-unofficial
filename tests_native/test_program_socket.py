@@ -41,6 +41,13 @@ def active_probe(step=0, state=5):
     )
 
 
+async def receive_and_request_next(session):
+    """Publishable status is decoded before the next program request."""
+    status = await session._async_receive_status(session._connection)
+    await session._async_read_next_target()
+    return status
+
+
 @pytest.mark.parametrize("version", [5, 10, 11])
 async def test_probe_read_has_exact_selector_and_supported_message_version(version):
     connection = FakeConnection()
@@ -91,7 +98,7 @@ async def test_live_status_fetches_program_and_advances_target_without_reconnect
     connection = FakeConnection([message(0x80, active_probe())])
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
     session._connection = connection
-    first = await session._async_receive_status(session._connection)
+    first = await receive_and_request_next(session)
     assert first["probes"][0]["target_temperature_c"] is None
     assert len(connection.sent) == 1
     request = socket.decode_routed_message(connection.sent[0])
@@ -104,13 +111,13 @@ async def test_live_status_fetches_program_and_advances_target_without_reconnect
             message(0x80, active_probe(state=0)),
         ]
     )
-    second = await session._async_receive_status(session._connection)
+    second = await receive_and_request_next(session)
     assert second["probes"][0]["target_temperature_c"] == 50
-    third = await session._async_receive_status(session._connection)
+    third = await receive_and_request_next(session)
     assert third["probes"][0]["target_temperature_c"] is None
     assert third["probes"][0]["target_lower_temperature_c"] == 40
     assert third["probes"][0]["target_upper_temperature_c"] == 60
-    fourth = await session._async_receive_status(session._connection)
+    fourth = await receive_and_request_next(session)
     assert fourth["probes"][0]["target_upper_temperature_c"] is None
     assert len(connection.sent) == 1
     assert not connection.closed
@@ -123,13 +130,13 @@ async def test_a_refused_target_read_keeps_the_connection(status_read_open):
         FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=11
     )
     session._connection = connection
-    await session._async_receive_status(connection)
+    await receive_and_request_next(session)
     if status_read_open:
         await session._async_send(0x07)
     connection.responses.extend(
         [message(0x87, tlv(0, b"\x01"), sequence=869), message(0x80, active_probe())]
     )
-    status = await session._async_receive_status(connection)
+    status = await receive_and_request_next(session)
     assert status["probes"][0]["target_temperature_c"] is None
     assert session.target_unreadable(2)
     assert session.program_read_error == "INVALID_APPLIANCE_STATE"
@@ -144,13 +151,13 @@ async def test_socket_rotation_discards_program_cache_and_request_correlation():
     connection = FakeConnection([message(0x80, active_probe())])
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
     session._connection = connection
-    await session._async_receive_status(session._connection)
+    await receive_and_request_next(session)
     await session._async_close_connection()
     replacement = FakeConnection(
         [message(0x86, program_frame(), sequence=1), message(0x80, active_probe())]
     )
     session._connection = replacement
-    result = await session._async_receive_status(session._connection)
+    result = await receive_and_request_next(session)
     assert result["probes"][0]["target_temperature_c"] is None
     assert len(replacement.sent) == 1
 
@@ -165,11 +172,11 @@ async def test_observed_manual_target_response_has_independent_controller_sequen
     connection = FakeConnection([message(0x80, status)])
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
     session._connection = connection
-    await session._async_receive_status(session._connection)
+    await receive_and_request_next(session)
     request = socket.decode_routed_message(connection.sent[0])
     assert request.sequence != 869
     connection.responses.extend([message(0x86, payload, sequence=869), message(0x80, status)])
-    result = await session._async_receive_status(session._connection)
+    result = await receive_and_request_next(session)
     assert result["probes"][0]["target_temperature_c"] == 48.8
 
 
@@ -187,7 +194,8 @@ async def test_run_consumes_program_and_session_changes_between_polls():
         FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
     )
     session._connection = connection
-    statuses, errors = [], []
+    statuses, errors, partials = [], [], []
+    session.partial_callback = partials.append
 
     def publish(status):
         statuses.append(status["probes"][0])
@@ -197,6 +205,7 @@ async def test_run_consumes_program_and_session_changes_between_polls():
     # All queued transitions must arrive well before the next ten-second poll.
     await asyncio.wait_for(session.async_run(publish, errors.append), timeout=1)
     assert not errors
+    assert partials[0]["probes"][0]["target_temperature_c"] == 50
     assert [row["target_temperature_c"] for row in statuses] == [None, 50, None, None]
     assert statuses[2]["target_lower_temperature_c"] == 40
     assert statuses[3]["target_lower_temperature_c"] is None

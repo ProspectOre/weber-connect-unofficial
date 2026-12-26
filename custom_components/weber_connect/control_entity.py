@@ -11,7 +11,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import CONTROL_PLATFORMS, DOMAIN
-from .cook_controls import BROILERS, MAIN_BURNERS, CookControlError, CookControls
+from .cook_controls import CookControlError, CookControls
 from .coordinator import WeberCoordinator
 from .entity import WeberEntity, known_probe_numbers
 from .options import ControlAccess, WeberOptions
@@ -105,15 +105,10 @@ def controllable_burners(coordinator: WeberCoordinator) -> list[int]:
     All levels are sent together, so one burner of an unfamiliar kind rules out the rest.
     """
 
-    if not coordinator.cloud_session.controls.burners_supported:
+    controls = coordinator.cloud_session.controls
+    if not controls.burners_supported:
         return []
-    kinds = {
-        number: coordinator.data[f"burner_{number}_type"]
-        for number in coordinator.data["reported_burner_numbers"]
-    }
-    if not set(kinds.values()) <= MAIN_BURNERS | BROILERS:
-        return []
-    return [number for number, kind in kinds.items() if kind in MAIN_BURNERS]
+    return [burner["index"] + 1 for burner in controls.current_burners or []]
 
 
 def async_add_when_reported[Key](

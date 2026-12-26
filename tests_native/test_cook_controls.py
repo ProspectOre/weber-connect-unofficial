@@ -61,11 +61,22 @@ GRILL_MODE, MANUAL_MODE = 1, 7
 MAIN, SEAR, BROILER = 10, 12, 14
 
 
-def capabilities(*, interfaces=0b110, bits=1 << 2 | 1 << 15, grill_limits=((900, 3000),)):
+def capabilities(
+    *,
+    interfaces=0b110,
+    bits=1 << 2 | 1 << 15,
+    grill_limits=((900, 3000),),
+    burners=((0, MAIN), (1, SEAR), (2, MAIN)),
+):
     """What a made-up grill says it can do."""
 
     return (
-        tlv(8, interfaces.to_bytes(8, "little"))
+        tlv(2, bytes([len(burners)]))
+        + tlv(8, interfaces.to_bytes(8, "little"))
+        + b"".join(
+            tlv(17, tlv(1, bytes([index])) + tlv(2, bytes([kind])) + tlv(3, b"\x0a"))
+            for index, kind in burners
+        )
         + tlv(21, bits.to_bytes(8, "little"))
         + b"".join(limit(low, high, tag=14) for low, high in grill_limits)
     )
@@ -408,7 +419,7 @@ def test_lost_capabilities_are_asked_for_once_more_unless_read_only(access):
     [
         (b"", (155, 1045)),
         (limit(-400, 5000), (0, 3000)),
-        (limit(4000, 5000), (155, 1045)),
+        (limit(4000, 5000), None),
     ],
 )
 def test_reported_limits_never_exceed_the_fixed_ceiling(reported, expected):
@@ -417,7 +428,7 @@ def test_reported_limits_never_exceed_the_fixed_ceiling(reported, expected):
 
     async def scenario(session):
         limits = session.controls.limits(0)
-        assert (limits.minimum_dc, limits.maximum_dc) == expected
+        assert (limits and (limits.minimum_dc, limits.maximum_dc)) == expected
 
     simulate(hub, scenario)
 
@@ -699,8 +710,11 @@ def test_changes_run_one_at_a_time():
             controls.async_set_probe_target(0, 60),
             return_exceptions=True,
         )
-        assert results[0] is None and results[2] is None
-        assert isinstance(results[1], CookControlError)
+        assert results[0] is None
+        for error in results[1:]:
+            assert isinstance(error, CookControlError) and error.reason == "change_busy"
+        assert kinds(hub) == [0x02]
+        await controls.async_set_probe_target(0, 60)
 
     simulate(hub, scenario)
     assert kinds(hub) == [0x02, 0x04, 0x01]
@@ -911,7 +925,7 @@ COMMANDS = (
     SetDisplayContent(1),
     ToggleLight(),
     SetGrillTemperature(1500),
-    SetBurners((BurnerSetting(0, True, 141, False),)),
+    SetBurners((BurnerSetting(0, True, 141, False),), chosen_index=0, chosen_level=6),
     ShutDown(),
 )
 
@@ -1289,6 +1303,7 @@ def test_a_burner_change_is_not_confirmed_if_another_level_moved():
 def test_a_broiler_that_is_off_is_left_out():
     hub = simulated_grill(mode=MANUAL_MODE)
     hub.burners[2] = burner(2, kind=BROILER, state=1, flame=0, intensity=0)
+    hub.capabilities = capabilities(burners=((0, MAIN), (1, SEAR), (2, BROILER)))
 
     async def scenario(session):
         await change_burner(session, 0, 1)
@@ -1339,7 +1354,9 @@ def test_the_connection_itself_refuses_a_stale_or_unsafe_burner_command():
     async def scenario(session):
         await session.controls._async_current_report()
         permits = session.controls.permits
-        assert permits(SetBurners((lit, sear, closed)))
+        assert permits(SetBurners((lit, sear, closed), chosen_index=0, chosen_level=6))
+        assert not permits(SetBurners((lit, sear, closed), chosen_index=1, chosen_level=6))
+        assert not permits(SetBurners((lit, sear, closed), chosen_index=0, chosen_level=7))
         for unsafe in (
             (lit, sear),
             (now, sear, closed),  # Changes nothing.
@@ -1349,11 +1366,11 @@ def test_the_connection_itself_refuses_a_stale_or_unsafe_burner_command():
             (BurnerSetting(0, True, 141, True), sear, closed),  # Locks it.
             (BurnerSetting(1, True, 141, False), sear, closed),  # Names another.
         ):
-            assert not permits(SetBurners(unsafe))
+            assert not permits(SetBurners(unsafe, chosen_index=0, chosen_level=6))
         await asyncio.sleep(3)
-        assert not permits(SetBurners((lit, sear, closed)))
+        assert not permits(SetBurners((lit, sear, closed), chosen_index=0, chosen_level=6))
         session.controls.connection_closed()
-        assert not permits(SetBurners((lit, sear, closed)))
+        assert not permits(SetBurners((lit, sear, closed), chosen_index=0, chosen_level=6))
 
     simulate(hub, scenario, **OVERRIDE)
     assert hub.commands == []
@@ -1386,13 +1403,12 @@ def test_a_confirmation_that_waited_too_long_is_not_sent():
         controls.prepare_burner_level(0, 6)
         controls.prepare_shutdown()
         async with controls._lock:
-            waiting = [
-                asyncio.create_task(controls.async_confirm_burner_level()),
-                asyncio.create_task(controls.async_shut_down()),
-            ]
+            await refused(controls.async_confirm_burner_level(), "change_busy")
+            await refused(controls.async_shut_down(), "shutdown_busy")
+            assert controls.prepared_burner_level(0) == 6 and controls.shutdown_prepared
             await asyncio.sleep(60)
-        await refused(waiting[0], "burner_not_prepared")
-        await refused(waiting[1], "shutdown_not_prepared")
+        await refused(controls.async_confirm_burner_level(), "burner_not_prepared")
+        await refused(controls.async_shut_down(), "shutdown_not_prepared")
 
     simulate(hub, scenario, **OVERRIDE)
     assert hub.commands == []
@@ -1702,18 +1718,18 @@ async def test_the_shutdown_switch_shows_while_a_shutdown_can_be_confirmed(hass)
         assert hass.states.get(switch).state == "off"
         await refused()
 
-        # Once confirmed, it can't be taken back, even while the change waits its turn.
+        # Busy refusals leave the choice available for a deliberate retry.
         await turn("on")
         controls = entry.runtime_data.coordinator.cloud_session.controls
         async with controls._lock:
-            press = hass.async_create_task(
-                hass.services.async_call("button", "press", {"entity_id": confirm}, blocking=True)
-            )
-            await asyncio.sleep(0.05)
-            assert not press.done()
-            assert hass.states.get(switch).state == "off"
+            with pytest.raises(HomeAssistantError, match="at the grill"):
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": confirm}, blocking=True
+                )
+            assert hass.states.get(switch).state == "on"
             assert hub.commands == []
-        await press
+        await hass.services.async_call("button", "press", {"entity_id": confirm}, blocking=True)
+        assert hass.states.get(switch).state == "off"
         assert [command for command, _payload in hub.commands] == [0x0C]
         assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -1824,6 +1840,10 @@ async def test_home_assistant_entities_control_the_simulated_grill(hass):
         assert to_confirm() == ["unknown", "0", "unknown"]
         await call("number", "set_value", "burner_1_set_level", value=6)
         assert (to_confirm(), len(hub.commands)) == (["6", "unknown", "unknown"], sent)
+        with pytest.raises(HomeAssistantError, match="choice changed"):
+            await call("button", "press", "confirm_burner")
+        assert (to_confirm(), len(hub.commands)) == (["6", "unknown", "unknown"], sent)
+        await asyncio.sleep(2)
         await call("button", "press", "confirm_burner")
         assert (to_confirm(), levels()) == (["unknown"] * 3, ["6", "5", "0"])
 

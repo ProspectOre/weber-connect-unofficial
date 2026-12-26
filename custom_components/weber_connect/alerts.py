@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .const import MAX_PROBE_SLOTS
+from .cook_commands import TIMER_COUNT
 from .saber_frames import parse_tlv
 
 ALERT_MESSAGE = 0x81
@@ -35,19 +36,17 @@ class Alert:
     details: dict[str, int]
 
 
-def _session_alert(value: bytes, *, disconnected: bool) -> Alert | None:
-    if len(value) < 2:
+def _session_alert(value: bytes, tag: int, version: int) -> Alert | None:
+    # Program-bearing records have a different layout from duration records.
+    sizes = {5: (24, 27), 6: (7, 7), 7: (20, 23), 9: (25, 28)}
+    if version not in (10, 11) or len(value) < sizes[tag][version - 10]:
         return None
     kind, slot = value[0], value[1]
-    if kind == PROBE_SESSION and slot < MAX_PROBE_SLOTS:
-        return Alert(
-            PROBE_DISCONNECTED if disconnected else COOK_FINISHED, {"probe_number": slot + 1}
-        )
-    if disconnected:
-        return None
-    if kind == TIMED_SESSION:
+    if tag != 6 and kind == PROBE_SESSION and slot < MAX_PROBE_SLOTS:
+        return Alert(PROBE_DISCONNECTED if tag == 7 else COOK_FINISHED, {"probe_number": slot + 1})
+    if tag != 7 and kind == TIMED_SESSION:
         return Alert(COOK_FINISHED, {})
-    if kind == TIMER_SESSION:
+    if tag == 6 and kind == TIMER_SESSION and slot < TIMER_COUNT:
         return Alert(TIMER_FINISHED, {"timer_number": slot + 1})
     return None
 
@@ -69,7 +68,7 @@ def parse_alert(payload: bytes, message_version: int) -> Alert | None:
         elif tag == 3 and len(value) >= 2:
             alert = Alert(GRILL_TEMPERATURE_REACHED, {})
         elif tag in (5, 6, 7, 9):
-            alert = _session_alert(value, disconnected=tag == 7)
+            alert = _session_alert(value, tag, message_version)
         if alert is not None:
             return alert
     return None

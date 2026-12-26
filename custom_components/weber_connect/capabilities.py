@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .cook_commands import BURNER_VERSION, COOK_MODE_VERSION, DISPLAY_CONTENT_VERSION
+from .cook_commands import BURNER_VERSION, COOK_MODE_VERSION, DISPLAY_CONTENT_VERSION, MAX_BURNERS
 from .saber_frames import parse_tlv
 
 _CONTROL_INTERFACES = 8
@@ -67,28 +67,66 @@ class ReportedControls:
     smart_valves: bool = False
     display_content: bool = False
     grill_limits: tuple[TemperatureLimits, ...] = ()
+    burner_inventory: tuple[tuple[int, int], ...] = ()
+
+
+# An empty tuple means the device did not supply a range. An empty intersection
+# means it did supply one, but no target can safely be chosen from it.
+_UNUSABLE_LIMITS = (TemperatureLimits(0, 0),)
 
 
 def parse_probe_limits(payload: bytes) -> tuple[TemperatureLimits, ...]:
     """Return the usable probe target limits a controller reports."""
 
-    return _limits(parse_tlv(payload).get(_PROBE_LIMITS, []))
+    fields = parse_tlv(payload)
+    if -1 in fields:
+        return _UNUSABLE_LIMITS
+    records = fields.get(_PROBE_LIMITS, [])
+    return _limits(records) if records else ()
 
 
 def _limits(records: list[bytes]) -> tuple[TemperatureLimits, ...]:
     limits = []
     for record in records:
-        fields = {tag: values[-1] for tag, values in parse_tlv(record).items()}
-        low, high, identifier = (fields.get(tag, b"") for tag in (1, 2, 5))
-        if len(low) != 2 or len(high) != 2:
-            continue
-        minimum = int.from_bytes(low, "little", signed=True)
-        maximum = int.from_bytes(high, "little", signed=True)
-        if minimum < maximum:
-            limits.append(
-                TemperatureLimits(minimum, maximum, identifier[0] if len(identifier) == 1 else None)
-            )
+        fields = parse_tlv(record)
+        if -1 in fields:
+            return _UNUSABLE_LIMITS
+        lows, highs, identifiers = (fields.get(tag, []) for tag in (1, 2, 5))
+        if identifiers and (len(identifiers) != 1 or len(identifiers[0]) != 1):
+            return _UNUSABLE_LIMITS
+        identifier = identifiers[0][0] if identifiers else None
+        clear = all(len(values) == 1 and len(values[0]) == 2 for values in (lows, highs))
+        minimum = int.from_bytes(lows[0], "little", signed=True) if clear else 0
+        maximum = int.from_bytes(highs[0], "little", signed=True) if clear else 0
+        # A record that names its probe rules out that probe alone.
+        limits.append(
+            TemperatureLimits(minimum, maximum, identifier)
+            if minimum < maximum
+            else TemperatureLimits(0, 0, identifier)
+        )
     return tuple(limits)
+
+
+def _burners(fields: dict[int, list[bytes]]) -> tuple[tuple[int, int], ...]:
+    """Read a complete, uniquely indexed inventory from the capability report."""
+    counts = fields.get(2, [])
+    records = fields.get(17, [])
+    if not 0 < len(records) <= MAX_BURNERS:
+        return ()
+    if counts and (len(counts) != 1 or len(counts[0]) != 1 or len(records) != counts[0][0]):
+        return ()
+    inventory: dict[int, int] = {}
+    for record in records:
+        parts = parse_tlv(record)
+        if -1 in parts or any(
+            len(parts.get(tag, [])) != 1 or len(parts[tag][0]) != 1 for tag in (1, 2, 3)
+        ):
+            return ()
+        index, kind = parts[1][0][0], parts[2][0][0]
+        if index in inventory or parts[3][0][0] == 0:
+            return ()
+        inventory[index] = kind
+    return tuple(sorted(inventory.items()))
 
 
 def parse_reported_controls(payload: bytes, version: int) -> ReportedControls:
@@ -107,11 +145,15 @@ def parse_reported_controls(payload: bytes, version: int) -> ReportedControls:
         return int.from_bytes(values[0], "little") if clear else 0
 
     capabilities, interfaces = bits(_CAPABILITY_BITS), bits(_CONTROL_INTERFACES)
+    grill_limits = _limits(fields.get(_GRILL_LIMITS, [])) if version >= COOK_MODE_VERSION else ()
     return ReportedControls(
         light=bool(interfaces & _LIGHT_INTERFACE_BIT),
         smart_valves=version >= BURNER_VERSION and bool(interfaces & _SMART_VALVE_INTERFACE_BIT),
         shutdown=version >= COOK_MODE_VERSION and bool(capabilities & _SHUTDOWN_BIT),
         display_content=version >= DISPLAY_CONTENT_VERSION
         and bool(capabilities & _DISPLAY_CONTENT_BIT),
-        grill_limits=_limits(fields.get(_GRILL_LIMITS, []) if version >= COOK_MODE_VERSION else []),
+        grill_limits=grill_limits
+        if all(limit.minimum_dc < limit.maximum_dc for limit in grill_limits)
+        else (),
+        burner_inventory=_burners(fields) if version >= BURNER_VERSION else (),
     )

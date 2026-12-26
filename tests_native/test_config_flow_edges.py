@@ -528,11 +528,16 @@ async def test_unload_failure_keeps_transport_running(hass: object) -> None:
     """A platform refusing unload still needs its entry's transport."""
     from custom_components.weber_connect import async_unload_entry
 
-    coordinator = SimpleNamespace(async_close=AsyncMock())
+    revoke = MagicMock()
+    coordinator = SimpleNamespace(
+        async_close=AsyncMock(),
+        cloud_session=SimpleNamespace(controls=SimpleNamespace(revoke=revoke)),
+    )
     entry = SimpleNamespace(runtime_data=SimpleNamespace(coordinator=coordinator))
     with patch.object(hass.config_entries, "async_unload_platforms", return_value=False):
         assert await async_unload_entry(hass, entry) is False
     coordinator.async_close.assert_not_awaited()
+    revoke.assert_called_once_with()
 
 
 @pytest.mark.asyncio

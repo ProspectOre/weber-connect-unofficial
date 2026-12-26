@@ -53,6 +53,7 @@ async def test_recent_fuel_survives_a_replaced_socket(hass):
         FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1, subscribe_delay=0
     )
     coordinator, _ = _coordinator(hass, cloud=True)
+    session.partial_callback = coordinator._async_partial_status
     level = WeberSensor(coordinator, coordinator.entry, FUEL_LEVEL_SENSOR)
     percent = WeberSensor(coordinator, coordinator.entry, FUEL_PERCENT_SENSOR)
     observed = []

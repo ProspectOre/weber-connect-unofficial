@@ -50,6 +50,66 @@ def cook_state(payload: bytes) -> dict[str, Any]:
     )
 
 
+def test_a_kitchen_timer_alone_is_not_cooking() -> None:
+    state = normalize_state(
+        {
+            "device_state": "idle",
+            "cook_mode": "unknown",
+            "cook_mode_value": 0,
+            "timers": [{"slot_number": 1, "state": "ACTIVE"}],
+        },
+        source="cloud",
+        connected=True,
+    )
+    assert state["cooking"] is not True
+
+
+@pytest.mark.parametrize("power", ["idle", "shutting_down", "off"])
+def test_a_stopped_grill_clears_target_and_heating(power: str) -> None:
+    state = normalize_state(
+        {
+            "device_state": power,
+            "cook_mode": "grill",
+            "cook_mode_value": 1,
+            "target_cavity_temp_c": 120,
+            "heating_status": "heating",
+        },
+        source="cloud",
+        connected=True,
+    )
+    assert (state["cooking"], state["target_grill_temperature"], state["heating_status"]) == (
+        False,
+        None,
+        None,
+    )
+
+
+@pytest.mark.parametrize("device_state", [None, "unknown"])
+def test_timer_can_indicate_cooking_when_device_state_is_unknown(device_state: str | None) -> None:
+    state = normalize_state(
+        {"device_state": device_state, "timers": [{"slot_number": 1, "state": "ACTIVE"}]},
+        source="cloud",
+        connected=True,
+    )
+    assert state["cooking"] is True
+
+
+@pytest.mark.parametrize(
+    ("field", "row"),
+    [
+        ("probes", {"probe_number": 1, "state": "ACTIVE", "target_temperature_c": 70}),
+        ("timed_sessions", {"slot_number": 1, "state": "ACTIVE"}),
+    ],
+)
+def test_cook_sessions_still_count_and_finished_probe_keeps_target(field, row) -> None:
+    raw = {"device_state": "unknown", field: [row]}
+    assert normalize_state(raw, source="cloud", connected=True)["cooking"] is True
+    if field == "probes":
+        row["state"] = "COMPLETE"
+        state = normalize_state(raw, source="cloud", connected=True)
+        assert state["probe_1_target_temperature"] == 70
+
+
 def cleaning(state: int, remaining_ms: int) -> bytes:
     """Build the grill's own timed session."""
 

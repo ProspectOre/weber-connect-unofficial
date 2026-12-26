@@ -467,6 +467,27 @@
     }
   },
   "exceptions": {
+    "change_busy": {
+      "message": "Another change is in progress. Nothing was sent. Wait for it to finish and try again."
+    },
+    "shutdown_busy": {
+      "message": "Another change is in progress. Nothing was sent. If you need to shut down now, do it at the grill."
+    },
+    "choice_changed": {
+      "message": "The choice changed just now. Nothing was sent. Check the new choice and confirm again in two seconds."
+    },
+    "grill_state_changed": {
+      "message": "The grill state changed before the request could be sent. Nothing was sent. Check the grill before trying again."
+    },
+    "grill_state_stale": {
+      "message": "The last grill report is too old. Nothing was sent. Use the controls at the grill."
+    },
+    "report_unclear": {
+      "message": "The Weber device sent conflicting or incomplete readings. Nothing was sent. Check the device and try again."
+    },
+    "probe_limits_unavailable": {
+      "message": "The probe temperature range is unclear. Nothing was sent. Check the target on the Weber device."
+    },
     "not_connected": {
       "message": "The Weber device is not connected, so nothing was sent. Try again when readings are updating."
     },
@@ -540,7 +561,7 @@
       "message": "The grill did not report that it is cooking in grill mode, so nothing was sent. Start the cook at the grill first."
     },
     "report_age_unknown": {
-      "message": "The grill did not send a report that shows when it was made, so nothing was sent. Use the grill's own controls."
+      "message": "The device did not send a report that shows when it was made, so nothing was sent. Use the controls on the device."
     },
     "burner_not_supported": {
       "message": "This grill did not say that its burners can be controlled, so nothing was sent. Use the grill's own controls."
