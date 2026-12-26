@@ -17,7 +17,12 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus
 
 from .alerts import ALERT_MESSAGE, Alert, parse_alert
-from .capabilities import parse_probe_limits, parse_reported_controls
+from .capabilities import (
+    UNUSABLE_LIMITS,
+    TemperatureLimits,
+    parse_probe_limits,
+    parse_reported_controls,
+)
 from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE_SLOTS
 from .cook_commands import CookCommand, encode_cook_command
 from .cook_controls import (
@@ -243,6 +248,7 @@ class WeberCloudSession:
         # The reason given for the last refused target read.
         self.program_read_error: str | None = None
         self.controls = CookControls(self)
+        self._known_probe_limits: tuple[TemperatureLimits, ...] = ()
         self.sent_cook_commands = 0
         self._fuel_sample_times: dict[str, float] = {}
         self._fuel_inherited_fields: set[str] = set()
@@ -273,7 +279,7 @@ class WeberCloudSession:
 
     @property
     def cook_received_at(self) -> float | None:
-        """When the current cook report's device tick was first received."""
+        """When the latest accepted cook report arrived, even if it repeats a device time."""
 
         return self._partial_cook_at
 
@@ -727,9 +733,11 @@ class WeberCloudSession:
                 continue
             if message.type_value == CAPABILITIES_RESPONSE:
                 self.capabilities_received = True
-                self.controls.reported_limits = (
-                    parse_probe_limits(message.payload) or self.controls.reported_limits
-                )
+                limits = parse_probe_limits(message.payload)
+                if limits != UNUSABLE_LIMITS:
+                    # A clear answer without limits ends an unclear one and keeps the last range.
+                    limits = self._known_probe_limits = limits or self._known_probe_limits
+                self.controls.reported_limits = limits
                 self.controls.reported = parse_reported_controls(
                     message.payload, self.message_version
                 )

@@ -1,5 +1,7 @@
 """Regression checks for probe replacement, bounds and timer confirmation."""
 
+import asyncio
+
 import pytest
 
 from custom_components.weber_connect.capabilities import TemperatureLimits
@@ -57,6 +59,26 @@ def test_probe_with_disjoint_reported_limits_cannot_be_set():
 
     simulate(hub, scenario)
     assert hub.commands == []
+
+
+@pytest.mark.parametrize("reported", [b"", limit(200, 700)])
+def test_a_clear_answer_ends_an_unclear_probe_range(reported):
+    hub = SimulatedHub()
+    hub.capabilities = reported
+    ranges = []
+
+    async def scenario(session):
+        for answer in (None, b"\x0d", b""):
+            if answer is not None:
+                hub.push(0x88, answer)
+                await asyncio.sleep(0.1)
+            ranges.append(session.controls.limits(0))
+
+    simulate(hub, scenario)
+    first, unclear, clear = ranges
+    assert first is not None
+    assert unclear is None
+    assert clear == first
 
 
 def test_old_equal_duration_timer_cannot_confirm_a_new_start():

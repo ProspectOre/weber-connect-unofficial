@@ -33,8 +33,8 @@ survive a downgrade.
 The device must report support for optional controls. A name or model never grants access. Each
 connection starts without permission. Require a cook report in the current message version before
 any command and a capability report on that connection for light, shutdown, display content, grill
-and burner commands. Keep reported probe limits across reconnects. Existing entities may become
-unavailable while reconnecting.
+and burner commands. Keep reported probe limits across reconnects. An unclear answer disables
+targets until a clear one. Existing entities may become unavailable while reconnecting.
 
 `cook_commands.py` builds bytes from typed commands with fixed limits. The telemetry allowlist is
 separate. Nothing accepts a message type or payload from a caller. There is no ignition, cook
