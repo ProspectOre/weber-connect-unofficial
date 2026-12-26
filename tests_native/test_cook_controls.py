@@ -7,6 +7,7 @@ import math
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from datetime import timedelta
+from functools import partial
 from itertools import pairwise
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -61,7 +62,7 @@ from tests_native.test_quiet_hub import _VirtualLoop
 
 ZERO = bytes(16)
 GUIDED = bytes(range(16))
-IDLE, PROBED, ACTIVE, COMPLETE = 1, 2, 5, 7
+IDLE, PROBED, READY, ACTIVE, COMPLETE = 1, 2, 4, 5, 7
 READS = {0x05, 0x07, 0x0B, 0x0E}
 GRILL_MODE, MANUAL_MODE = 1, 7
 MAIN, SEAR, BROILER = 10, 12, 14
@@ -113,6 +114,8 @@ class SimulatedHub:
         self.probes = {0: self.free_probe(), 1: self.free_probe(None)}
         self.timers: dict[int, tuple[int, int, int]] = {}
         self.plans: dict[int, tuple[bytes, bytes]] = {}
+        self.store_delay = 0.0
+        self.reports_stored_plan = True
         self.capabilities = b""
         self.ignored: set[int] = set()
         self.refused: set[int] = set()
@@ -207,13 +210,24 @@ class SimulatedHub:
             size = 16 + (4 if self.wide else 1)
             index, session_type, slot = payload[size : size + 3]
             assert (index, session_type) == (0, 1)
-            self.plans[slot] = (payload[:size], payload[size + 3 :])
+            store = partial(self.store, slot, payload[:size], payload[size + 3 :])
+            if self.store_delay:
+                asyncio.get_running_loop().call_later(self.store_delay, store)
+            else:
+                store()
         elif self.wide:
             action, slot = payload[2], payload[8]
             self.session(action, slot, payload[11:27], int.from_bytes(payload[29:], "little"))
         else:
             plan, action, _type, slot = payload[16:]
             self.session(action, slot, payload[:16], plan)
+
+    def store(self, slot: int, plan: bytes, steps: bytes) -> None:
+        self.plans[slot] = (plan, steps)
+        if self.reports_stored_plan:
+            self.probes[slot].update(
+                state=READY, program=plan[:16], plan=int.from_bytes(plan[16:], "little")
+            )
 
     def set_mode(self, payload: bytes) -> None:
         if payload == (b"\x01\x01\x00" if self.wide else b"\x00\x00\x80"):
@@ -239,7 +253,10 @@ class SimulatedHub:
             probe["state"] = PROBED
         else:
             assert action == 2
-            probe.update(state=ACTIVE, program=program, plan=plan)
+            stored = program + plan.to_bytes(4 if self.wide else 1, "little")
+            # A real Hub says nothing about a start that arrives before its plan.
+            if self.plans.get(slot, (None,))[0] == stored:
+                probe.update(state=ACTIVE, program=program, plan=plan)
 
     async def recv(self) -> bytes:
         item = await self.frames.get()
@@ -369,6 +386,56 @@ def test_a_target_the_probe_has_reached_is_refused_and_the_old_one_kept():
         assert hub.probes[0]["state"] == ACTIVE
         assert len(hub.commands) == 2
         await controls.async_set_probe_target(0, 50.1)
+
+    simulate(hub, scenario)
+
+
+@pytest.mark.parametrize("version", [9, 10, 11])
+@pytest.mark.parametrize("delay", [0.2, 2, 12])
+def test_a_target_starts_only_once_the_hub_has_stored_it(version, delay):
+    """A real Hub stored the plan but ignored a start sent straight after it."""
+
+    hub = SimulatedHub(version)
+    hub.store_delay = delay
+
+    async def scenario(session):
+        controls = session.controls
+        for celsius in (60, 70):
+            await controls.async_set_probe_target(0, celsius)
+            assert hub.probes[0]["state"] == ACTIVE
+        assert kinds(hub) == [0x04, 0x01, 0x01, 0x04, 0x01]
+        assert (controls.confirmed_changes, controls.unconfirmed_changes) == (3, 0)
+
+    simulate(hub, scenario)
+
+
+def test_a_device_that_never_reports_a_stored_plan_is_still_started():
+    hub = SimulatedHub()
+    hub.reports_stored_plan = False
+
+    async def scenario(session):
+        started = asyncio.get_running_loop().time()
+        await session.controls.async_set_probe_target(0, 60)
+        assert 15 <= asyncio.get_running_loop().time() - started < 20
+        assert kinds(hub) == [0x04, 0x01]
+
+    simulate(hub, scenario)
+
+
+@pytest.mark.parametrize("fault", ["plan", "program"])
+def test_another_plan_waiting_in_the_slot_is_never_started(fault):
+    hub = SimulatedHub()
+    store = hub.store
+
+    def another(slot, *plan) -> None:
+        store(slot, *plan)
+        hub.probes[slot].update({"plan": 9} if fault == "plan" else {"program": GUIDED})
+
+    hub.store = another
+
+    async def scenario(session):
+        await refused(session.controls.async_set_probe_target(0, 60), "not_confirmed")
+        assert kinds(hub) == [0x04]
 
     simulate(hub, scenario)
 
@@ -688,14 +755,15 @@ def test_nothing_more_is_sent_after_an_early_error():
     assert kinds(hub) == [0x04]
 
 
-def test_two_late_errors_for_one_change_never_count_as_failed_reads():
+def test_a_refused_plan_is_not_started_and_late_errors_are_not_failed_reads():
     hub = SimulatedHub(9)
-    hub.refused = {0x04, 0x01}
+    hub.refused = {0x04}
 
     async def scenario(session):
         await refused(session.controls.async_set_probe_target(0, 60), "not_confirmed")
+        hub.push(0x87, b"\x01")
         await asyncio.sleep(1)
-        assert kinds(hub) == [0x04, 0x01]
+        assert kinds(hub) == [0x04]
         assert session.message_version == 9
         await asyncio.sleep(30)
         hub.push(0x87)
