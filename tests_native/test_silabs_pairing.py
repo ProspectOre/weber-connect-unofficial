@@ -824,3 +824,143 @@ async def test_polling_still_takes_a_notification_from_a_failed_subscribe() -> N
     callbacks[0](None, bytearray(b"notified"))
     assert await channel.async_receive() == b"notified"
     assert client.read_gatt_char.await_count == 0
+
+
+@pytest.mark.parametrize("delay", [59, 61])
+def test_approval_time_starts_after_polling_baseline_and_write(delay):
+    from tests_native.test_quiet_hub import _VirtualLoop
+
+    async def scenario():
+        peer = Peer()
+        client = GattClient(peer)
+        channel = ble.GattResponseChannel(client, ble.RESPONSE_UUID)
+        await channel.async_open()
+        read, write = client.read_gatt_char, client.write_gatt_char
+
+        async def slow_read(uuid):
+            if not peer.writes:
+                await asyncio.sleep(10)
+            return await read(uuid)
+
+        async def slow_write(uuid, raw, *, response):
+            if not peer.writes:
+                await asyncio.sleep(10)
+            await write(uuid, raw, response=response)
+            if len(peer.writes) == 1:
+                asyncio.get_running_loop().call_later(
+                    delay, peer.replies.put_nowait, peer.replies.get_nowait()
+                )
+
+        client.read_gatt_char, client.write_gatt_char = slow_read, slow_write
+        exchange = SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+        if delay == 59:
+            await pairing.async_pair_exchange(channel, exchange)
+            assert exchange.state is ExchangeState.ACTIVE
+        else:
+            with pytest.raises(TimeoutError):
+                await pairing.async_pair_exchange(channel, exchange)
+            assert asyncio.get_running_loop().time() == 80
+            assert len(peer.writes) == 1
+            assert exchange.state is ExchangeState.CANCELLED
+
+    with asyncio.Runner(loop_factory=_VirtualLoop) as runner:
+        runner.run(scenario())
+
+
+@pytest.mark.parametrize("phase", ["baseline", "write", "approval", "greeting", "capabilities"])
+async def test_cancelling_pairing_cleans_up_without_repeating_the_request(phase):
+    peer = Peer()
+    client = GattClient(peer)
+    channel = ble.GattResponseChannel(client, ble.RESPONSE_UUID)
+    await channel.async_open()
+    blocked = asyncio.Event()
+    read, write = client.read_gatt_char, client.write_gatt_char
+
+    async def pause():
+        blocked.set()
+        await asyncio.Future()
+
+    async def read_phase(uuid):
+        if not peer.writes and phase == "baseline":
+            await pause()
+        if len(peer.writes) == 1 and phase == "approval":
+            await pause()
+        return await read(uuid)
+
+    async def write_phase(uuid, raw, *, response):
+        if ("write", "greeting", "capabilities")[len(peer.writes)] == phase:
+            await pause()
+        await write(uuid, raw, response=response)
+
+    client.read_gatt_char, client.write_gatt_char = read_phase, write_phase
+    exchange = SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+    task = asyncio.create_task(pairing.async_pair_exchange(channel, exchange))
+    await asyncio.wait_for(blocked.wait(), 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert exchange.cipher is None
+    # At the capability read the peer has already authenticated.
+    assert exchange.state is (
+        ExchangeState.ACTIVE if phase == "capabilities" else ExchangeState.CANCELLED
+    )
+    assert (
+        len(peer.writes)
+        == {"baseline": 0, "write": 0, "approval": 1, "greeting": 1, "capabilities": 2}[phase]
+    )
+
+
+def test_request_preparation_and_version_retries_are_bounded():
+    from tests_native.test_quiet_hub import _VirtualLoop
+
+    async def scenario():
+        peer = Peer()
+        exchange = SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+
+        async def stall(_):
+            await asyncio.Future()
+
+        with patch.object(peer, "async_write", side_effect=stall) as write:
+            with pytest.raises(TimeoutError):
+                await pairing.async_pair_exchange(peer, exchange)
+            assert asyncio.get_running_loop().time() == 30
+            write.assert_awaited_once()
+
+        exchange = SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+        receive = peer.async_receive
+
+        async def delayed():
+            await asyncio.sleep(31)
+            return await receive()
+
+        with (
+            _refuse(peer, b"\x0a\x87\x00\x01\x00", then_version=10),
+            patch.object(peer, "async_receive", side_effect=delayed),
+            pytest.raises(TimeoutError),
+        ):
+            await pairing.async_pair_exchange(peer, exchange)
+        assert asyncio.get_running_loop().time() == 90
+        assert len(peer.writes) == 2
+
+    with asyncio.Runner(loop_factory=_VirtualLoop) as runner:
+        runner.run(scenario())
+
+
+async def test_link_drop_while_waiting_for_approval_does_not_send_another_request():
+    peer = Peer()
+    peer.silent = True
+    client = GattClient(peer, {"notify"})
+    keys = SiLabsSigningKeys.generate()
+    identity = CompanionIdentity(COMPANION_ID.hex(), keys.public_key.hex())
+    connect = AsyncMock(return_value=client)
+    with patch.object(ble, "_connect", connect):
+        task = asyncio.create_task(ble.async_pair_silabs(object(), "address", identity, keys))
+        async with asyncio.timeout(1):
+            while not peer.writes:
+                await asyncio.sleep(0)
+            connect.await_args.kwargs["disconnected_callback"](client)
+            with pytest.raises(ble.WeberBluetoothError, match="closed the Bluetooth connection"):
+                await task
+    assert len(peer.writes) == 1
+    connect.assert_awaited_once()
+    client.disconnect.assert_awaited_once()

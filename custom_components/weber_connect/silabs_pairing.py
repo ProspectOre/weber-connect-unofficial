@@ -27,6 +27,7 @@ from .support import SupportEvent
 _LOGGER = logging.getLogger(__name__)
 
 MAX_RESPONSES = 128
+REQUEST_TIMEOUT = 30.0
 GREETING_INTERVAL = 10.0
 MAX_GREETINGS = 3
 CAPABILITIES_TIMEOUT = 10.0
@@ -154,11 +155,15 @@ async def async_pair_exchange(
     """Execute the app's request/confirmation/secure-greeting/capability flow."""
 
     try:
-        async with asyncio.timeout(confirmation_timeout):
+        async with asyncio.timeout(REQUEST_TIMEOUT) as deadline:
             request = exchange.pairing_request(1)
             sequence = 1
             while True:
                 await channel.async_write(request)
+                if sequence == 1:
+                    # The polling baseline and write precede the device prompt.
+                    # Version retries share the first prompt's approval window.
+                    deadline.reschedule(asyncio.get_running_loop().time() + confirmation_timeout)
                 if progress_callback is not None:
                     progress_callback(SupportEvent.REQUESTED)
 
