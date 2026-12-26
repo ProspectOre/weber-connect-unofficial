@@ -660,10 +660,50 @@ def parse_burner_status_tlv(payload: bytes, *, strict: bool = False) -> dict[str
     }
 
 
+def _validate_status_fields(
+    payload: bytes, widths: dict[int, int], *, booleans: tuple[int, ...] = ()
+) -> dict[int, list[bytes]]:
+    """Reject ambiguous scalar fields before they can be used as command evidence."""
+    fields = parse_tlv(payload, strict=True)
+    for tag, width in widths.items():
+        values = fields.get(tag, [])
+        if values and (len(values) != 1 or len(values[0]) != width):
+            raise ValueError("Cook status contains an invalid scalar field.")
+    if any(tag in fields and fields[tag][0][0] > 1 for tag in booleans):
+        raise ValueError("Cook status contains an invalid boolean field.")
+    return fields
+
+
+def _validate_cook_status(payload: bytes) -> None:
+    """Validate command-relevant fields and unique slot identities in a full report."""
+    fields = _validate_status_fields(
+        payload, {1: 2, 2: 2, 3: 1, 8: 16, 9: 4, 10: 8, 11: 1, 12: 1, 13: 2, 14: 2, 15: 2}
+    )
+    for tag, widths, booleans in (
+        (4, {1: 1, 2: 1, 3: 16, 4: 1, 7: 1, 10: 2, 12: 1, 16: 4, 17: 2, 19: 1}, ()),
+        (5, {1: 1, 2: 1, 5: 4, 6: 4, 12: 1}, ()),
+        (6, {1: 1, 2: 1, 5: 4, 6: 4, 12: 1}, ()),
+        (7, {1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 1}, (6, 7)),
+    ):
+        seen = set()
+        for row in fields.get(tag, []):
+            values = _validate_status_fields(row, widths, booleans=booleans)
+            index = values.get(1, [])
+            if not index or index[0] in seen:
+                raise ValueError("Cook status has an ambiguous slot.")
+            seen.add(index[0])
+
+
 def parse_cook_session_status_payload(payload: bytes, *, strict: bool = False) -> dict[str, Any]:
     """Parse the plaintext body of an INCOMING_STATUS message."""
 
     fields = parse_tlv(payload, strict=strict)
+    evidence_valid = True
+    if strict:
+        try:
+            _validate_cook_status(payload)
+        except ValueError:
+            evidence_valid = False
     probes = [parse_probe_session_status_tlv(item, strict=strict) for item in fields.get(4, [])]
     timed_sessions = [
         parse_timed_session_status_tlv(item, strict=strict) for item in fields.get(5, [])
@@ -693,6 +733,8 @@ def parse_cook_session_status_payload(payload: bytes, *, strict: bool = False) -
         # reject the rest of the report.
         "grill_session": parse_timed_session_status_tlv(_last(fields, 16) or b""),
     }
+    if strict:
+        parsed["control_evidence_valid"] = evidence_valid
     parsed.update(_temperature_fields(target_cavity_temp_dc, "target_cavity_temp"))
     parsed.update(_temperature_fields(display_cavity_temp_dc, "display_cavity_temp"))
     parsed.update(_temperature_fields(actual_cavity_temp_dc, "actual_cavity_temp"))

@@ -61,11 +61,22 @@ GRILL_MODE, MANUAL_MODE = 1, 7
 MAIN, SEAR, BROILER = 10, 12, 14
 
 
-def capabilities(*, interfaces=0b110, bits=1 << 2 | 1 << 15, grill_limits=((900, 3000),)):
+def capabilities(
+    *,
+    interfaces=0b110,
+    bits=1 << 2 | 1 << 15,
+    grill_limits=((900, 3000),),
+    burners=((0, MAIN), (1, SEAR), (2, MAIN)),
+):
     """What a made-up grill says it can do."""
 
     return (
-        tlv(8, interfaces.to_bytes(8, "little"))
+        tlv(2, bytes([len(burners)]))
+        + tlv(8, interfaces.to_bytes(8, "little"))
+        + b"".join(
+            tlv(17, tlv(1, bytes([index])) + tlv(2, bytes([kind])) + tlv(3, b"\x0a"))
+            for index, kind in burners
+        )
         + tlv(21, bits.to_bytes(8, "little"))
         + b"".join(limit(low, high, tag=14) for low, high in grill_limits)
     )
@@ -1289,6 +1300,7 @@ def test_a_burner_change_is_not_confirmed_if_another_level_moved():
 def test_a_broiler_that_is_off_is_left_out():
     hub = simulated_grill(mode=MANUAL_MODE)
     hub.burners[2] = burner(2, kind=BROILER, state=1, flame=0, intensity=0)
+    hub.capabilities = capabilities(burners=((0, MAIN), (1, SEAR), (2, BROILER)))
 
     async def scenario(session):
         await change_burner(session, 0, 1)

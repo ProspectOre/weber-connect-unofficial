@@ -176,18 +176,13 @@ def limit(low, high, identifier=b"\x00", *, tag=13):
 
 
 def test_probe_limits_keep_only_usable_records():
-    payload = (
-        tlv(1, b"\x04")
-        + limit(-100, 990, b"\x02")
-        + limit(500, 500)
-        + tlv(13, tlv(1, b"\x01"))
-        + limit(100, 900, b"")
-    )
+    payload = tlv(1, b"\x04") + limit(-100, 990, b"\x02") + limit(100, 900, b"\x03")
     assert parse_probe_limits(payload) == (
         TemperatureLimits(-100, 990, 2),
-        TemperatureLimits(100, 900),
+        TemperatureLimits(100, 900, 3),
     )
-    assert parse_probe_limits(b"\x0d") == ()
+    for invalid in (limit(500, 500), tlv(13, tlv(1, b"\x01")), limit(100, 900, b""), b"\x0d"):
+        assert parse_probe_limits(payload + invalid) == (TemperatureLimits(0, 0),)
 
 
 def bits(tag, value):
