@@ -187,7 +187,7 @@ def test_metadata_reads_retry_an_outage_but_not_a_missing_page() -> None:
 
 
 def test_the_matrix_output_names_each_lane(pypi, capsys) -> None:
-    pypi["homeassistant"] = released("2026.12.3")
+    pypi["homeassistant"] = released("2026.12.3", "2027.1.0b10")
     args = ["ha_compatibility.py", "matrix", "--lanes", "stable,beta,dev", "--dev-commit", COMMIT]
     with patch.object(compat.sys, "argv", args):
         assert compat.main() == 0
@@ -195,5 +195,6 @@ def test_the_matrix_output_names_each_lane(pypi, capsys) -> None:
     assert output.startswith("matrix=") and output.count("\n") == 1
     assert json.loads(output.removeprefix("matrix="))["include"] == [
         {"lane": "stable", "version": "2026.12.3", "label": "Home Assistant stable (2026.12.3)"},
+        {"lane": "beta", "version": "2027.1.0b10", "label": "Home Assistant beta (2027.1.0b10)"},
         {"lane": "dev", "version": COMMIT, "label": "Home Assistant dev (a747a9b4a6)"},
     ]

@@ -185,7 +185,7 @@ def command_matrix(args: argparse.Namespace) -> int:
             {
                 "lane": lane,
                 "version": version,
-                "label": f"Home Assistant {lane} ({version[:10]})",
+                "label": f"Home Assistant {lane} ({version[:10] if lane == 'dev' else version})",
             }
             for lane, version in lanes.items()
         ]
