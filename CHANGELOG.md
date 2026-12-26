@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.4.0b8 — Starts again on Home Assistant 2026.11 and later
+
+Update if you run 3.4.0b7. Grill and burner controls have still never been tried on a real grill.
+Stay beside it.
+
+**Fixed**
+
+- On Home Assistant 2026.11 and later, 3.4.0b7 could fail to start after an update or a restart if
+  controls were turned on, which left every Weber entity unavailable. It starts again, and the
+  timer lengths you set in an earlier beta are kept. You don't need to set anything up again.
+
 ## 3.4.0b7 — Pairing, timer and display fixes
 
 Grill and burner controls have still never been tried on a real grill. Stay beside it.

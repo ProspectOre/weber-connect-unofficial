@@ -11,10 +11,13 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.components.number import NumberExtraStoredData
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import State, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import restore_state
 from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     mock_restore_cache_with_extra_data,
@@ -1967,6 +1970,40 @@ async def test_timer_start_uses_saved_whole_minutes(hass, saved, disabled, expec
             assert float(hass.states.get(duration).state) == expected
         await hass.services.async_call("button", "press", {"entity_id": start}, blocking=True)
         assert hub.commands == [(2, b"\x01\x01" + (expected * 60_000).to_bytes(4, "little"))]
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_update_from_an_earlier_beta_reads_lengths_from_the_stored_file(hass, hass_storage):
+    """Load the file Home Assistant saved, because its in-memory index changed in 2026.11."""
+
+    entry = controlled_entry(hass, ControlAccess.CONTROLS, version=10)
+    registry = er.async_get(hass)
+    lengths = [
+        registry.async_get_or_create(
+            "number", DOMAIN, f"{ADDRESS}_timer_{number}_duration", config_entry=entry
+        ).entity_id
+        for number in (1, 2)
+    ]
+    hass_storage[restore_state.STORAGE_KEY] = {
+        "version": restore_state.STORAGE_VERSION,
+        "key": restore_state.STORAGE_KEY,
+        "data": [
+            {
+                "state": State(entity_id, str(minutes)).as_dict(),
+                "extra_data": NumberExtraStoredData(1440, 1, 1, "min", minutes).as_dict(),
+                "last_seen": dt_util.utcnow().isoformat(),
+            }
+            for entity_id, minutes in zip(lengths, (7, 90), strict=True)
+        ],
+    }
+    await restore_state.async_get(hass).async_load()
+
+    with connected_to(SimulatedHub()):
+        await set_up(hass, entry)
+        assert entry.state is ConfigEntryState.LOADED
+        assert [hass.states.get(entity_id).state for entity_id in lengths] == ["7", "90"]
+        assert hass_storage[f"{DOMAIN}.timers.{entry.entry_id}"]["data"][:2] == [7, 90]
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 

@@ -35,8 +35,11 @@ class TimerLengths:
         entity_id = er.async_get(self._hass).async_get_entity_id(
             "number", DOMAIN, f"{self._identity}_timer_{number}_duration"
         )
-        old = restore_state.async_get(self._hass).last_states.get(entity_id) if entity_id else None
-        return old.extra_data.as_dict().get("native_value") if old and old.extra_data else None
+        # Home Assistant 2026.11 replaced the last_states index. This list exists in every version.
+        for old in restore_state.async_get(self._hass).async_get_stored_states():
+            if old.state.entity_id == entity_id and old.extra_data:
+                return old.extra_data.as_dict().get("native_value")
+        return None
 
     async def async_load(self) -> list[int]:
         """Migrate once, before the number platform can skip disabled lengths."""
