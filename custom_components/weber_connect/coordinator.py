@@ -94,6 +94,11 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self.cloud_session.controls.access = self.options.control_access
         self.cloud_session.controls.burner_override = self.options.burner_override
+        # Entry options can change before Home Assistant finishes unloading.
+        # Consult the current choice at each send, including during a reload.
+        self.cloud_session.controls.options_provider = lambda: WeberOptions.from_mapping(
+            entry.options
+        )
         self._transport = self.cloud_session
         # How long each timer runs when started. The timer entities restore these.
         self.timer_minutes = [DEFAULT_TIMER_MINUTES] * TIMER_COUNT
@@ -251,6 +256,7 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_close(self) -> None:
         """Cancel all entry work and release the selected transport."""
 
+        self.cloud_session.controls.revoke()
         if self._transport_task is not None:
             self._transport_task.cancel()
             with suppress(asyncio.CancelledError):

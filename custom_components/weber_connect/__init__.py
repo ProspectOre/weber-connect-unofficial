@@ -32,6 +32,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a Weber hub and close its cloud connection."""
 
     runtime: WeberRuntimeData = entry.runtime_data
+    # Unloading can yield or fail. Never leave the old session authorized.
+    runtime.coordinator.cloud_session.controls.revoke()
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         await runtime.coordinator.async_close()

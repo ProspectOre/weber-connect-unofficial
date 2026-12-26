@@ -40,7 +40,7 @@ from .cook_commands import (
     burner_intensity,
     valid_display_name,
 )
-from .options import ControlAccess
+from .options import ControlAccess, WeberOptions
 from .saber_frames import DISPLAY_CONTENT
 from .state import ACTIVE_SESSION_STATES
 
@@ -227,6 +227,7 @@ class CookControls:
         read_interval: float = CONFIRM_READ_INTERVAL,
     ) -> None:
         self._link = link
+        self.options_provider: Callable[[], WeberOptions] | None = None
         self._confirm_timeout = confirm_timeout
         self._read_interval = read_interval
         self._lock = asyncio.Lock()
@@ -322,9 +323,29 @@ class CookControls:
             self._waiting[2].set_result(confirmed)
             self._answered.set()
 
+    def revoke(self) -> None:
+        """End the grant synchronously, even if unloading later fails."""
+
+        self.access = ControlAccess.READ_ONLY
+        self.burner_override = False
+        self.connection_closed()
+
+    def _restrict_access(self) -> None:
+        """Only a new setup can raise the grant, but a saved reduction applies now."""
+
+        if self.options_provider is not None:
+            saved = self.options_provider()
+            if (
+                self.access is ControlAccess.GRILL
+                or saved.control_access is ControlAccess.READ_ONLY
+            ):
+                self.access = saved.control_access
+            self.burner_override = self.burner_override and saved.burner_override
+
     def permits(self, command: CookCommand) -> bool:
         """Whether the user's choice and the device's own reports allow a command."""
 
+        self._restrict_access()
         if self.access is ControlAccess.READ_ONLY:
             return False
         grill_controls = self.access is ControlAccess.GRILL
@@ -359,6 +380,7 @@ class CookControls:
     def burners_supported(self) -> bool:
         """Whether the user turned on the override for a grill with smart valves."""
 
+        self._restrict_access()
         return (
             self.access is ControlAccess.GRILL
             and self.burner_override
@@ -748,6 +770,7 @@ class CookControls:
     ) -> CookReport:
         """Ask the Hub for its state now, so a change is never based on an old one."""
 
+        self._restrict_access()
         if self.access is ControlAccess.READ_ONLY:
             raise CookControlError("controls_off")
         age = asyncio.get_running_loop().time() - self._report_at

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from homeassistant.const import CONF_ADDRESS
@@ -38,7 +38,7 @@ class FakeTransport:
     def __init__(self) -> None:
         self.started = asyncio.Event()
         self.closed = False
-        self.controls = SimpleNamespace()
+        self.controls = SimpleNamespace(revoke=Mock())
         self.status_callback: Any = None
         self.error_callback: Any = None
 
@@ -113,6 +113,7 @@ async def test_start_uses_only_cloud_transport_even_with_stored_pairing_keys(has
         await coordinator.async_close()
 
     assert transport.closed is True
+    transport.controls.revoke.assert_called_once_with()
     assert cloud_client.closed is True
     assert transport_task.cancelled()
     assert coordinator._transport_task is None
