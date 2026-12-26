@@ -92,6 +92,7 @@ class StartProbeTarget:
 
     slot: int
     plan_id: int
+    target_dc: int  # Checked again at start. Only the plan carries this on the wire.
 
 
 @dataclass(frozen=True, slots=True)

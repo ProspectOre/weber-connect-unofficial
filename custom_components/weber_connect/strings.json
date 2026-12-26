@@ -476,6 +476,9 @@
     "choice_changed": {
       "message": "The choice changed just now. Nothing was sent. Check the new choice and confirm again in two seconds."
     },
+    "probe_limits_unavailable": {
+      "message": "The probe temperature range is unclear. Nothing was sent. Check the target on the Weber device."
+    },
     "not_connected": {
       "message": "The Weber device is not connected, so nothing was sent. Try again when readings are updating."
     },

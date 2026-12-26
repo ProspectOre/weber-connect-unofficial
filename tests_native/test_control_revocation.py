@@ -58,7 +58,7 @@ async def test_saved_read_only_rejects_every_command_at_the_write(hass):
             StartTimer(0, 5),
             ResetTimer(0),
             SendProbeTarget(0, 1, 600),
-            StartProbeTarget(0, 1),
+            StartProbeTarget(0, 1, target_dc=600),
             RemoveProbeTarget(0, 1),
             SetDisplayName("Hub"),
             SetTemperatureUnit(False),
@@ -111,3 +111,27 @@ async def test_read_only_revokes_a_running_change(hass, unload_succeeds):
             )
             assert not controls.permits(ToggleLight())
             await entry.runtime_data.coordinator.async_close()
+
+
+async def test_unusable_probe_range_disables_the_number_and_keeps_existing_target(hass):
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.weber_connect.const import DOMAIN
+    from tests_native.test_cook_commands import limit
+    from tests_native.test_cook_controls import ACTIVE, ADDRESS
+
+    entry = controlled_entry(hass, ControlAccess.GRILL)
+    hub = simulated_grill()
+    hub.capabilities += limit(3100, 3200)
+    hub.probes[0].update(state=ACTIVE, plan=1, temperature=250)
+    with connected_to(hub):
+        await set_up(hass, entry)
+        registry = er.async_get(hass)
+        entity_id = registry.async_get_entity_id("number", DOMAIN, f"{ADDRESS}_probe_1_set_target")
+        assert hass.states.get(entity_id).state == "unavailable"
+        with pytest.raises(CookControlError, match="probe_limits_unavailable"):
+            await entry.runtime_data.coordinator.cloud_session.controls.async_set_probe_target(
+                0, 60
+            )
+        assert not hub.commands
+        assert await hass.config_entries.async_unload(entry.entry_id)

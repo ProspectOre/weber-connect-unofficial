@@ -351,6 +351,8 @@ class CookControls:
         grill_controls = self.access is ControlAccess.GRILL
         report = self._report or {}
         match command:
+            case SendProbeTarget() | StartProbeTarget() | RemoveProbeTarget():
+                return self._probe_command_allowed(command)
             case SetDisplayContent():
                 return self.reported.display_content
             case ToggleLight():
@@ -440,36 +442,72 @@ class CookControls:
         high = min(MAX_GRILL_DC, *(limits.maximum_dc for limits in reported))
         return TemperatureLimits(low, high) if low < high else None
 
-    def limits(self, slot: int) -> TemperatureLimits:
+    def limits(self, slot: int) -> TemperatureLimits | None:
         """Return the target range for a probe, bounded by a fixed ceiling."""
 
-        limits = next(
-            (item for item in self.reported_limits if item.identifier == slot),
-            self.reported_limits[0] if self.reported_limits else DEFAULT_LIMITS,
+        applicable = [item for item in self.reported_limits if item.identifier in (None, slot)]
+        if not applicable:
+            applicable = [self.reported_limits[0] if self.reported_limits else DEFAULT_LIMITS]
+        low = max(MIN_TARGET_DC, *(item.minimum_dc for item in applicable))
+        high = min(MAX_TARGET_DC, *(item.maximum_dc for item in applicable))
+        return TemperatureLimits(low, high) if low < high else None
+
+    def _probe_command_allowed(
+        self, command: SendProbeTarget | StartProbeTarget | RemoveProbeTarget
+    ) -> bool:
+        """Check the latest report before writing each probe command."""
+        if self._report is None:
+            return False
+        probe = _row(self._report["probes"], command.slot)
+        if isinstance(command, RemoveProbeTarget):
+            return (
+                probe.get("state") in OCCUPIED_SESSION_STATES
+                and _is_simple_target(probe)
+                and probe.get("plan_id") == command.plan_id
+            )
+        limits = self.limits(command.slot)
+        temperature = probe.get("probe_temp_c")
+        return (
+            probe.get("state") in FREE_SESSION_STATES
+            and limits is not None
+            and limits.minimum_dc <= command.target_dc <= limits.maximum_dc
+            and temperature is not None
+            and command.target_dc > round(temperature * 10)
+            and not self._link.target_unreadable(command.slot)
         )
-        low = max(limits.minimum_dc, MIN_TARGET_DC)
-        high = min(limits.maximum_dc, MAX_TARGET_DC)
-        return TemperatureLimits(low, high) if low < high else DEFAULT_LIMITS
+
+    def _validate_probe_target(self, probe: dict[str, Any], slot: int, target_dc: int) -> None:
+        """Validate the reported probe and its current limits before a change."""
+        number = str(slot + 1)
+        limits = self.limits(slot)
+        if limits is None:
+            raise CookControlError("probe_limits_unavailable")
+        if not limits.minimum_dc <= target_dc <= limits.maximum_dc:
+            raise _out_of_range(limits)
+        temperature = probe.get("probe_temp_c")
+        if temperature is None:
+            raise CookControlError("probe_missing", number=number)
+        if target_dc <= round(temperature * 10):
+            raise CookControlError("target_already_reached", number=number)
+        if self._link.target_unreadable(slot):
+            raise CookControlError("target_unreadable")
 
     async def async_set_probe_target(self, slot: int, celsius: float) -> None:
         """Replace a probe's simple target with one temperature."""
 
         async with self._change_slot():
             probe = _row((await self._async_current_report())["probes"], slot)
-            number = str(slot + 1)
-            limits = self.limits(slot)
             target_dc = round(celsius * 10) if math.isfinite(celsius) else MAX_TARGET_DC + 1
-            if not limits.minimum_dc <= target_dc <= limits.maximum_dc:
-                raise _out_of_range(limits)
-            temperature = probe.get("probe_temp_c")
-            if temperature is None:
-                raise CookControlError("probe_missing", number=number)
-            # A Hub drops a target that the probe has already reached.
-            if target_dc <= round(temperature * 10):
-                raise CookControlError("target_already_reached", number=number)
-            if self._link.target_unreadable(slot):
-                raise CookControlError("target_unreadable")
+            self._validate_probe_target(probe, slot, target_dc)
             replacing = await self._async_remove_target(probe, slot)
+            if replacing:
+                try:
+                    current = _row((await self._async_current_report())["probes"], slot)
+                    if current.get("state") not in FREE_SESSION_STATES:
+                        raise CookControlError("probe_state_unknown", number=str(slot + 1))
+                    self._validate_probe_target(current, slot, target_dc)
+                except CookControlError as exc:
+                    raise CookControlError("target_not_replaced") from exc
             previous = probe.get("plan_id")
             plan_id = (previous if type(previous) is int else 0) % MAX_SIMPLE_PLAN_ID + 1
 
@@ -487,7 +525,7 @@ class CookControls:
             await self._async_change(
                 target_is_set,
                 SendProbeTarget(slot, plan_id, target_dc),
-                StartProbeTarget(slot, plan_id),
+                StartProbeTarget(slot, plan_id, target_dc),
                 failure="target_not_replaced" if replacing else "not_confirmed",
             )
 

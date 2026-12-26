@@ -419,7 +419,7 @@ def test_lost_capabilities_are_asked_for_once_more_unless_read_only(access):
     [
         (b"", (155, 1045)),
         (limit(-400, 5000), (0, 3000)),
-        (limit(4000, 5000), (155, 1045)),
+        (limit(4000, 5000), None),
     ],
 )
 def test_reported_limits_never_exceed_the_fixed_ceiling(reported, expected):
@@ -428,7 +428,7 @@ def test_reported_limits_never_exceed_the_fixed_ceiling(reported, expected):
 
     async def scenario(session):
         limits = session.controls.limits(0)
-        assert (limits.minimum_dc, limits.maximum_dc) == expected
+        assert (limits and (limits.minimum_dc, limits.maximum_dc)) == expected
 
     simulate(hub, scenario)
 
