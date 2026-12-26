@@ -2,16 +2,16 @@
   "candidate": "3.4.0b8",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-26",
-  "runtime_sha256": "df34c7c8a8e0ccf0cd67bf0f9c8f8dbb18c1426f07f8041c2c721dc87730a210",
+  "runtime_sha256": "a2baaba70c3154b65993b1699b801b505d2ac401a4a51b1399cdee124cc6d2a8",
   "tests": {
     "status": "passed",
     "scope": "Full native suite in simulation on both pinned versions. Counts are per version.",
     "required_coverage_percent": 100,
-    "passed": 1602,
+    "passed": 1604,
     "subtests_passed": 5,
     "combined_statement_branch_coverage_percent": 100,
     "failed": 0,
-    "statements": 5547,
+    "statements": 5551,
     "branches": 1526
   },
   "home_assistant_lanes": [
@@ -19,7 +19,7 @@
       "homeassistant": "2026.7.2",
       "status": "passed",
       "scope": "full_native_suite",
-      "passed": 1602,
+      "passed": 1604,
       "subtests_passed": 5,
       "combined_statement_branch_coverage_percent": 100
     },
@@ -27,7 +27,7 @@
       "homeassistant": "2026.10.4",
       "status": "passed",
       "scope": "full_native_suite",
-      "passed": 1602,
+      "passed": 1604,
       "subtests_passed": 5,
       "combined_statement_branch_coverage_percent": 100
     }

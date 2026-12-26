@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -35,11 +36,15 @@ class TimerLengths:
         entity_id = er.async_get(self._hass).async_get_entity_id(
             "number", DOMAIN, f"{self._identity}_timer_{number}_duration"
         )
-        # Home Assistant 2026.11 replaced the last_states index. This list exists in every version.
-        for old in restore_state.async_get(self._hass).async_get_stored_states():
-            if old.state.entity_id == entity_id and old.extra_data:
-                return old.extra_data.as_dict().get("native_value")
-        return None
+        if entity_id is None:
+            return None
+        saved: Any = restore_state.async_get(self._hass)
+        # Home Assistant 2026.11 replaced the last_states index with this lookup.
+        if hasattr(saved, "async_get_stored_state"):
+            old = saved.async_get_stored_state(entity_id)
+        else:
+            old = saved.last_states.get(entity_id)
+        return old.extra_data.as_dict().get("native_value") if old and old.extra_data else None
 
     async def async_load(self) -> list[int]:
         """Migrate once, before the number platform can skip disabled lengths."""

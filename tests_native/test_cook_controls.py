@@ -6,6 +6,7 @@ import asyncio
 import math
 from contextlib import contextmanager, suppress
 from dataclasses import replace
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -45,6 +46,7 @@ from custom_components.weber_connect.cook_commands import (
 )
 from custom_components.weber_connect.cook_controls import CommandNotSentError, CookControlError
 from custom_components.weber_connect.options import ControlAccess, WeberOptions
+from custom_components.weber_connect.timer_lengths import TimerLengths
 from tests_native.test_cloud_recovery_e2e import _ScriptedCloudClient
 from tests_native.test_cloud_socket import (
     APPLIANCE_ID,
@@ -1992,9 +1994,10 @@ async def test_update_from_an_earlier_beta_reads_lengths_from_the_stored_file(ha
             {
                 "state": State(entity_id, str(minutes)).as_dict(),
                 "extra_data": NumberExtraStoredData(1440, 1, 1, "min", minutes).as_dict(),
-                "last_seen": dt_util.utcnow().isoformat(),
+                "last_seen": (dt_util.utcnow() - timedelta(days=days)).isoformat(),
             }
-            for entity_id, minutes in zip(lengths, (7, 90), strict=True)
+            # Home Assistant may have been off for longer than it keeps old states.
+            for entity_id, minutes, days in zip(lengths, (7, 90), (0, 30), strict=True)
         ],
     }
     await restore_state.async_get(hass).async_load()
@@ -2005,6 +2008,27 @@ async def test_update_from_an_earlier_beta_reads_lengths_from_the_stored_file(ha
         assert [hass.states.get(entity_id).state for entity_id in lengths] == ["7", "90"]
         assert hass_storage[f"{DOMAIN}.timers.{entry.entry_id}"]["data"][:2] == [7, 90]
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("newer", [False, True], ids=["before_2026_11", "from_2026_11"])
+async def test_saved_lengths_are_read_through_each_home_assistant_lookup(hass, newer):
+    """Offer only one version's lookup, so a missing one fails on every tested version."""
+
+    entry = controlled_entry(hass, ControlAccess.CONTROLS, version=10)
+    minutes = (
+        er.async_get(hass)
+        .async_get_or_create("number", DOMAIN, f"{ADDRESS}_timer_1_duration", config_entry=entry)
+        .entity_id
+    )
+    extra = NumberExtraStoredData(1440, 1, 1, "min", 12)
+    index = {minutes: restore_state.StoredState(State(minutes, "12"), extra, dt_util.utcnow())}
+    saved = (
+        SimpleNamespace(async_get_stored_state=index.get)
+        if newer
+        else SimpleNamespace(last_states=index)
+    )
+    with patch.object(restore_state, "async_get", return_value=saved):
+        assert (await TimerLengths(hass, entry).async_load())[:2] == [12, 5]
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
