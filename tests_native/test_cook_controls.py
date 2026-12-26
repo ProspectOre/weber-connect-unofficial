@@ -18,14 +18,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import restore_state
 from homeassistant.helpers.event import async_track_state_change_event
-<<<<<<< HEAD
-=======
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    mock_restore_cache_with_extra_data,
-)
->>>>>>> origin/main
 
 from custom_components.weber_connect import weber_cloud_socket as socket
 from custom_components.weber_connect.const import (
@@ -49,14 +42,11 @@ from custom_components.weber_connect.cook_commands import (
 )
 from custom_components.weber_connect.cook_controls import CommandNotSentError, CookControlError
 from custom_components.weber_connect.options import ControlAccess, WeberOptions
-<<<<<<< HEAD
+from custom_components.weber_connect.timer_lengths import TimerLengths
 from tests_native.ha_testing import (
     MockConfigEntry,
     mock_restore_cache_with_extra_data,
 )
-=======
-from custom_components.weber_connect.timer_lengths import TimerLengths
->>>>>>> origin/main
 from tests_native.test_cloud_recovery_e2e import _ScriptedCloudClient
 from tests_native.test_cloud_socket import (
     APPLIANCE_ID,
