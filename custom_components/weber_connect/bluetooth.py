@@ -947,10 +947,10 @@ async def async_pair(
         version = initial_version
         sequence = 1
         unsupported_greeting: _UnsupportedSaberResponse | None = None
-        # Each refusal lowers the version, so refusals are bounded by the supported
-        # versions. Only silence and unusable replies are bounded by MAX_GREETINGS.
-        for attempt in range(len(SUPPORTED_PROGRAM_VERSIONS)):
-            if attempt:
+        # Every refusal lowers the version until none is left. MAX_GREETINGS bounds
+        # the attempts that end in silence or an unusable reply.
+        while True:
+            if sequence > 1:
                 await send_greeting(link, sequence, version)
             sequence += 1
             greeting_deadline = asyncio.get_running_loop().time() + HANDSHAKE_RESPONSE_TIMEOUT
@@ -971,7 +971,7 @@ async def async_pair(
                     unsupported_greeting = unusable_reply = None
                     break
             else:
-                if version < initial_version or attempt + 1 >= MAX_GREETINGS:
+                if version < initial_version or sequence > MAX_GREETINGS:
                     break
                 continue
             if type_value in {0xF1, 0xF2}:
@@ -979,7 +979,7 @@ async def async_pair(
             if (refused := _refused_version(reply, parsed)) is not None:
                 refusals.add(reply)
                 version = _lower_pairing_version(version, refused)
-            elif version < initial_version or attempt + 1 >= MAX_GREETINGS:
+            elif version < initial_version or sequence > MAX_GREETINGS:
                 break
         if unsupported_greeting is not None:
             raise unsupported_greeting
