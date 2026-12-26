@@ -1954,3 +1954,85 @@ async def test_live_read_gets_a_dropped_link_back_without_reconnecting(pairing_c
     ):
         assert await transport._connect(SimpleNamespace(), ADDRESS) is hub
     establish.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "named,expected", [(0, 10), (4, 10), (5, 5), (9, 9), (11, 10), (12, 10), (255, 10)]
+)
+async def test_greeting_only_negotiates_supported_lower_versions(pairing_clock, named, expected):
+    refusal = build_command_frame(1, named, 0x87, b"\x00\x01\x00")
+    client = FakeClient([refusal, _pairing_required()])
+    original = client.write_gatt_char
+
+    async def write(uuid, data, response=True):
+        await original(uuid, data, response)
+        if uuid == transport.COMMAND_UUID:
+            if data[13] == 0x0A:
+                client.responses.extend([refusal, _pairing_confirmed()])
+            elif len(client.writes) == 2:
+                client.callbacks[transport.RESPONSE_UUID](None, bytearray(refusal))
+
+    client.write_gatt_char = write
+    with patch.object(transport, "_connect", AsyncMock(return_value=client)):
+        result = await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert result.message_version == expected
+    assert _requested_versions(client) == [expected]
+    assert [data[12] for uuid, data, _ in client.writes if uuid == transport.COMMAND_UUID] == [
+        11,
+        expected,
+        expected,
+        expected,
+    ]
+
+
+async def test_greeting_and_approval_never_climb_back_or_replay_on_silence(pairing_clock):
+    refusals = [
+        build_command_frame(index, version, 0x87, b"\x00\x01\x00")
+        for index, version in enumerate([9, 11, 8, 255], 1)
+    ]
+    client = FakeClient([*refusals[:2], _pairing_required(), *refusals[2:], *refusals])
+    with (
+        patch.object(transport, "_connect", AsyncMock(return_value=client)),
+        pytest.raises(transport.WeberBluetoothError, match="did not confirm"),
+    ):
+        await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY, initial_version=255)
+    assert _requested_versions(client) == [8, 7, 6]
+    assert [data[12] for uuid, data, _ in client.writes if uuid == transport.COMMAND_UUID] == [
+        11,
+        9,
+        8,
+        8,
+        7,
+        6,
+    ]
+
+
+@pytest.mark.parametrize("extra", [[], [build_command_frame(2, 5, 0x87, b"\x00\x01\xff")]])
+async def test_lower_greeting_and_silent_request_are_each_written_once(pairing_clock, extra):
+    client = FakeClient([build_command_frame(1, 5, 0x87, b"\x00\x01\x00"), *extra])
+    with (
+        patch.object(transport, "_connect", AsyncMock(return_value=client)),
+        pytest.raises(transport.WeberBluetoothError, match="did not confirm"),
+    ):
+        await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert [data[12] for uuid, data, _ in client.writes if uuid == transport.COMMAND_UUID] == [
+        11,
+        5,
+        5,
+    ]
+
+
+async def test_exhausted_greetings_do_not_request_approval_in_an_untried_version(pairing_clock):
+    client = FakeClient(
+        [build_command_frame(step, 255, 0x87, b"\x00\x01\x00") for step in range(1, 4)]
+    )
+    with (
+        patch.object(transport, "_connect", AsyncMock(return_value=client)),
+        pytest.raises(transport.WeberBluetoothError, match="greeting"),
+    ):
+        await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+    assert [data[12] for uuid, data, _ in client.writes if uuid == transport.COMMAND_UUID] == [
+        11,
+        10,
+        9,
+    ]

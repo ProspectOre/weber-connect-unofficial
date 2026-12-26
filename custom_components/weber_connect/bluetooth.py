@@ -28,6 +28,7 @@ from .models import (
     ServiceListSummary,
 )
 from .pairing_storage import PairingKeyStore
+from .programs import NEWEST_PROGRAM_VERSION, SUPPORTED_PROGRAM_VERSIONS
 from .saber_frames import (
     APPLIANCE_SERVICE_UUID,
     COMMAND_UUID,
@@ -72,6 +73,7 @@ ADVERTISEMENT_WAIT_SECONDS = 15
 SERVICE_LIST_TIMEOUT = 3.0
 SERVICE_LIST_INTERVAL = 0.25
 HANDSHAKE_RESPONSE_TIMEOUT = 10.0
+MAX_GREETINGS = 3
 PAIRING_RESPONSE_TYPES = frozenset({0x85, 0x87, 0xF0, 0xF1, 0xF2})
 MAX_PAIRING_NOTIFICATIONS = 8
 
@@ -191,6 +193,17 @@ def _refused_version(data: bytes, parsed: dict[str, Any] | None) -> int | None:
         return None
     version: int = _decoded(data)["envelope"]["body_plain_candidate"]["message_version"]
     return version
+
+
+def _lower_pairing_version(current: int, named: int) -> int:
+    """Use a supported lower suggestion or step down by one on explicit refusal."""
+
+    if current == SUPPORTED_PROGRAM_VERSIONS[0]:
+        raise WeberBluetoothError(
+            "The hub refused every message version that Home Assistant can use. "
+            "Update the hub in the Weber app, then try pairing again."
+        )
+    return named if named in SUPPORTED_PROGRAM_VERSIONS and named < current else current - 1
 
 
 def _is_pairing_response_frame(data: bytes) -> bool:
@@ -865,7 +878,7 @@ async def async_pair(
     identity: CompanionIdentity,
     *,
     display_name: str = "Home Assistant",
-    initial_version: int = 11,
+    initial_version: int = NEWEST_PROGRAM_VERSION,
     confirmation_timeout: float = 60.0,
     progress_callback: Callable[[SupportEvent], None] | None = None,
     connection_callback: Callable[[str | None], None] | None = None,
@@ -874,6 +887,9 @@ async def async_pair(
 ) -> PairingResult:
     """Pair Home Assistant after the user confirms on the physical hub."""
 
+    if initial_version not in SUPPORTED_PROGRAM_VERSIONS:
+        initial_version = NEWEST_PROGRAM_VERSION
+    refusals: set[bytes] = set()
     replies: asyncio.Queue[bytes] = asyncio.Queue(maxsize=MAX_PAIRING_NOTIFICATIONS)
     pairing_replies: asyncio.Queue[bytes] = asyncio.Queue(maxsize=MAX_PAIRING_NOTIFICATIONS)
     last_polled_response = b""
@@ -925,10 +941,11 @@ async def async_pair(
         """Greet the controller and agree on a message version."""
 
         nonlocal unusable_reply
+        refusals.clear()
         version = initial_version
         sequence = 1
         unsupported_greeting: _UnsupportedSaberResponse | None = None
-        for attempt in range(3):
+        for attempt in range(MAX_GREETINGS):
             if attempt:
                 await send_greeting(link, sequence, version)
             sequence += 1
@@ -936,6 +953,8 @@ async def async_pair(
             while reply := await poll_response(
                 link, greeting_deadline - asyncio.get_running_loop().time()
             ):
+                if reply in refusals:
+                    continue
                 try:
                     type_value, parsed = _pairing_payload(reply)
                 except _UnsupportedSaberResponse as exc:
@@ -948,14 +967,22 @@ async def async_pair(
                     unsupported_greeting = unusable_reply = None
                     break
             else:
+                if version < initial_version:
+                    break
                 continue
             if type_value in {0xF1, 0xF2}:
                 return version, sequence
             if (refused := _refused_version(reply, parsed)) is not None:
-                version = refused
-        else:
-            if unsupported_greeting is not None:
-                raise unsupported_greeting
+                if attempt + 1 == MAX_GREETINGS:
+                    raise WeberBluetoothError(
+                        "The hub refused the Bluetooth greeting. Update it in the Weber app and try again."
+                    )
+                refusals.add(reply)
+                version = _lower_pairing_version(version, refused)
+            elif version < initial_version:
+                break
+        if unsupported_greeting is not None:
+            raise unsupported_greeting
         return version, sequence
 
     # A hub that has just restarted can advertise before its complete GATT
@@ -1082,7 +1109,6 @@ async def async_pair(
         deadline = asyncio.get_running_loop().time() + confirmation_timeout
         pairing_payload: dict[str, Any] | None = None
         unsupported_reply: _UnsupportedSaberResponse | None = None
-        last_refusal = b""
         while asyncio.get_running_loop().time() < deadline:
             reply = await poll_response(
                 client, min(2.0, deadline - asyncio.get_running_loop().time())
@@ -1105,14 +1131,9 @@ async def async_pair(
                 break
             refused = _refused_version(reply, parsed)
             # A refusal can arrive both as a notification and from a read.
-            if refused is not None and reply != last_refusal:
-                if version <= 5:
-                    raise WeberBluetoothError(
-                        "The hub refused every message version that Home Assistant can use. "
-                        "Update the hub in the Weber app, then try pairing again."
-                    )
-                last_refusal = reply
-                version = refused if 5 <= refused < version else version - 1
+            if refused is not None and reply not in refusals:
+                refusals.add(reply)
+                version = _lower_pairing_version(version, refused)
                 sequence += 1
                 await request_pairing(client)
         if pairing_payload is None:
