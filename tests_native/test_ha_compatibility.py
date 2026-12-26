@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 from pathlib import Path
@@ -168,7 +169,7 @@ def test_metadata_reads_retry_an_outage_but_not_a_missing_page() -> None:
         patch.object(compat.time, "sleep") as sleep,
         patch.object(compat.urllib.request, "urlopen") as urlopen,
     ):
-        urlopen.side_effect = [OSError("offline"), TimeoutError(), answer]
+        urlopen.side_effect = [OSError("offline"), http.client.IncompleteRead(b""), answer]
         assert compat._json_url(url) == {"releases": {}}
         assert sleep.call_count == 2
 

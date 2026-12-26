@@ -15,6 +15,7 @@ which Home Assistant publishes with every release and beta from 2026.11.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import re
 import sys
@@ -65,7 +66,7 @@ def _json_url(url: str) -> dict[str, Any]:
             with urllib.request.urlopen(request, timeout=20) as response:  # nosec B310
                 data = json.load(response)
             break
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
             missing = isinstance(exc, urllib.error.HTTPError) and exc.code == 404
             if delay is None or missing:
                 raise CompatibilityError(f"Could not read {url}: {exc}") from exc

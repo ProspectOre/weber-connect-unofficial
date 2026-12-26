@@ -71,7 +71,7 @@ jobs:
 
   report:
     name: Report failures in an issue
-    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     needs: [resolve, suite]
     runs-on: ubuntu-latest
     timeout-minutes: 10
