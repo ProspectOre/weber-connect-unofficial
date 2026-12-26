@@ -676,12 +676,10 @@ def _validate_status_fields(
 
 def _validate_cook_status(payload: bytes) -> None:
     """Validate command-relevant fields and unique slot identities in a full report."""
-    fields = _validate_status_fields(
-        payload, {1: 2, 2: 2, 3: 1, 8: 16, 9: 4, 10: 8, 11: 1, 12: 1, 13: 2, 14: 2, 15: 2}
-    )
+    # The grill target, the cook mode and the clock. No command uses the other fields.
+    fields = _validate_status_fields(payload, {1: 2, 3: 1, 9: 4, 10: 8})
     for tag, widths, booleans in (
         (4, {1: 1, 2: 1, 3: 16, 4: 1, 7: 1, 10: 2, 12: 1, 16: 4, 17: 2, 19: 1}, ()),
-        (5, {1: 1, 2: 1, 5: 4, 6: 4, 12: 1}, ()),
         (6, {1: 1, 2: 1, 5: 4, 6: 4, 12: 1}, ()),
         (7, {1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 1}, (6, 7)),
     ):

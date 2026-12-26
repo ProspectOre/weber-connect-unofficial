@@ -88,18 +88,22 @@ def parse_probe_limits(payload: bytes) -> tuple[TemperatureLimits, ...]:
 def _limits(records: list[bytes]) -> tuple[TemperatureLimits, ...]:
     limits = []
     for record in records:
-        parsed = parse_tlv(record)
-        if -1 in parsed or any(len(values) != 1 for values in parsed.values()):
+        fields = parse_tlv(record)
+        if -1 in fields:
             return _UNUSABLE_LIMITS
-        fields = {tag: values[0] for tag, values in parsed.items()}
-        low, high, identifier = (fields.get(tag, b"") for tag in (1, 2, 5))
-        if len(low) != 2 or len(high) != 2 or (5 in fields and len(identifier) != 1):
+        lows, highs, identifiers = (fields.get(tag, []) for tag in (1, 2, 5))
+        if identifiers and (len(identifiers) != 1 or len(identifiers[0]) != 1):
             return _UNUSABLE_LIMITS
-        minimum = int.from_bytes(low, "little", signed=True)
-        maximum = int.from_bytes(high, "little", signed=True)
-        if minimum >= maximum:
-            return _UNUSABLE_LIMITS
-        limits.append(TemperatureLimits(minimum, maximum, identifier[0] if identifier else None))
+        identifier = identifiers[0][0] if identifiers else None
+        clear = all(len(values) == 1 and len(values[0]) == 2 for values in (lows, highs))
+        minimum = int.from_bytes(lows[0], "little", signed=True) if clear else 0
+        maximum = int.from_bytes(highs[0], "little", signed=True) if clear else 0
+        # A record that names its probe rules out that probe alone.
+        limits.append(
+            TemperatureLimits(minimum, maximum, identifier)
+            if minimum < maximum
+            else TemperatureLimits(0, 0, identifier)
+        )
     return tuple(limits)
 
 

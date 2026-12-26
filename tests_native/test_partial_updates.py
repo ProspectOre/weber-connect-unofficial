@@ -89,6 +89,25 @@ async def test_partial_updates_cannot_create_or_revive_a_cook():
     assert published == []
 
 
+async def test_an_update_that_cannot_be_published_keeps_the_socket(caplog):
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
+
+    def broken(_status):
+        raise ValueError("entity")
+
+    session.partial_callback = broken
+    connection = FakeConnection(
+        [
+            message(0x80, active_probe()),
+            message(0x83, tlv(6, b"\x01")),
+            message(0x80, active_probe(state=0)),
+        ]
+    )
+    await session._async_receive_status(connection)
+    assert (await session._async_receive_status(connection))["temperature_unit"] == "fahrenheit"
+    assert "Could not publish" in caplog.text
+
+
 async def test_same_tick_and_delayed_cook_do_not_renew_expiry(hass):
     coordinator, transport = _coordinator(hass, cloud=True)
     received_at = hass.loop.time() - 5

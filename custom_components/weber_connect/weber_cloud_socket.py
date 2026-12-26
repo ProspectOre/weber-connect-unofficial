@@ -698,8 +698,7 @@ class WeberCloudSession:
                     # The device names the version it wants in the refusal itself.
                     self._alternate_status_version = self.message_version
                     self.message_version = message.message_version
-                    self._confirmed_status_version = None
-                    self.controls.connection_closed()
+                    self._withdraw_approval()
                     await self._async_subscribe(rounds=1)
                     # Refusals of the reads sent before this can still arrive.
                     self._reads_rejected = True
@@ -710,8 +709,7 @@ class WeberCloudSession:
                         self._alternate_status_version,
                         self.message_version,
                     )
-                    self._confirmed_status_version = None
-                    self.controls.connection_closed()
+                    self._withdraw_approval()
                     self._subscribed = False
                 raise WeberCloudRequestRejected("The hub rejected the cloud request.")
             if message.type_value == ALERT_MESSAGE:
@@ -848,7 +846,7 @@ class WeberCloudSession:
                 if (
                     clocked
                     and self._last_clocked_cook_report is not None
-                    and message.payload == self._last_clocked_cook_report.payload
+                    and message == self._last_clocked_cook_report
                 ):
                     if (boot, uptime) == self._last_cook_clock:
                         self._late_clock = None
@@ -878,20 +876,19 @@ class WeberCloudSession:
                         else:
                             self._late_clock = (boot, uptime)
                             readings_only = True
-                if same_tick:
-                    received_at = self._last_clock_received_at
+                # Another answer on the same tick keeps readings alive, as some clocks may be
+                # coarse. For a command, the report is as old as its first copy.
+                evidence_at = self._last_clock_received_at if same_tick else received_at
                 readings_only |= self._clock_readings_only
                 if clocked and not readings_only:
                     if previous_clock is not None and boot != previous_clock[0]:
-                        self.controls.connection_closed()
+                        self._withdraw_approval()
                         self._appliance_status.clear()
                         self._partial_cook_status = None
                         self._partial_cook_at = None
-                        self.capabilities_received = False
-                        self._capabilities_asked_again = False
                         self._unanswered.clear()
                     self._last_cook_clock = (boot, uptime)
-                    self._last_clock_received_at = received_at
+                    self._last_clock_received_at = evidence_at
                 if message.message_version == self.message_version:
                     self._confirmed_status_version = self.message_version
                     self._confirmed_read_version = self.message_version
@@ -899,10 +896,8 @@ class WeberCloudSession:
                     # whose higher paired version later rejects cloud reads.
                     if message.message_version <= MESSAGE_VERSION:
                         self._alternate_status_version = None
-                else:
-                    if self._confirmed_status_version is not None:
-                        self.controls.connection_closed()
-                    self._confirmed_status_version = None
+                elif self._confirmed_status_version is not None:
+                    self._withdraw_approval()
                 self._expire_inherited_fuel()
                 self._program_version = min(message.message_version, NEWEST_PROGRAM_VERSION)
                 self._probe_targets.apply(
@@ -911,7 +906,7 @@ class WeberCloudSession:
                 self._partial_cook_status = cook_status
                 self._partial_cook_at = received_at
                 self.controls.receive_report(
-                    cook_status, received_at=received_at, readings_only=readings_only
+                    cook_status, received_at=evidence_at, readings_only=readings_only
                 )
                 if self._recovery_started_at is not None:
                     recovery_seconds = max(0.0, received_at - self._recovery_started_at)
@@ -953,7 +948,11 @@ class WeberCloudSession:
         status.update(
             {key: value for key, value in self._appliance_status.items() if key != "kind"}
         )
-        self.partial_callback(status)
+        try:
+            self.partial_callback(status)
+        except Exception:
+            # An update that could not be published is not a socket failure.
+            LOGGER.exception("Could not publish a settings or target update")
 
     def _receive_alert(self, message: RoutedMessage) -> None:
         """Pass on an alert the device pushed, once."""
@@ -983,9 +982,16 @@ class WeberCloudSession:
                 self._alternate_status_version,
                 self.message_version,
             )
-            self._confirmed_status_version = None
-            self.controls.connection_closed()
+            self._withdraw_approval()
             self._subscribed = False
+
+    def _withdraw_approval(self) -> None:
+        """Start again without permission on this socket, and ask what is supported."""
+
+        self._confirmed_status_version = None
+        self.capabilities_received = False
+        self._capabilities_asked_again = False
+        self.controls.connection_closed()
 
     def _report_failure(self, exc: Exception, error_callback: ErrorCallback) -> None:
         if self._recovery_started_at is None:

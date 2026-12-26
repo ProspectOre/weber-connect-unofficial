@@ -409,7 +409,9 @@ class CookControls:
         if isinstance(command, (SetGrillTemperature, SetBurners, ShutDown)):
             if report is not self._report or stops != self._stops or not self._report_valid:
                 raise CommandNotSentError("The grill state changed.", "grill_state_changed")
-            if not self._report_is_recent():
+            if not self._report_is_recent() or (
+                not isinstance(command, ShutDown) and not self._state_is_recent()
+            ):
                 raise CommandNotSentError("The grill state is stale.", "grill_state_stale")
         if report is not self._report or not self.permits(command):
             raise CommandNotSentError("This change is not allowed for this device.")
@@ -446,6 +448,7 @@ class CookControls:
                     and self._clock_advanced
                     and limits is not None
                     and self._report_is_recent()
+                    and self._state_is_recent()
                     and limits.minimum_dc <= target_dc <= limits.maximum_dc
                     and report.get("cook_mode") == "grill"
                     and report.get("target_cavity_temp_c") is not None
@@ -471,11 +474,16 @@ class CookControls:
         )
 
     def _report_is_recent(self) -> bool:
+        """Whether an active device sent its cook report less than two seconds ago."""
+
         now = asyncio.get_running_loop().time()
-        return (
-            self._active_at is not None
-            and now - min(self._active_at, self._report_at) < HEAT_REPORT_MAX_AGE
-        )
+        return self._active_at is not None and now - self._report_at < HEAT_REPORT_MAX_AGE
+
+    def _state_is_recent(self) -> bool:
+        """Heat needs a new device state too. A slow answer must not block a shutdown."""
+
+        now = asyncio.get_running_loop().time()
+        return self._active_at is not None and now - self._active_at < HEAT_REPORT_MAX_AGE
 
     def burners_for_report(self, report: CookReport) -> list[dict[str, Any]] | None:
         """Require the complete inventory reported by the controller."""
@@ -492,7 +500,12 @@ class CookControls:
         """Whether a new report shows that this opens no burner and leaves one lit."""
 
         report = self._report
-        if report is None or not self._report_is_recent() or report["cook_mode"] != "manual":
+        if (
+            report is None
+            or not self._report_is_recent()
+            or not self._state_is_recent()
+            or report["cook_mode"] != "manual"
+        ):
             return False
         burners = self.burners_for_report(report)
         if burners is None or len(burners) != len(wanted):
@@ -701,10 +714,10 @@ class CookControls:
         """Remember one risky change for a short time. This sends nothing."""
 
         now = asyncio.get_running_loop().time()
-        if self._is_prepared(command) and self._prepared[command][0] != value:
-            self._review_until[command] = now + CHOICE_REVIEW_TIME
-        else:
+        if not self._is_prepared(command):
             self._review_until.pop(command, None)
+        elif self._prepared[command][0] != value:
+            self._review_until[command] = now + CHOICE_REVIEW_TIME
         self._prepared[command] = (value, now + PREPARED_WINDOW)
 
     def _is_prepared(self, command: type[CookCommand]) -> bool:
@@ -862,9 +875,7 @@ class CookControls:
             unclear=unclear,
             offline=offline,
         )
-        if not self._report_valid or (not shutdown and not self._clock_advanced):
-            raise CookControlError("report_age_unknown")
-        if self._active_at is not None and not self._report_is_recent():
+        if not shutdown and self._active_at is not None and not self._state_is_recent():
             raise CookControlError("grill_state_stale")
         return report, stops == self._stops and self._active_at is not None
 
@@ -926,6 +937,8 @@ class CookControls:
             report is not self._report or report.get("control_evidence_valid") is False
         ):
             raise CookControlError(unclear)
+        if source is Source.COOK and not self._report_valid:
+            raise CookControlError("report_age_unknown")
         return report
 
     async def _async_remove_target(self, probe: dict[str, Any], slot: int) -> bool:

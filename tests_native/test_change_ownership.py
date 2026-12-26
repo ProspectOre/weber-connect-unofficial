@@ -59,6 +59,24 @@ def test_conflicting_preparations_cannot_be_confirmed(burner):
     assert kinds(hub) == [0x0C]
 
 
+def test_repeating_a_new_choice_does_not_shorten_its_review():
+    hub = simulated_grill()
+
+    async def scenario(session):
+        controls = session.controls
+        controls.prepare_grill_temperature(180)
+        controls.prepare_grill_temperature(200)
+        controls.prepare_grill_temperature(200)
+        await refused(controls.async_confirm_grill_temperature(), "choice_changed")
+        await asyncio.sleep(61)
+        # An expired choice needs no review of its replacement.
+        controls.prepare_grill_temperature(150)
+        await controls.async_confirm_grill_temperature()
+
+    simulate(hub, scenario, **OVERRIDE)
+    assert (kinds(hub), hub.grill_target) == ([0x0C], 1500)
+
+
 def test_new_unrelated_probe_read_cannot_abort_timer_confirmation():
     hub = SimulatedHub()
     hub.refused = {0x0B}

@@ -160,8 +160,9 @@ def test_new_evidence_between_calculation_and_send_vetoes_the_write(action, inte
     assert not hub.commands
 
 
-def test_appliance_state_must_also_be_recent():
-    hub = simulated_grill()
+@pytest.mark.parametrize("action", ["temperature", "burner", "shutdown"])
+def test_heat_needs_a_recent_state_but_slow_answers_do_not_block_shutdown(action):
+    hub = simulated_grill(mode=MANUAL_MODE if action == "burner" else 1)
 
     async def scenario(session):
         request = session.async_request_cook_report
@@ -171,10 +172,13 @@ def test_appliance_state_must_also_be_recent():
             await request()
 
         with patch.object(session, "async_request_cook_report", late):
-            await refused(change_grill(session, 150), "grill_state_stale")
+            if action == "shutdown":
+                await confirm(session, action)
+            else:
+                await refused(confirm(session, action), "grill_state_stale")
 
     simulate(hub, scenario, **OVERRIDE)
-    assert not hub.commands
+    assert len(hub.commands) == int(action == "shutdown")
 
 
 @pytest.mark.parametrize("clock", ["same", "missing", "older"])
@@ -266,6 +270,7 @@ def test_recovering_readings_cannot_authorize_heat_until_the_clock_catches_up():
         hub.report()
         await asyncio.sleep(0.1)
         await refused(change_grill(session, 150), "report_age_unknown")
+        await refused(session.controls.async_start_timer(0, 5), "report_age_unknown")
         assert not hub.commands
         hub.uptime = 110
         await change_grill(session, 150)

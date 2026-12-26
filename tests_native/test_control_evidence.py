@@ -147,13 +147,19 @@ def test_ambiguous_status_keeps_readings():
     assert parse_cook_session_status_payload(tlv(3, b"\x07"), strict=True)["control_evidence_valid"]
 
 
-@pytest.mark.parametrize("tag", [4, 5, 6, 7])
+@pytest.mark.parametrize("tag", [4, 6, 7])
 def test_duplicate_status_slots_are_ambiguous(tag):
     payload = tlv(tag, tlv(1, b"\x00")) * 2
     assert not parse_cook_session_status_payload(payload, strict=True)["control_evidence_valid"]
     assert not parse_cook_session_status_payload(tlv(tag, b""), strict=True)[
         "control_evidence_valid"
     ]
+
+
+@pytest.mark.parametrize("tag", [2, 8, 11, 12, 13, 14, 15])
+def test_a_field_no_command_uses_does_not_block_commands(tag):
+    payload = tlv(3, b"\x01") + tlv(tag, b"\x01\x02\x03") * 2
+    assert parse_cook_session_status_payload(payload, strict=True)["control_evidence_valid"]
 
 
 def test_conflicting_and_torn_limits_remain_unusable():

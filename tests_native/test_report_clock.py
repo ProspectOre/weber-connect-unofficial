@@ -59,32 +59,28 @@ async def test_clock_rebaseline_on_a_higher_boot_only():
 
 
 @pytest.mark.asyncio
-async def test_equal_tick_can_update_readings_without_advancing_clock():
-    connection = FakeConnection([clock_report(1, 10), clock_report(1, 10, 2)])
-    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
-    assert (await session._async_receive_status(connection))["cook_mode_value"] == 1
-    first_at = session.cook_received_at
-    assert (await session._async_receive_status(connection))["cook_mode_value"] == 2
-    assert session.cook_received_at == first_at
-
-
-@pytest.mark.asyncio
-async def test_resequenced_duplicate_cannot_renew_a_tick():
+@pytest.mark.parametrize("mode", [1, 2])
+async def test_an_equal_tick_keeps_readings_alive_but_not_command_evidence(mode):
     first = clock_report(1, 10)
-    message = socket.decode_routed_message(first)
-    duplicate = socket.encode_routed_message(
-        message.source_id,
-        message.target_id,
-        message.sequence + 1,
-        message.type_value,
-        message.payload,
-        message_version=message.message_version,
+    again = socket.decode_routed_message(clock_report(1, 10, mode))
+    resequenced = socket.encode_routed_message(
+        again.source_id,
+        again.target_id,
+        again.sequence + 1,
+        again.type_value,
+        again.payload,
+        message_version=again.message_version,
     )
-    connection = FakeConnection([first, duplicate, clock_report(1, 11, 2)])
+    connection = FakeConnection([first, first, resequenced])
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
-    assert (await session._async_receive_status(connection))["cook_mode_value"] == 1
-    assert (await session._async_receive_status(connection))["cook_mode_value"] == 2
+    await session._async_receive_status(connection)
+    reading_at, evidence_at = session.cook_received_at, session.controls._report_at
+    await asyncio.sleep(0.01)
+    assert (await session._async_receive_status(connection))["cook_mode_value"] == mode
     assert session.duplicate_cook_statuses == 1
+    assert session.cook_received_at > reading_at
+    assert session.controls._report_at == evidence_at
+    assert not session.controls._clock_advanced
 
 
 @pytest.mark.asyncio
@@ -257,3 +253,8 @@ async def test_version_change_within_connection_cancels_approval():
     await session._async_receive_status(connection)
     assert not session.cook_commands_ready
     assert not session.controls.shutdown_prepared
+    # What the device supports is asked again, or its controls would stay missing.
+    session.capabilities_received = True
+    await session._async_receive_status(FakeConnection([clock_report(1, 3)]))
+    await session._async_receive_status(FakeConnection([clock_report(1, 4, version=11)]))
+    assert not session.capabilities_received

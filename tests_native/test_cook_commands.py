@@ -190,8 +190,13 @@ def test_probe_limits_keep_only_usable_records():
         TemperatureLimits(-100, 990, 2),
         TemperatureLimits(100, 900, 3),
     )
-    for invalid in (limit(500, 500), tlv(13, tlv(1, b"\x01")), limit(100, 900, b""), b"\x0d"):
-        assert parse_probe_limits(payload + invalid) == (TemperatureLimits(0, 0),)
+    for unclear in (limit(100, 900, b""), b"\x0d"):
+        assert parse_probe_limits(payload + unclear) == (TemperatureLimits(0, 0),)
+    # A bad record that names its probe leaves the other probes usable.
+    kept = parse_probe_limits(payload)
+    for named in (limit(500, 500), tlv(13, tlv(1, b"\x01") + tlv(5, b"\x00"))):
+        assert parse_probe_limits(payload + named) == (*kept, TemperatureLimits(0, 0, 0))
+    assert parse_probe_limits(payload + tlv(13, b"")) == (*kept, TemperatureLimits(0, 0))
 
 
 def bits(tag, value):
