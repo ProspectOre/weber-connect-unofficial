@@ -66,6 +66,7 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.source = "cloud"
         self._transport_task: asyncio.Task[None] | None = None
         self._reading_expiry: Callable[[], None] | None = None
+        self._last_cook_received_at: float | None = None
         self._reading_expiry_job = HassJob(
             self._async_expire_readings, "expire Weber telemetry", cancel_on_shutdown=True
         )
@@ -94,6 +95,7 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self.cloud_session.controls.access = self.options.control_access
         self.cloud_session.controls.burner_override = self.options.burner_override
+        self.cloud_session.partial_callback = self._async_partial_status
         # Entry options can change before Home Assistant finishes unloading.
         # Consult the current choice at each send, including during a reload.
         self.cloud_session.controls.options_provider = lambda: WeberOptions.from_mapping(
@@ -143,16 +145,28 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _async_status(self, status: dict[str, Any]) -> None:
         """Publish a decoded transport status into Home Assistant."""
 
-        self.successful_updates += 1
+        now = self.hass.loop.time()
+        received_at = getattr(self.cloud_session, "cook_received_at", None)
+        if received_at is None:
+            received_at = now
+        age = max(0.0, now - received_at)
+        if age > 0 and age >= CLOUD_READING_MAX_AGE:
+            return
+        new_tick = received_at != self._last_cook_received_at
+        self._last_cook_received_at = received_at
+        if new_tick:
+            self.successful_updates += 1
         if self.successful_updates == 1 or self.consecutive_failures:
             self.support_journal.record(SupportEvent.CONNECTED)
         self.last_error = None
-        self.last_successful_update = datetime.now(timezone.utc).isoformat()
+        if new_tick:
+            self.last_successful_update = datetime.now(timezone.utc).isoformat()
         self.consecutive_failures = 0
-        self._async_cancel_reading_expiry()
-        self._reading_expiry = async_call_later(
-            self.hass, CLOUD_READING_MAX_AGE, self._reading_expiry_job
-        )
+        if new_tick or self._reading_expiry is None:
+            self._async_cancel_reading_expiry()
+            self._reading_expiry = async_call_later(
+                self.hass, CLOUD_READING_MAX_AGE - age, self._reading_expiry_job
+            )
         ir.async_delete_issue(
             self.hass,
             DOMAIN,
@@ -169,7 +183,11 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "last_reported_cloud_connection_status"
             )
         self.async_set_updated_data(normalized)
+        self._async_update_device_versions(normalized)
 
+    @callback
+    def _async_update_device_versions(self, normalized: dict[str, Any]) -> None:
+        """Keep the device registry aligned with reported firmware and hardware."""
         identity = self.entry.unique_id or self.entry.entry_id
         device_registry = dr.async_get(self.hass)
         device = next(
@@ -194,6 +212,30 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             device_registry.async_update_device(device.id, sw_version=software_version)
         elif device is not None and hardware_version is not None:
             device_registry.async_update_device(device.id, hw_version=hardware_version)
+
+    @callback
+    def _async_partial_status(self, status: dict[str, Any]) -> None:
+        """Publish fields from the current cook without renewing its freshness."""
+        if (
+            self._reading_expiry is None
+            or self._last_cook_received_at is None
+            or self.hass.loop.time() - self._last_cook_received_at >= CLOUD_READING_MAX_AGE
+        ):
+            return
+        normalized = normalize_state(
+            status,
+            source=self.source,
+            connected=True,
+            last_successful_update=self.last_successful_update,
+        )
+        previous = self.data or {}
+        normalized["updated_at"] = previous.get("updated_at")
+        if normalized["last_reported_cloud_connection_status"] is None:
+            normalized["last_reported_cloud_connection_status"] = previous.get(
+                "last_reported_cloud_connection_status"
+            )
+        self.async_set_updated_data(normalized)
+        self._async_update_device_versions(normalized)
 
     @callback
     def _async_error(self, message: str) -> None:

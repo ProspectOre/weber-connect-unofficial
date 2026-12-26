@@ -788,9 +788,6 @@ class CookControls:
                 await self._async_change(
                     lambda report: report[key] == value, command, source=Source.SETTINGS
                 )
-                # Entities take the new value from the next cook report.
-                with suppress(CookControlError):
-                    await self._async_current_report()
 
     async def _async_request(self, source: Source) -> None:
         if source is Source.COOK:

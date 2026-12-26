@@ -199,6 +199,9 @@ class WeberCloudSession:
         self.malformed_cook_statuses = 0
         self.duplicate_cook_statuses = 0
         self._last_clocked_cook_report: RoutedMessage | None = None
+        self.partial_callback: StatusCallback | None = None
+        self._partial_cook_status: dict[str, Any] | None = None
+        self._partial_cook_at: float | None = None
         self.alert_callback: AlertCallback | None = None
         self._recent_alerts: dict[RoutedMessage, float] = {}
         self.sent_requests = 0
@@ -229,6 +232,7 @@ class WeberCloudSession:
         self._program_version = MESSAGE_VERSION
         # Whether the open target read was sent during a change.
         self._read_for_change = False
+        self._target_read_due = False
         # The reason given for the last refused target read.
         self.program_read_error: str | None = None
         self.controls = CookControls(self)
@@ -259,6 +263,12 @@ class WeberCloudSession:
         """Whether the last cook report shows when the device made it."""
 
         return self._last_clocked_cook_report is not None
+
+    @property
+    def cook_received_at(self) -> float | None:
+        """When the current cook report's device tick was first received."""
+
+        return self._partial_cook_at
 
     @property
     def cook_commands_ready(self) -> bool:
@@ -379,12 +389,15 @@ class WeberCloudSession:
         connection, self._connection = self._connection, None
         self._subscribed = False
         self._reporting_since = None
+        self._partial_cook_status = None
+        self._partial_cook_at = None
         self._reads_rejected = False
         self.capabilities_received = False
         self._capabilities_asked_again = False
         self._hub_away = False
         self._hub_silent = False
         self._unanswered.clear()
+        self._target_read_due = False
         self.controls.connection_closed()
         self._probe_targets.clear()
         # Only fuel carried across a socket change has a 60-second lifetime.
@@ -617,6 +630,7 @@ class WeberCloudSession:
 
         while True:
             raw = await connection.recv()
+            received_at = asyncio.get_running_loop().time()
             if not isinstance(raw, bytes):
                 continue
             try:
@@ -683,7 +697,9 @@ class WeberCloudSession:
                     message.message_version,
                     time.monotonic(),
                 )
-                await self._async_read_next_target()
+                self._publish_partial()
+                self._target_read_due = True
+                self._end_receive_window()
                 continue
             if message.type_value == CAPABILITIES_RESPONSE:
                 self.capabilities_received = True
@@ -773,6 +789,7 @@ class WeberCloudSession:
                         if key not in {"kind", "unparsed_tail_hex"} and value is not None
                     }
                 )
+                self._publish_partial()
                 if connections["cloud"] in ("connecting", "disconnected"):
                     self._hub_away = True
                 elif (self._hub_away or self._hub_silent) and connections["cloud"] == "connected":
@@ -803,12 +820,13 @@ class WeberCloudSession:
                     if message.message_version <= MESSAGE_VERSION:
                         self._alternate_status_version = None
                 self._expire_inherited_fuel()
-                received_at = time.monotonic()
                 self._program_version = min(message.message_version, NEWEST_PROGRAM_VERSION)
                 self._probe_targets.apply(
                     cook_status["probes"], self._program_version, cook_status["boot_count"]
                 )
-                await self._async_read_next_target()
+                self._partial_cook_status = cook_status
+                self._partial_cook_at = received_at
+                self.controls.receive_report(cook_status)
                 if self._recovery_started_at is not None:
                     recovery_seconds = max(0.0, received_at - self._recovery_started_at)
                     self.last_recovery_seconds = recovery_seconds
@@ -817,8 +835,8 @@ class WeberCloudSession:
                     )
                     self._recovery_started_at = None
                 self._last_clocked_cook_report = message if clocked else None
-                self._cook_activity_at = asyncio.get_running_loop().time()
-                self._last_report_at = self._cook_activity_at
+                self._cook_activity_at = received_at
+                self._last_report_at = received_at
                 if self._reporting_since is None:
                     self._reporting_since = self._cook_activity_at
                 if self._fast_recovery_pending:
@@ -826,13 +844,30 @@ class WeberCloudSession:
                     self.fast_recoveries += 1
                 self._start_receive_window()
                 self._hub_silent = False
-                self.controls.receive_report(cook_status)
                 return {
                     **cook_status,
                     **{
                         key: value for key, value in self._appliance_status.items() if key != "kind"
                     },
                 }
+
+    def _publish_partial(self) -> None:
+        """Publish changes against the current cook without advancing its clock."""
+        if (
+            self.partial_callback is None
+            or self._partial_cook_status is None
+            or self._partial_cook_at is None
+            or asyncio.get_running_loop().time() - self._partial_cook_at >= CLOUD_READING_MAX_AGE
+        ):
+            return
+        status = dict(self._partial_cook_status)
+        probes = [dict(probe) for probe in status["probes"]]
+        self._probe_targets.refresh(probes)
+        status["probes"] = probes
+        status.update(
+            {key: value for key, value in self._appliance_status.items() if key != "kind"}
+        )
+        self.partial_callback(status)
 
     def _receive_alert(self, message: RoutedMessage) -> None:
         """Pass on an alert the device pushed, once."""
@@ -883,6 +918,9 @@ class WeberCloudSession:
 
         delay_index = 0
         recovered = False
+        use_status_for_partials = self.partial_callback is None
+        if use_status_for_partials:
+            self.partial_callback = status_callback
         try:
             while not self._closed:
                 # Preserve a wake request that arrives while network I/O is in
@@ -923,6 +961,8 @@ class WeberCloudSession:
                     pass
         finally:
             await self.async_close()
+            if use_status_for_partials:
+                self.partial_callback = None
 
     async def _async_send_reads(self, send: Callable[[], Awaitable[None]]) -> None:
         window = asyncio.timeout(self.request_timeout)
@@ -982,6 +1022,11 @@ class WeberCloudSession:
                 except Exception as exc:
                     # A report that could not be published is not a socket failure.
                     self._report_failure(exc, error_callback)
+            if status is not None or self._target_read_due:
+                # A target read may block on the socket. Publish first and
+                # perform the read outside the receive deadline.
+                self._target_read_due = False
+                await self._async_send_reads(self._async_read_next_target)
             if loop.time() >= silent_at:
                 self._record_silence()
                 if (

@@ -113,14 +113,39 @@ class ProbeTargets:
             if record is None or record.key != key:
                 record = _Record(slot, key)
             active[slot] = record
-            if record.program is not None:
-                targets = record.program.targets
-                if step_id not in targets and targets and probe["state"] == "COMPLETE":
-                    step_id = next(reversed(targets))
-                target = targets.get(step_id)
-                if target is not None:
-                    self._apply(probe, target)
+            self._apply_record(probe, record, step_id)
         self._records = active
+
+    def refresh(self, probes: list[dict[str, Any]]) -> None:
+        """Apply cached answers to a copy of the latest cook's probe rows."""
+        for probe in probes:
+            slot = probe.get("slot_index")
+            record = self._records.get(slot) if type(slot) is int else None
+            program_id = probe.get("program_id_hex")
+            if (
+                record is None
+                or not isinstance(program_id, str)
+                or record.key.session_id != probe.get("session_id")
+                or record.key.program_id != program_id.replace(":", "")
+                or record.key.plan_id != probe.get("plan_id")
+                or type(probe.get("step_id")) is not int
+            ):
+                continue
+            self._apply_record(probe, record, probe["step_id"])
+
+    @classmethod
+    def _apply_record(cls, probe: dict[str, Any], record: _Record, step_id: int) -> None:
+        probe["target_temperature_c"] = None
+        probe["target_lower_temperature_c"] = None
+        probe["target_upper_temperature_c"] = None
+        if record.program is None:
+            return
+        targets = record.program.targets
+        if step_id not in targets and targets and probe["state"] == "COMPLETE":
+            step_id = next(reversed(targets))
+        target = targets.get(step_id)
+        if target is not None:
+            cls._apply(probe, target)
 
     @staticmethod
     def _apply(probe: dict[str, Any], target: ProbeTarget) -> None:
