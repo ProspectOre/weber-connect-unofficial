@@ -476,6 +476,16 @@ async def test_short_ack_persists_version_from_authenticated_capabilities_for_re
     assert await pairing.async_resume_exchange(peer, result.credentials) == result.capabilities
 
 
+@pytest.mark.parametrize("damaged", [b"\x02", b"\x02\x02\x01\x01"])
+async def test_damaged_capabilities_stop_pairing_with_a_reason_that_can_be_shown(damaged) -> None:
+    peer = Peer()
+    peer.capabilities = damaged
+    with pytest.raises(SiLabsSecurityError, match="Appliance capabilities contain"):
+        await pairing.async_pair_exchange(
+            peer, SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+        )
+
+
 async def test_stored_pairing_requires_authenticated_greeting() -> None:
     peer = Peer()
     result = await pairing.async_pair_exchange(

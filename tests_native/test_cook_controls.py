@@ -461,6 +461,31 @@ def test_a_grill_that_refuses_the_question_is_not_asked_again_until_it_restarts(
     simulate(hub, scenario, errors=[failure], **GRILL)
 
 
+@pytest.mark.parametrize("damaged_later", [False, True])
+def test_a_damaged_answer_grants_nothing_and_is_asked_for_again(damaged_later):
+    hub = simulated_grill(mode=MANUAL_MODE)
+    clear, damaged = hub.capabilities, hub.capabilities + b"\x0d"
+    hub.capabilities = clear if damaged_later else damaged
+
+    async def scenario(session):
+        controls = session.controls
+        assert controls.burners_supported is damaged_later
+        if damaged_later:
+            hub.capabilities = damaged
+            hub.push(0x88, damaged)
+        await asyncio.sleep(120)
+        assert not session.capabilities_received
+        assert not controls.burners_supported and not controls.reported.light
+        await refused(change_burner(session, 0, 6), "burner_not_supported")
+        hub.capabilities = clear
+        await asyncio.sleep(400)
+        assert session.capabilities_received
+        assert controls.burners_supported and controls.reported.light
+
+    simulate(hub, scenario, **OVERRIDE)
+    assert hub.commands == []
+
+
 @pytest.mark.parametrize("lost", [1, 2, 5])
 def test_controls_come_back_after_a_restart_however_many_answers_are_lost(lost):
     hub = simulated_grill(mode=MANUAL_MODE)

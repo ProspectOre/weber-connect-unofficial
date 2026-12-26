@@ -743,7 +743,8 @@ class WeberCloudSession:
                 self._end_receive_window()
                 continue
             if message.type_value == CAPABILITIES_RESPONSE:
-                self.capabilities_received = True
+                # A damaged answer grants nothing, so ask again.
+                self.capabilities_received = -1 not in parse_tlv(message.payload)
                 limits = parse_probe_limits(message.payload)
                 if all(item.minimum_dc < item.maximum_dc for item in limits):
                     # A clear answer without limits ends an unclear one and keeps the last range.
