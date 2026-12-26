@@ -170,6 +170,10 @@ class WeberBurnerLevel(WeberSlotControl, NumberEntity):
         super().__init__(coordinator, entry, f"burner_{number}_set_level", number)
 
     @property
+    def available(self) -> bool:
+        return super().available and self._number in controllable_burners(self.coordinator)
+
+    @property
     def native_value(self) -> int | None:
         """Return the level waiting to be confirmed. A sensor shows the reported one."""
 

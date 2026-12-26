@@ -155,6 +155,10 @@ class WeberConfirmBurnerButton(WeberConfirmButton):
     _attr_translation_key = "confirm_burner"
     _attr_icon = "mdi:fire-alert"
 
+    @property
+    def available(self) -> bool:
+        return super().available and bool(controllable_burners(self.coordinator))
+
     async def async_press(self) -> None:
         await self._async_confirm(self._controls.async_confirm_burner_level())
 

@@ -116,7 +116,9 @@ async def test_read_only_revokes_a_running_change(hass, unload_succeeds):
 async def test_disconnect_preserves_registered_controls_and_probe_limits(hass):
     from homeassistant.helpers import entity_registry as er
 
+    from custom_components.weber_connect.const import DOMAIN
     from tests_native.test_cook_commands import limit
+    from tests_native.test_cook_controls import ADDRESS
 
     entry = controlled_entry(hass, ControlAccess.GRILL, override=True)
     hub = simulated_grill()
@@ -133,10 +135,16 @@ async def test_disconnect_preserves_registered_controls_and_probe_limits(hass):
             }
 
         before = registered()
+        burners = [
+            registry.async_get_entity_id(platform, DOMAIN, f"{ADDRESS}_{key}")
+            for platform, key in [("number", "burner_1_set_level"), ("button", "confirm_burner")]
+        ]
+        assert all(hass.states.get(entity).state != "unavailable" for entity in burners)
         assert before and controls.reported.shutdown and controls.burners_supported
         controls.connection_closed()
         entry.runtime_data.coordinator.async_update_listeners()
         assert registered() == before
+        assert all(hass.states.get(entity).state == "unavailable" for entity in burners)
         assert controls.limits(0).maximum_dc == 700
         assert not controls.reported.shutdown and not controls.burners_supported
         assert await hass.config_entries.async_unload(entry.entry_id)
