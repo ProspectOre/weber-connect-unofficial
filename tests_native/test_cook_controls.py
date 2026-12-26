@@ -6,6 +6,7 @@ import asyncio
 import math
 from contextlib import contextmanager, suppress
 from dataclasses import replace
+from itertools import pairwise
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -67,6 +68,7 @@ def capabilities(
     bits=1 << 2 | 1 << 15,
     grill_limits=((900, 3000),),
     burners=((0, MAIN), (1, SEAR), (2, MAIN)),
+    without_levels=(),
 ):
     """What a made-up grill says it can do."""
 
@@ -74,7 +76,12 @@ def capabilities(
         tlv(2, bytes([len(burners)]))
         + tlv(8, interfaces.to_bytes(8, "little"))
         + b"".join(
-            tlv(17, tlv(1, bytes([index])) + tlv(2, bytes([kind])) + tlv(3, b"\x0a"))
+            tlv(
+                17,
+                tlv(1, bytes([index]))
+                + tlv(2, bytes([kind]))
+                + tlv(3, b"\x00" if index in without_levels else b"\x0a"),
+            )
             for index, kind in burners
         )
         + tlv(21, bits.to_bytes(8, "little"))
@@ -113,6 +120,7 @@ class SimulatedHub:
         self.after_shutdown = b"\x02"
         self.silent = False
         self.uptime = 0
+        self.boot = 1
 
     @staticmethod
     def free_probe(temperature: int | None = 250) -> dict:
@@ -127,7 +135,9 @@ class SimulatedHub:
 
     def report(self) -> None:
         self.uptime += 1
-        payload = tlv(9, b"\x01\0\0\0") + tlv(10, self.uptime.to_bytes(8, "little"))
+        payload = tlv(9, self.boot.to_bytes(4, "little")) + tlv(
+            10, self.uptime.to_bytes(8, "little")
+        )
         for slot, probe in self.probes.items():
             row = tlv(1, bytes([slot])) + tlv(2, b"\x01") + tlv(3, probe["program"])
             row += (
@@ -400,18 +410,57 @@ def test_a_change_that_was_never_sent_says_so_and_is_counted_apart(replacing):
 
 
 @pytest.mark.parametrize("access", [ControlAccess.READ_ONLY, ControlAccess.CONTROLS])
-def test_lost_capabilities_are_asked_for_once_more_unless_read_only(access):
+def test_lost_capabilities_are_asked_for_less_and_less_often_unless_read_only(access):
     hub = SimulatedHub()
     hub.ignored = {0x0E}
 
     async def scenario(session):
-        first = hub.reads.count(0x0E)
-        await asyncio.sleep(120)
-        again = access is not ControlAccess.READ_ONLY
-        assert hub.reads.count(0x0E) == first + again
+        asked = [hub.reads.count(0x0E)]
+        for _ in range(4):
+            await asyncio.sleep(1200)
+            asked.append(hub.reads.count(0x0E))
+        more = [after - before for before, after in pairwise(asked)]
+        if access is ControlAccess.READ_ONLY:
+            assert more == [0, 0, 0, 0]
+        else:
+            # It never gives up, and settles at one every five minutes or so.
+            assert more[0] > more[1]
+            assert all(3 <= count <= 5 for count in more[1:])
         assert not session.capabilities_received
 
     simulate(hub, scenario, access=access)
+
+
+@pytest.mark.parametrize("lost", [1, 2, 5])
+def test_controls_come_back_after_a_restart_however_many_answers_are_lost(lost):
+    hub = simulated_grill(mode=MANUAL_MODE)
+
+    async def scenario(session):
+        controls = session.controls
+        assert controls.burners_supported and controls.reported.light
+        hub.ignored = {0x0E}
+        hub.boot += 1
+        hub.report()
+        before = hub.reads.count(0x0E)
+        async with asyncio.timeout(3600):
+            while hub.reads.count(0x0E) < before + lost:
+                await asyncio.sleep(1)
+        # What the grill can do is unknown, so nothing optional is sent.
+        assert not session.capabilities_received
+        assert not controls.burners_supported and not controls.reported.shutdown
+        await refused(change_burner(session, 0, 6), "burner_not_supported")
+        assert hub.commands == []
+        hub.ignored = set()
+        await asyncio.sleep(400)
+        assert session.capabilities_received
+        assert hub.commands == []
+        await change_burner(session, 0, 6)
+        asked = hub.reads.count(0x0E)
+        await asyncio.sleep(1200)
+        assert hub.reads.count(0x0E) == asked
+
+    simulate(hub, scenario, **OVERRIDE)
+    assert kinds(hub) == [0x0C]
 
 
 @pytest.mark.parametrize(
@@ -1270,6 +1319,24 @@ def test_no_burner_is_changed_unless_every_one_is_clear(index, level, change):
     assert hub.commands == []
 
 
+def test_a_burner_without_levels_leaves_the_others_controllable_while_it_is_off():
+    hub = simulated_grill(mode=MANUAL_MODE)
+    hub.capabilities = capabilities(without_levels=(2,))
+
+    async def scenario(session):
+        await change_burner(session, 0, 6)
+        # The burner without levels is sent as off, as it was.
+        assert hub.commands[0][1][-14:] == bytes.fromhex("040c010102020101030100040100")
+        await refused(change_burner(session, 2, 5), "burner_unclear")
+        # Lit, its level is unknown, and every burner's level is sent together.
+        hub.burners[2] = burner(2)
+        for index, level in ((0, 5), (0, 0), (2, 6), (2, 0)):
+            await refused(change_burner(session, index, level), "burner_unclear")
+
+    simulate(hub, scenario, **OVERRIDE)
+    assert kinds(hub) == [0x0C]
+
+
 @pytest.mark.parametrize(("index", "level"), [(0, 5), (2, 0)])
 def test_a_burner_already_at_that_level_says_so(index, level):
     hub = simulated_grill(mode=MANUAL_MODE)
@@ -1744,6 +1811,27 @@ async def test_a_grill_with_an_unfamiliar_burner_gets_no_burner_controls(hass):
         keys = {item.unique_id.removeprefix(f"{ADDRESS}_") for item in items}
         assert keys & (GRILL_KEYS | BURNER_KEYS) == GRILL_KEYS
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_a_burner_without_levels_gets_no_level_control_of_its_own(hass):
+    entry = controlled_entry(hass, ControlAccess.GRILL, override=True)
+    hub = simulated_grill(mode=MANUAL_MODE)
+    hub.capabilities = capabilities(without_levels=(2,))
+    with connected_to(hub):
+        await set_up(hass, entry)
+        names = {
+            item.original_name
+            for item in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+            if item.domain in CONTROL_PLATFORMS and (item.original_name or "").startswith("Burner")
+        }
+        assert names == {
+            "Burner 1: choose level",
+            "Burner 2: choose level",
+            "Burner change: confirm",
+        }
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    assert hub.commands == []
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

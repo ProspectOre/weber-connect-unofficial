@@ -68,6 +68,8 @@ class ReportedControls:
     display_content: bool = False
     grill_limits: tuple[TemperatureLimits, ...] = ()
     burner_inventory: tuple[tuple[int, int], ...] = ()
+    # Listed burners that report no levels, so none can be chosen for them.
+    burners_without_levels: frozenset[int] = frozenset()
 
 
 # An empty tuple means the device did not supply a range. An empty intersection
@@ -107,26 +109,33 @@ def _limits(records: list[bytes]) -> tuple[TemperatureLimits, ...]:
     return tuple(limits)
 
 
-def _burners(fields: dict[int, list[bytes]]) -> tuple[tuple[int, int], ...]:
-    """Read a complete, uniquely indexed inventory from the capability report."""
+def _burners(
+    fields: dict[int, list[bytes]],
+) -> tuple[tuple[tuple[int, int], ...], frozenset[int]]:
+    """Read a complete, uniquely indexed inventory, and which burners have no levels."""
+
+    unclear: tuple[tuple[tuple[int, int], ...], frozenset[int]] = ((), frozenset())
     counts = fields.get(2, [])
     records = fields.get(17, [])
     if not 0 < len(records) <= MAX_BURNERS:
-        return ()
+        return unclear
     if counts and (len(counts) != 1 or len(counts[0]) != 1 or len(records) != counts[0][0]):
-        return ()
+        return unclear
     inventory: dict[int, int] = {}
+    without_levels = set()
     for record in records:
         parts = parse_tlv(record)
         if -1 in parts or any(
             len(parts.get(tag, [])) != 1 or len(parts[tag][0]) != 1 for tag in (1, 2, 3)
         ):
-            return ()
+            return unclear
         index, kind = parts[1][0][0], parts[2][0][0]
-        if index in inventory or parts[3][0][0] == 0:
-            return ()
+        if index in inventory:
+            return unclear
         inventory[index] = kind
-    return tuple(sorted(inventory.items()))
+        if parts[3][0][0] == 0:
+            without_levels.add(index)
+    return tuple(sorted(inventory.items())), frozenset(without_levels)
 
 
 def parse_reported_controls(payload: bytes, version: int) -> ReportedControls:
@@ -146,6 +155,7 @@ def parse_reported_controls(payload: bytes, version: int) -> ReportedControls:
 
     capabilities, interfaces = bits(_CAPABILITY_BITS), bits(_CONTROL_INTERFACES)
     grill_limits = _limits(fields.get(_GRILL_LIMITS, [])) if version >= COOK_MODE_VERSION else ()
+    burners, without_levels = _burners(fields) if version >= BURNER_VERSION else ((), frozenset())
     return ReportedControls(
         light=bool(interfaces & _LIGHT_INTERFACE_BIT),
         smart_valves=version >= BURNER_VERSION and bool(interfaces & _SMART_VALVE_INTERFACE_BIT),
@@ -155,5 +165,6 @@ def parse_reported_controls(payload: bytes, version: int) -> ReportedControls:
         grill_limits=grill_limits
         if all(limit.minimum_dc < limit.maximum_dc for limit in grill_limits)
         else (),
-        burner_inventory=_burners(fields) if version >= BURNER_VERSION else (),
+        burner_inventory=burners,
+        burners_without_levels=without_levels,
     )

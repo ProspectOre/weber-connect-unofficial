@@ -803,6 +803,11 @@ def discard_stale_update_details(previous: dict[str, Any], report: dict[str, Any
         previous.pop("firmware_update_progress", None)
     if after in FIRMWARE_UPDATE_NOT_RUNNING:
         report["firmware_update_progress"] = None
+    if report.get("firmware_update_code") is None and after is not None:
+        # Only the older field came, so it replaces what the newer one said. Progress
+        # means installing on an older device, so the newer status's can't carry over.
+        if previous.pop("firmware_update_code", None) is not None:
+            previous.pop("firmware_update_progress", None)
 
 
 def _hardware_error_codes(fields: dict[int, list[bytes]]) -> list[int] | None:

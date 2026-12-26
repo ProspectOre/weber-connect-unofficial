@@ -181,12 +181,15 @@ def _is_off(burner: dict[str, Any]) -> bool:
 
 
 def main_burners(
-    report: CookReport, inventory: tuple[tuple[int, int], ...]
+    report: CookReport,
+    inventory: tuple[tuple[int, int], ...],
+    without_levels: frozenset[int] = frozenset(),
 ) -> list[dict[str, Any]] | None:
     """Return every main burner, or None unless the report is clear about all of them.
 
     The levels of all main burners are sent together, so one unclear burner
-    means that none can be changed.
+    means that none can be changed. A burner without levels must be off, because
+    the level to repeat for it while it is lit is unknown.
     """
 
     rows = report.get("burners", [])
@@ -205,6 +208,7 @@ def main_burners(
         and len(burners) + len(broilers) == len(rows)
         and [row["index"] for row in burners] == list(range(len(burners)))
         and all(_is_off(row) for row in broilers)
+        and all(_is_off(row) for row in burners if row["index"] in without_levels)
         and all(
             type(row["locked"]) is bool
             and (_is_off(row) or (_is_lit(row) and type(row["target_intensity_raw"]) is int))
@@ -510,7 +514,9 @@ class CookControls:
 
     def burners_for_report(self, report: CookReport) -> list[dict[str, Any]] | None:
         """Require the complete inventory reported by the controller."""
-        return main_burners(report, self.reported.burner_inventory)
+        return main_burners(
+            report, self.reported.burner_inventory, self.reported.burners_without_levels
+        )
 
     @property
     def current_burners(self) -> list[dict[str, Any]] | None:

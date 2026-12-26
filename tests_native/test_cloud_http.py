@@ -284,9 +284,18 @@ def test_open_normalizes_http_auth_server_and_network_errors() -> None:
         with pytest.raises(WeberCloudTokenError, match="401"):
             client._open(request)
 
-    with patch.object(client._opener, "open", side_effect=OSError("offline")):
-        with pytest.raises(WeberCloudError, match="offline"):
-            client._open(urllib.request.Request("https://api.walker-cloud.com/test"))
+    # The system's own text can name a private proxy or address.
+    for failure, shown in (
+        (OSError("proxy.private.example"), "OSError"),
+        (urllib.error.URLError(ConnectionRefusedError("10.0.0.5")), "ConnectionRefusedError"),
+        (urllib.error.URLError("proxy.private.example"), "str"),
+        (urllib.error.URLError(TimeoutError("10.0.0.5")), "timed out"),
+        (TimeoutError("10.0.0.5"), "timed out"),
+    ):
+        with patch.object(client._opener, "open", side_effect=failure):
+            with pytest.raises(WeberCloudError) as raised:
+                client._open(urllib.request.Request("https://api.walker-cloud.com/test"))
+        assert str(raised.value) == f"Could not reach Weber cloud ({shown})."
 
 
 def test_request_payload_rejects_invalid_json_and_scalar_payloads() -> None:

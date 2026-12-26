@@ -188,7 +188,10 @@ class WeberCloudClient:
                 raise WeberCloudAuthError(message) from exc
             raise WeberCloudError(message) from exc
         except OSError as exc:
-            raise WeberCloudError(f"Could not reach Weber cloud: {exc}") from exc
+            # The system's text can name a private proxy or address. Its type is enough.
+            reason = getattr(exc, "reason", exc)
+            detail = "timed out" if isinstance(reason, TimeoutError) else type(reason).__name__
+            raise WeberCloudError(f"Could not reach Weber cloud ({detail}).") from exc
 
     def _request_payload(
         self,

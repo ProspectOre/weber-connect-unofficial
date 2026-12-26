@@ -103,12 +103,17 @@ def controllable_burners(coordinator: WeberCoordinator) -> list[int]:
     """Return the burners that can be changed, or none if the grill has a kind that can't.
 
     All levels are sent together, so one burner of an unfamiliar kind rules out the rest.
+    A burner that reports no levels can't be changed itself.
     """
 
     controls = coordinator.cloud_session.controls
     if not controls.burners_supported:
         return []
-    return [burner["index"] + 1 for burner in controls.current_burners or []]
+    return [
+        burner["index"] + 1
+        for burner in controls.current_burners or []
+        if burner["index"] not in controls.reported.burners_without_levels
+    ]
 
 
 def async_add_when_reported[Key](
