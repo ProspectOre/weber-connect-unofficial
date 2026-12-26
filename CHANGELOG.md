@@ -1,5 +1,30 @@
 # Changelog
 
+## 3.4.0b7 — Pairing, timer and display fixes
+
+Grill and burner controls have still never been tried on a real grill. Stay beside it.
+
+**What works differently**
+
+- Probe serial numbers are no longer shown in the battery sensor's details. A template or
+  dashboard that reads `serial_number` there needs a change.
+- A device name that starts or ends with a space is refused, where the space used to be removed.
+
+**Fixed**
+
+- A timer keeps the length you chose after a restart, even if its length entity is disabled.
+  Lengths you have already set are kept.
+- On grills that pair with their own controller, the 60 seconds to approve start once the request
+  has been sent.
+- Pairing uses only message versions that Home Assistant supports, and can step down further to
+  reach an older device.
+- A temperature unit or display setting that Home Assistant does not recognize shows as unknown,
+  and is not changed.
+- An earlier update's version and progress no longer appear on a new one.
+- A damaged cleaning report no longer shows a time.
+- When pairing stops, the message tells you to select **Retry pairing**.
+- A name that cannot be used gets a clearer message, and nicknames for probes 5 to 16 have labels.
+
 ## 3.4.0b6 — Stricter checks before a change is sent
 
 Grill and burner controls have still never been tried on a real grill. Stay beside it.

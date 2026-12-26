@@ -92,7 +92,7 @@ class WeberStartTimerButton(WeberSlotControl, ButtonEntity):
         self._attr_entity_registry_enabled_default = number == 1
 
     async def async_press(self) -> None:
-        minutes = self.coordinator.timer_minutes[self._slot]
+        minutes = (await self.coordinator.timer_lengths.async_load())[self._slot]
         await self._async_control(self._controls.async_start_timer(self._slot, minutes))
 
 

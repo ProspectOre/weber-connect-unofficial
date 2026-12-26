@@ -40,7 +40,7 @@ from .programs import (
 )
 from .report_clock import clock_is_newer
 from .saber_frames import (
-    ends_firmware_progress,
+    discard_stale_update_details,
     parse_appliance_status_payload,
     parse_cook_session_status_payload,
     parse_error_payload,
@@ -811,8 +811,7 @@ class WeberCloudSession:
                         appliance_status[key] = None
                         if values:
                             self._clear_fuel_field(key)
-                if ends_firmware_progress(appliance_status):
-                    self._appliance_status.pop("firmware_update_progress", None)
+                discard_stale_update_details(self._appliance_status, appliance_status)
                 # Weber can send partial appliance-status frames between full
                 # snapshots. Missing TLVs parse as None, but they mean "not
                 # included in this frame", not that every omitted entity has

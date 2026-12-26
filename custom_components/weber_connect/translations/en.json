@@ -36,9 +36,9 @@
       },
       "pairing_failed": {
         "title": "Pairing did not finish",
-        "description": "**{reason}**\n\nKeep the Weber app closed and phone or tablet Bluetooth off. Wake the hub, then try again. You will be prompted to approve on the physical hub. Existing integration settings have not been changed.",
+        "description": "**{reason}**\n\nKeep the Weber app closed and phone or tablet Bluetooth off. Wake the device, then select **Retry pairing**. Approve pairing on the device when prompted. Existing integration settings have not been changed.",
         "menu_options": {
-          "retry_pairing": "Try pairing again",
+          "retry_pairing": "Retry pairing",
           "choose_hub": "Choose another hub",
           "start_over": "Start pairing over",
           "support": "Get help / report a problem"
@@ -124,7 +124,19 @@
               "probe_name_1": "Probe 1 nickname",
               "probe_name_2": "Probe 2 nickname",
               "probe_name_3": "Probe 3 nickname",
-              "probe_name_4": "Probe 4 nickname"
+              "probe_name_4": "Probe 4 nickname",
+              "probe_name_5": "Probe 5 nickname",
+              "probe_name_6": "Probe 6 nickname",
+              "probe_name_7": "Probe 7 nickname",
+              "probe_name_8": "Probe 8 nickname",
+              "probe_name_9": "Probe 9 nickname",
+              "probe_name_10": "Probe 10 nickname",
+              "probe_name_11": "Probe 11 nickname",
+              "probe_name_12": "Probe 12 nickname",
+              "probe_name_13": "Probe 13 nickname",
+              "probe_name_14": "Probe 14 nickname",
+              "probe_name_15": "Probe 15 nickname",
+              "probe_name_16": "Probe 16 nickname"
             }
           },
           "controls": {
@@ -525,7 +537,10 @@
       "message": "The Weber device did not report clearly what timer {number} is doing, so nothing was sent. Check the device or the Weber app."
     },
     "name_invalid": {
-      "message": "Use a shorter name with at least one character and no line breaks. Nothing was sent."
+      "message": "Use a name of 1 to 248 bytes in UTF-8. Accented letters and emoji use more than one byte each. Nothing was sent."
+    },
+    "name_invalid_characters": {
+      "message": "Use printable characters only. Remove line breaks, tabs and spaces at the start or end. Nothing was sent."
     },
     "setting_unreadable": {
       "message": "The Weber device did not report this setting, so nothing was sent. Try again when readings are updating."

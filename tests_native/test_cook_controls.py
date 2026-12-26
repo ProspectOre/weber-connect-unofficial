@@ -732,8 +732,7 @@ def test_settings_are_sent_once_and_confirmed_by_the_hub():
         await controls.async_set_display_name("Patio")
         assert hub.settings == {6: b"\x01", 7: b"Patio"}
         await controls.async_set_temperature_unit("celsius")
-        for name in (" ", "a\nb", "é" * 125):
-            await refused(controls.async_set_display_name(name), "name_invalid")
+        await refused(controls.async_set_display_name(""), "name_invalid")
 
     simulate(hub, scenario)
     assert kinds(hub) == [0x09] * 3
@@ -1917,7 +1916,12 @@ async def test_home_assistant_entities_control_the_simulated_hub(hass):
         unit, name = entity_id("select", "temperature_unit"), entity_id("text", "display_name")
         assert (hass.states.get(unit).state, hass.states.get(name).state) == ("celsius", "Hub")
         await call("select", "select_option", "temperature_unit", option="fahrenheit")
-        await call("text", "set_value", "display_name", value=" Patio ")
+        with pytest.raises(HomeAssistantError, match="printable characters"):
+            await call("text", "set_value", "display_name", value=" Patio ")
+        with pytest.raises(HomeAssistantError, match=r"248 bytes.*[Aa]ccented.*emoji"):
+            await call("text", "set_value", "display_name", value="é" * 125)
+        assert hass.states.get(name).state == "Hub"
+        await call("text", "set_value", "display_name", value="Patio")
         assert hub.commands[-2:] == [(0x09, b"\x06\x01\x01"), (0x09, b"\x07\x05Patio")]
         assert (hass.states.get(unit).state, hass.states.get(name).state) == ("fahrenheit", "Patio")
         hub.settings[7] = b"N" * 255
@@ -1929,3 +1933,161 @@ async def test_home_assistant_entities_control_the_simulated_hub(hass):
         assert hass.states.get(target).state == "unavailable"
         assert hass.states.get(minutes).state == "7"
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.parametrize(
+    ("saved", "disabled", "expected"),
+    [(25, True, 25), (45.0, False, 45), (None, True, 5), (9.5, False, 5), (1441, True, 5)],
+)
+async def test_timer_start_uses_saved_whole_minutes(hass, saved, disabled, expected):
+    entry = controlled_entry(hass, ControlAccess.CONTROLS, version=10)
+    registry = er.async_get(hass)
+    duration = registry.async_get_or_create(
+        "number",
+        DOMAIN,
+        f"{ADDRESS}_timer_2_duration",
+        config_entry=entry,
+        disabled_by=er.RegistryEntryDisabler.USER if disabled else None,
+        suggested_object_id="custom_length",
+    ).entity_id
+    start = registry.async_get_or_create(
+        "button", DOMAIN, f"{ADDRESS}_timer_2_start", config_entry=entry
+    ).entity_id
+    if saved is not None:
+        stored = NumberExtraStoredData(1440, 1, 1, "min", saved)
+        mock_restore_cache_with_extra_data(hass, [(State(duration, str(saved)), stored.as_dict())])
+
+    hub = SimulatedHub()
+    with connected_to(hub):
+        await set_up(hass, entry)
+        if disabled:
+            assert hass.states.get(duration) is None
+        else:
+            assert float(hass.states.get(duration).state) == expected
+        await hass.services.async_call("button", "press", {"entity_id": start}, blocking=True)
+        assert hub.commands == [(2, b"\x01\x01" + (expected * 60_000).to_bytes(4, "little"))]
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_changed_length_survives_disabled_entity_and_empty_restore_cache(hass):
+    entry = controlled_entry(hass, ControlAccess.CONTROLS, version=10)
+    registry = er.async_get(hass)
+    hub = SimulatedHub()
+    with connected_to(hub):
+        await set_up(hass, entry)
+        duration = registry.async_get_entity_id("number", DOMAIN, f"{ADDRESS}_timer_1_duration")
+        start = registry.async_get_entity_id("button", DOMAIN, f"{ADDRESS}_timer_1_start")
+        await hass.services.async_call(
+            "number", "set_value", {"entity_id": duration, "value": 45}, blocking=True
+        )
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        registry.async_update_entity(duration, disabled_by=er.RegistryEntryDisabler.USER)
+        mock_restore_cache_with_extra_data(hass, [])
+        await set_up(hass, entry)
+        assert registry.async_get(duration).disabled
+        await hass.services.async_call("button", "press", {"entity_id": start}, blocking=True)
+        assert hub.commands == [(2, b"\x00\x01" + (45 * 60_000).to_bytes(4, "little"))]
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("key", "tag", "initial", "choice", "expected"),
+    [("temperature_unit", 6, 0, "fahrenheit", 1), ("display_content", 22, 1, "both", 3)],
+)
+def test_unknown_display_setting_blocks_changes_until_recognized(
+    key, tag, initial, choice, expected
+):
+    hub = SimulatedHub()
+    hub.capabilities = capabilities(interfaces=0, grill_limits=())
+    hub.settings.pop(tag, None)
+
+    async def scenario(session):
+        change = getattr(session.controls, f"async_set_{key}")
+        await refused(change(choice), "setting_unreadable")
+        hub.settings[tag] = b"\xff"
+        await refused(change(choice), "setting_unreadable")
+        assert hub.commands == []
+
+        hub.settings[tag] = bytes([initial])
+        send = session.async_send_cook_command
+
+        async def setting_changed(command):
+            session.controls.receive_settings({key: "unknown"})
+            await send(command)
+
+        with patch.object(session, "async_send_cook_command", setting_changed):
+            await refused(change(choice), "setting_unreadable")
+        assert hub.commands == []
+
+        async def unrelated_report(command):
+            session.controls.receive_settings({key: None, "battery_level": 50})
+            await send(command)
+
+        with patch.object(session, "async_send_cook_command", unrelated_report):
+            await change(choice)
+
+    simulate(hub, scenario)
+    assert hub.commands == [(0x09, bytes([tag, 1, expected]))]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_display_selectors_show_unknown_until_known_values_arrive(hass):
+    from custom_components.weber_connect.select import WeberDisplayContent, WeberTemperatureUnit
+
+    entry = controlled_entry(hass, ControlAccess.CONTROLS, version=10)
+    hub = SimulatedHub()
+    hub.capabilities = capabilities(interfaces=0, grill_limits=())
+    hub.settings = {}
+    registry = er.async_get(hass)
+
+    def selections():
+        return [
+            hass.states.get(
+                registry.async_get_entity_id("select", DOMAIN, f"{ADDRESS}_{key}")
+            ).state
+            for key in ("temperature_unit", "display_content")
+        ]
+
+    with connected_to(hub):
+        await set_up(hass, entry)
+        assert selections() == ["unknown", "unknown"]
+        coordinator = entry.runtime_data.coordinator
+        selectors = (
+            WeberTemperatureUnit(coordinator, entry),
+            WeberDisplayContent(coordinator, entry),
+        )
+        for unit, content, expected in (
+            (7, 7, ["unknown", "unknown"]),
+            (0, 1, ["celsius", "time_remaining"]),
+            (255, 0, ["unknown", "unknown"]),
+        ):
+            hub.push(0x83, tlv(6, bytes([unit])) + tlv(22, bytes([content])))
+            await hass.async_block_till_done()
+            assert selections() == expected
+            assert [entity.current_option for entity in selectors] == [
+                None if value == "unknown" else value for value in expected
+            ]
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["a" * 248, "é" * 124, "🔥" * 62, "A B" + "é" * 122 + "C"],
+    ids=["ascii", "accent", "emoji", "mixed"],
+)
+def test_display_name_byte_limit_never_truncates(name):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        change = session.controls.async_set_display_name
+        await change(name)
+        await refused(change(name + "a"), "name_invalid")
+        await refused(change(name + "é"), "name_invalid")
+        await refused(change(name + "🔥"), "name_invalid")
+        for invalid in (" ", " Hub", "Hub ", "a\tb", "a\nb", "\tHub", "Hub\n", "\x00", "\ud800"):
+            await refused(change(invalid), "name_invalid_characters")
+
+    simulate(hub, scenario)
+    assert hub.commands == [(0x09, b"\x07\xf8" + name.encode())]

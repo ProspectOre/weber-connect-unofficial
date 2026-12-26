@@ -599,7 +599,10 @@ def parse_probe_session_status_tlv(payload: bytes, *, strict: bool = False) -> d
 def parse_timed_session_status_tlv(payload: bytes, *, strict: bool = False) -> dict[str, Any]:
     """Parse a non-probe timed cook session nested inside INCOMING_STATUS."""
 
-    fields = parse_tlv(payload, strict=strict)
+    return _timed_session(parse_tlv(payload, strict=strict))
+
+
+def _timed_session(fields: dict[int, list[bytes]]) -> dict[str, Any]:
     slot_index = _u8(_last(fields, 1))
     state_value = _u8(_last(fields, 12))
     return {
@@ -674,6 +677,18 @@ def _validate_status_fields(
     return fields
 
 
+def _grill_session(records: list[bytes]) -> dict[str, Any] | None:
+    """Isolate a damaged optional cleaning session from the rest of the cook."""
+
+    if len(records) != 1:
+        return None
+    try:
+        fields = _validate_status_fields(records[0], {1: 1, 2: 1, 5: 4, 6: 4, 8: 4, 9: 4, 12: 1})
+    except ValueError:
+        return None
+    return _timed_session(fields)
+
+
 def _validate_cook_status(payload: bytes) -> None:
     """Validate command-relevant fields and unique slot identities in a full report."""
     # The grill target, the cook mode and the clock. No command uses the other fields.
@@ -727,9 +742,7 @@ def parse_cook_session_status_payload(payload: bytes, *, strict: bool = False) -
         "simple_intensity_raw": _u8(_last(fields, 11)),
         "simple_intensity": _idealized_level(_u8(_last(fields, 11)), 10),
         "heating_status": HEATING_STATES.get(_u8(_last(fields, 12))),
-        # The grill's own session, which times a cleaning. Damage to it must not
-        # reject the rest of the report.
-        "grill_session": parse_timed_session_status_tlv(_last(fields, 16) or b""),
+        "grill_session": _grill_session(fields.get(16, [])),
     }
     if strict:
         parsed["control_evidence_valid"] = evidence_valid
@@ -758,14 +771,38 @@ def firmware_update_status(status: dict[str, Any]) -> str | None:
     return "awaiting_restart" if progress == 100 else "installing"
 
 
-def ends_firmware_progress(status: dict[str, Any]) -> bool:
-    """Return whether a report says that no update is running, without any progress."""
+def discard_stale_update_details(previous: dict[str, Any], report: dict[str, Any]) -> None:
+    """Expire cached details before merging a partial appliance report."""
 
-    codes = (status["firmware_update_code"], status["older_firmware_update_code"])
-    return status["firmware_update_progress"] is None and any(
-        _optional_lookup(FIRMWARE_UPDATE_STATES, code) in FIRMWARE_UPDATE_NOT_RUNNING
-        for code in codes
-    )
+    def phase(data: dict[str, Any]) -> str | None:
+        # Compare explicit phases. Progress alone can imply installation on
+        # older devices, even as they repeat the same downloaded code.
+        code = data.get("firmware_update_code")
+        if code is None:
+            code = data.get("older_firmware_update_code")
+        return _optional_lookup(FIRMWARE_UPDATE_STATES, code)
+
+    before, after = phase(previous), phase(report)
+    version = report.get("firmware_update_version")
+    old_version = previous.get("firmware_update_version")
+    changed_version = version is not None and old_version is not None and version != old_version
+    changed_phase = before is not None and after is not None and after != before
+    if after in {"up_to_date", "checking", "unknown"}:
+        # Even a final report can repeat the completed update's metadata.
+        previous.pop("firmware_update_version", None)
+        report["firmware_update_version"] = None
+    elif changed_phase and (
+        after == "available"
+        or (
+            before in {"failed", "restarting", "awaiting_restart"}
+            and after in {"downloading", "downloaded", "installing"}
+        )
+    ):
+        previous.pop("firmware_update_version", None)
+    if changed_phase or changed_version or after in FIRMWARE_UPDATE_NOT_RUNNING:
+        previous.pop("firmware_update_progress", None)
+    if after in FIRMWARE_UPDATE_NOT_RUNNING:
+        report["firmware_update_progress"] = None
 
 
 def _hardware_error_codes(fields: dict[int, list[bytes]]) -> list[int] | None:

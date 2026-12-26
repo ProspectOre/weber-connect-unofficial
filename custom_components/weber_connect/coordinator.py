@@ -29,16 +29,15 @@ from .const import (
     MAX_PROBE_SLOTS,
     PROBE_TARGET_FIELDS,
 )
-from .cook_commands import TIMER_COUNT
 from .options import WeberOptions
 from .state import normalize_state
 from .support import SupportEvent, SupportJournal
+from .timer_lengths import TimerLengths
 from .weber_cloud import CloudConfig, WeberCloudClient
 from .weber_cloud_socket import WeberCloudSession
 
 _LOGGER = logging.getLogger(__name__)
 OFFLINE_FAILURE_THRESHOLD = 3
-DEFAULT_TIMER_MINUTES = 5
 
 
 class _TransportSession(Protocol):
@@ -102,9 +101,6 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             entry.options
         )
         self._transport = self.cloud_session
-        # How long each timer runs when started. The timer entities restore these.
-        self.timer_minutes = [DEFAULT_TIMER_MINUTES] * TIMER_COUNT
-
         super().__init__(
             hass,
             _LOGGER,
@@ -112,6 +108,8 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name=DOMAIN,
             always_update=False,
         )
+
+        self.timer_lengths = TimerLengths(hass, entry)
 
     def initial_state(self) -> dict[str, Any]:
         """Return the complete idle entity shape before the transport starts."""

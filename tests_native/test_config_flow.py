@@ -19,6 +19,7 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.weber_connect import async_setup_entry
+from custom_components.weber_connect import bluetooth as transport
 from custom_components.weber_connect.bluetooth import WeberBluetoothError
 from custom_components.weber_connect.config_flow import WeberConnectConfigFlow
 from custom_components.weber_connect.const import (
@@ -251,7 +252,10 @@ async def test_user_flow_waits_for_delayed_cloud_association() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pairing_timeout_has_clear_retry_without_new_identity(hass: object) -> None:
+@pytest.mark.parametrize(
+    "failure", [None, transport.BleakOutOfConnectionSlotsError, transport.BleakError]
+)
+async def test_pairing_failure_waits_for_one_explicit_retry(hass: object, failure) -> None:
     discovery = SimpleNamespace(
         address=ADDRESS,
         name="Weber Connect Hub",
@@ -275,6 +279,14 @@ async def test_pairing_timeout_has_clear_retry_without_new_identity(hass: object
         if attempt == 1:
             pairing_started.set()
             await finish_first_attempt.wait()
+            if failure is not None:
+                with (
+                    patch.object(
+                        transport, "_async_wait_for_device", AsyncMock(return_value=discovery)
+                    ),
+                    patch.object(transport, "establish_connection", side_effect=failure("busy")),
+                ):
+                    await transport._connect(hass, ADDRESS, max_attempts=3)
             raise WeberBluetoothError("The hub returned TIMED_OUT for pairing.")
         FakeCloudClient.associated_appliance_id = pairing.appliance_id
         return pairing
@@ -324,6 +336,16 @@ async def test_pairing_timeout_has_clear_retry_without_new_identity(hass: object
         )
         assert result["type"] is FlowResultType.MENU
         assert result["step_id"] == "pairing_failed"
+        assert "retry_pairing" in result["menu_options"]
+        if failure is not None:
+            strings = json.loads(await hass.async_add_executor_job(_STRINGS_PATH.read_text))
+            step = strings["config"]["step"]["pairing_failed"]
+            rendered = step["description"].format(**result["description_placeholders"])
+            assert "automatically" not in rendered
+            assert step["menu_options"]["retry_pairing"] == "Retry pairing"
+            assert "Retry pairing" in rendered
+        await hass.async_block_till_done()
+        assert pair.await_count == 1
 
         result = await hass.config_entries.flow.async_configure(  # type: ignore[attr-defined]
             result["flow_id"],
@@ -352,6 +374,7 @@ async def test_options_flow_saves_and_reloads_through_home_assistant(hass: objec
         options=WeberOptions(),
         async_set_updated_data=Mock(),
         async_start=lambda: None,
+        timer_lengths=AsyncMock(),
         data={},
         successful_updates=0,
         failed_updates=0,
@@ -493,15 +516,28 @@ async def test_options_use_registered_slots_and_preserve_hidden_names(hass: Any)
         options=WeberOptions(probe_names=("", "", "Hidden", "Spare")).as_dict(),
     )
     entry.add_to_hass(hass)
-    er.async_get(hass).async_get_or_create(
-        "sensor", DOMAIN, f"{ADDRESS}_probe_4_temperature", config_entry=entry
-    )
+    for number, suffix in ((4, "temperature"), (5, "reading_status"), (16, "temperature")):
+        er.async_get(hass).async_get_or_create(
+            "sensor", DOMAIN, f"{ADDRESS}_probe_{number}_{suffix}", config_entry=entry
+        )
     result = await hass.config_entries.options.async_init(entry.entry_id)
     schema = result["data_schema"]
     validated = schema({CONF_PROBES: {}, "controls": {}})
     fields = schema.schema[CONF_PROBES].schema.schema
     suggested = {str(field): field.description["suggested_value"] for field in fields}
-    assert suggested == {"probe_name_1": "", "probe_name_2": "", "probe_name_4": "Spare"}
+    assert suggested == {
+        "probe_name_1": "",
+        "probe_name_2": "",
+        "probe_name_4": "Spare",
+        "probe_name_5": "",
+        "probe_name_16": "",
+    }
+    for path in (_STRINGS_PATH, _STRINGS_PATH.parent / "translations" / "en.json"):
+        strings = json.loads(await hass.async_add_executor_job(path.read_text))
+        labels = strings["options"]["step"]["init"]["sections"]["probes"]["data"]
+        assert suggested.keys() <= labels.keys()
+        for number in range(1, 17):
+            assert labels[f"probe_name_{number}"] == f"Probe {number} nickname"
     assert validated[CONF_PROBES] == {}
     # Reported while the form is open, so the form never showed its name.
     er.async_get(hass).async_get_or_create(

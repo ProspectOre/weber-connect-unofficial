@@ -1,6 +1,6 @@
 [project]
 name = "weber-connect-unofficial"
-version = "3.4.0b6"
+version = "3.4.0b7"
 requires-python = ">=3.14"
 
 [tool.ruff]

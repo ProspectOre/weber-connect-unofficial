@@ -705,3 +705,38 @@ async def test_diagnostics_list_only_capability_known_or_reported_probe_slots(ha
     bounded = await async_get_config_entry_diagnostics(hass, coordinator.entry)  # type: ignore[arg-type]
     assert [row["number"] for row in bounded["probe_slots"]] == [1, 2, 6]
     assert "private-device-data" not in str(bounded)
+
+
+async def test_probe_serials_stay_out_of_entities_diagnostics_and_reports(hass):
+    from urllib.parse import parse_qs, urlsplit
+
+    from custom_components.weber_connect.saber_frames import parse_cook_session_status_payload
+    from custom_components.weber_connect.sensor import async_setup_entry as setup_sensors
+    from tests_native.test_cloud_socket import tlv
+
+    serials = ("Synthetic-One", "Synthetic-Six")
+    payload = b"".join(
+        tlv(
+            4,
+            tlv(1, bytes([slot])) + tlv(19, b"\x02") + tlv(20, serial.encode()) + tlv(22, b"\x32"),
+        )
+        for slot, serial in zip((0, 5), serials, strict=True)
+    )
+    status = parse_cook_session_status_payload(payload, strict=True)
+    assert tuple(probe["serial_number"] for probe in status["probes"]) == serials
+    coordinator, _ = _coordinator(hass, cloud=True)
+    entry = coordinator.entry
+    entry.runtime_data = WeberRuntimeData(coordinator=coordinator)
+    coordinator._async_status(status)
+    entities = []
+    await setup_sensors(hass, entry, entities.extend)
+    attributes = {
+        entity.entity_description.key: entity.extra_state_attributes for entity in entities
+    }
+    assert {"probe_1_battery", "probe_6_battery"} <= attributes.keys()
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    body = parse_qs(urlsplit(diagnostics["report_url"]).query)["body"][0]
+    assert "Support report" in body
+    for output in (attributes, coordinator.data, diagnostics, body):
+        assert all(serial not in str(output) for serial in serials)
+    await coordinator.async_close()

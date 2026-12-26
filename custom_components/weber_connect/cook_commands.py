@@ -183,15 +183,22 @@ def _within(value: object, low: int, high: int) -> int:
     return value
 
 
+def display_name_error(name: object) -> str | None:
+    """Explain a refusal without changing the name the user supplied."""
+
+    if type(name) is not str or not name:
+        return "name_invalid"
+    if name != name.strip() or not name.isprintable():
+        return "name_invalid_characters"
+    if len(name.encode("utf-8")) > MAX_NAME_BYTES:
+        return "name_invalid"
+    return None
+
+
 def valid_display_name(name: object) -> bool:
     """Whether a controller can be given this name."""
 
-    return (
-        type(name) is str
-        and name == name.strip()
-        and name.isprintable()
-        and 1 <= len(name.encode("utf-8")) <= MAX_NAME_BYTES
-    )
+    return display_name_error(name) is None
 
 
 def burner_intensity(level: int) -> int:

@@ -612,7 +612,7 @@ async def test_entry_removal_deletes_only_its_owned_pairing_record(
     entry_data: dict[str, Any] = {CONF_ADDRESS: ADDRESS}
     if reference is not None:
         entry_data[CONF_PAIRING_KEY_REF] = reference
-    entry = SimpleNamespace(data=entry_data)
+    entry = SimpleNamespace(data=entry_data, entry_id="test-entry", unique_id=ADDRESS)
 
     await async_remove_entry(hass, entry)
 
