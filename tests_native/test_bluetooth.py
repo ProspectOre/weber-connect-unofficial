@@ -852,6 +852,7 @@ async def test_connect_says_what_to_do_without_naming_an_adapter_or_proxy(seen, 
         await transport._connect(SimpleNamespace(), ADDRESS)
 
     assert advice in str(caught.value)
+    assert "No pairing request was sent." in str(caught.value)
     assert not any(text in str(caught.value) for text in (private, "Proxy", "11:22", ADDRESS))
     # A passive adapter counts as seeing it, so its result can't be a connectable one.
     present.assert_called_once_with(ANY, ADDRESS, connectable=False)
@@ -862,7 +863,7 @@ async def test_connect_says_what_to_do_without_naming_an_adapter_or_proxy(seen, 
 @pytest.mark.parametrize(
     ("failure", "shown"),
     [
-        (ValueError("Upstairs Bedroom Proxy"), "The SiLabs exchange used an invalid value."),
+        (ValueError("Upstairs Bedroom Proxy"), "The SiLabs exchange used an invalid value, so "),
         (transport.SiLabsFrameError("The frame was too short."), "The frame was too short."),
         (transport.SiLabsSecurityError("The proof failed."), "The proof failed."),
     ],
@@ -882,7 +883,8 @@ async def test_silabs_errors_show_only_this_integrations_own_text(reconnecting, 
             await transport.async_reconnect_silabs(SimpleNamespace(), ADDRESS, "ref", "id")
         else:
             await transport.async_pair_silabs(SimpleNamespace(), ADDRESS, identity, keys)
-    assert str(caught.value) == shown
+    assert str(caught.value).startswith(shown)
+    assert "Upstairs" not in str(caught.value)
     assert client.disconnected
 
 

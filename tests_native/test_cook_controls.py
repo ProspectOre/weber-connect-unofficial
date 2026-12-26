@@ -431,6 +431,31 @@ def test_lost_capabilities_are_asked_for_less_and_less_often_unless_read_only(ac
     simulate(hub, scenario, access=access)
 
 
+def test_a_grill_that_refuses_the_question_is_not_asked_again_until_it_restarts():
+    hub = simulated_grill(10)
+    hub.ignored = {0x0E}
+
+    async def scenario(session):
+        # No other version is left to try.
+        hub.push(0x87, b"\x00\x01\x00")
+        await asyncio.sleep(1)
+        asked = hub.reads.count(0x0E)
+        await asyncio.sleep(1200)
+        assert hub.reads.count(0x0E) == asked
+        assert not session.capabilities_received
+        assert not session.controls.reported.light
+        hub.ignored = set()
+        hub.boot += 1
+        hub.report()
+        await asyncio.sleep(120)
+        assert hub.reads.count(0x0E) > asked
+        assert session.controls.reported.light
+
+    rejected = "The hub rejected the cloud request."
+    failure = f"Weber Cloud connection failed (WeberCloudRequestRejected): {rejected}"
+    simulate(hub, scenario, errors=[failure], **GRILL)
+
+
 @pytest.mark.parametrize("lost", [1, 2, 5])
 def test_controls_come_back_after_a_restart_however_many_answers_are_lost(lost):
     hub = simulated_grill(mode=MANUAL_MODE)

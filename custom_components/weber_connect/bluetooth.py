@@ -288,6 +288,7 @@ async def _connect(
         # Home Assistant's own explanation names the person's adapters and proxies.
         raise WeberBluetoothError(
             "The hub is not reachable from an active Home Assistant Bluetooth adapter or proxy. "
+            "No pairing request was sent. "
             + (
                 "One can see it but can't connect to it now. Free a connection, or move an "
                 "adapter or active proxy closer."
@@ -837,7 +838,10 @@ async def async_pair_silabs(
         raise WeberBluetoothError(str(exc)) from exc
     except ValueError as exc:
         # Another library wrote this text, so it can hold anything.
-        raise WeberBluetoothError("The SiLabs exchange used an invalid value.") from exc
+        raise WeberBluetoothError(
+            "The SiLabs exchange used an invalid value, so "
+            "pairing did not finish. Wake the device and try pairing again."
+        ) from exc
     except (BleakError, TimeoutError) as exc:
         raise WeberBluetoothError("The SiLabs pairing transport failed or timed out.") from exc
     finally:
@@ -869,7 +873,10 @@ async def async_reconnect_silabs(
         raise WeberBluetoothError(str(exc)) from exc
     except ValueError as exc:
         # Another library wrote this text, so it can hold anything.
-        raise WeberBluetoothError("The SiLabs exchange used an invalid value.") from exc
+        raise WeberBluetoothError(
+            "The SiLabs exchange used an invalid value, so "
+            "the reconnect did not finish. Wake the device and try again."
+        ) from exc
     except (BleakError, TimeoutError) as exc:
         raise WeberBluetoothError("The SiLabs reconnect transport failed or timed out.") from exc
     finally:
