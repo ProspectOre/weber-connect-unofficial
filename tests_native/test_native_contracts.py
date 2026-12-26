@@ -601,7 +601,6 @@ async def test_sensor_platform_adds_all_reported_dynamic_telemetry(hass: object)
         assert entity.native_value is None
     assert dynamic["probe_1_battery"].extra_state_attributes == {
         "probe_type": "WIRELESS",
-        "serial_number": "SERIAL",
         "sku": "SKU",
     }
     assert dynamic["probe_1_time_remaining"].extra_state_attributes == {

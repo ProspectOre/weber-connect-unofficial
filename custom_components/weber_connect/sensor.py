@@ -374,7 +374,6 @@ def _probe_dynamic_descriptions(number: int) -> tuple[WeberSensorDescription, ..
             value_fn=_value(f"{prefix}_battery"),
             attributes_fn=_attributes(
                 probe_type=f"{prefix}_type",
-                serial_number=f"{prefix}_serial_number",
                 sku=f"{prefix}_sku",
             ),
         ),

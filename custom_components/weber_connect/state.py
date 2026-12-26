@@ -177,7 +177,6 @@ def normalize_state(
             else "no_reading"
         )
         state[f"probe_{number}_type"] = probe.get("probe_type")
-        state[f"probe_{number}_serial_number"] = probe.get("serial_number")
         state[f"probe_{number}_sku"] = probe.get("sku")
 
     timed_sessions = raw.get("timed_sessions")
