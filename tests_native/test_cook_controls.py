@@ -6,15 +6,26 @@ import asyncio
 import math
 from contextlib import contextmanager, suppress
 from dataclasses import replace
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.components.number import NumberExtraStoredData
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import State, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import restore_state
 from homeassistant.helpers.event import async_track_state_change_event
+<<<<<<< HEAD
+=======
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    mock_restore_cache_with_extra_data,
+)
+>>>>>>> origin/main
 
 from custom_components.weber_connect import weber_cloud_socket as socket
 from custom_components.weber_connect.const import (
@@ -38,10 +49,14 @@ from custom_components.weber_connect.cook_commands import (
 )
 from custom_components.weber_connect.cook_controls import CommandNotSentError, CookControlError
 from custom_components.weber_connect.options import ControlAccess, WeberOptions
+<<<<<<< HEAD
 from tests_native.ha_testing import (
     MockConfigEntry,
     mock_restore_cache_with_extra_data,
 )
+=======
+from custom_components.weber_connect.timer_lengths import TimerLengths
+>>>>>>> origin/main
 from tests_native.test_cloud_recovery_e2e import _ScriptedCloudClient
 from tests_native.test_cloud_socket import (
     APPLIANCE_ID,
@@ -1968,6 +1983,62 @@ async def test_timer_start_uses_saved_whole_minutes(hass, saved, disabled, expec
         await hass.services.async_call("button", "press", {"entity_id": start}, blocking=True)
         assert hub.commands == [(2, b"\x01\x01" + (expected * 60_000).to_bytes(4, "little"))]
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_update_from_an_earlier_beta_reads_lengths_from_the_stored_file(hass, hass_storage):
+    """Load the file Home Assistant saved, because its in-memory index changed in 2026.11."""
+
+    entry = controlled_entry(hass, ControlAccess.CONTROLS, version=10)
+    registry = er.async_get(hass)
+    lengths = [
+        registry.async_get_or_create(
+            "number", DOMAIN, f"{ADDRESS}_timer_{number}_duration", config_entry=entry
+        ).entity_id
+        for number in (1, 2)
+    ]
+    hass_storage[restore_state.STORAGE_KEY] = {
+        "version": restore_state.STORAGE_VERSION,
+        "key": restore_state.STORAGE_KEY,
+        "data": [
+            {
+                "state": State(entity_id, str(minutes)).as_dict(),
+                "extra_data": NumberExtraStoredData(1440, 1, 1, "min", minutes).as_dict(),
+                "last_seen": (dt_util.utcnow() - timedelta(days=days)).isoformat(),
+            }
+            # Home Assistant may have been off for longer than it keeps old states.
+            for entity_id, minutes, days in zip(lengths, (7, 90), (0, 30), strict=True)
+        ],
+    }
+    await restore_state.async_get(hass).async_load()
+
+    with connected_to(SimulatedHub()):
+        await set_up(hass, entry)
+        assert entry.state is ConfigEntryState.LOADED
+        assert [hass.states.get(entity_id).state for entity_id in lengths] == ["7", "90"]
+        assert hass_storage[f"{DOMAIN}.timers.{entry.entry_id}"]["data"][:2] == [7, 90]
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("newer", [False, True], ids=["before_2026_11", "from_2026_11"])
+async def test_saved_lengths_are_read_through_each_home_assistant_lookup(hass, newer):
+    """Offer only one version's lookup, so a missing one fails on every tested version."""
+
+    entry = controlled_entry(hass, ControlAccess.CONTROLS, version=10)
+    minutes = (
+        er.async_get(hass)
+        .async_get_or_create("number", DOMAIN, f"{ADDRESS}_timer_1_duration", config_entry=entry)
+        .entity_id
+    )
+    extra = NumberExtraStoredData(1440, 1, 1, "min", 12)
+    index = {minutes: restore_state.StoredState(State(minutes, "12"), extra, dt_util.utcnow())}
+    saved = (
+        SimpleNamespace(async_get_stored_state=index.get)
+        if newer
+        else SimpleNamespace(last_states=index)
+    )
+    with patch.object(restore_state, "async_get", return_value=saved):
+        assert (await TimerLengths(hass, entry).async_load())[:2] == [12, 5]
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")
