@@ -561,7 +561,7 @@
       "message": "The grill did not report that it is cooking in grill mode, so nothing was sent. Start the cook at the grill first."
     },
     "report_age_unknown": {
-      "message": "The grill did not send a report that shows when it was made, so nothing was sent. Use the grill's own controls."
+      "message": "The device did not send a report that shows when it was made, so nothing was sent. Use the controls on the device."
     },
     "burner_not_supported": {
       "message": "This grill did not say that its burners can be controlled, so nothing was sent. Use the grill's own controls."

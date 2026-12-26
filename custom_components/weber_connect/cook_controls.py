@@ -544,7 +544,9 @@ class CookControls:
 
         applicable = [item for item in self.reported_limits if item.identifier in (None, slot)]
         if not applicable:
-            applicable = [self.reported_limits[0] if self.reported_limits else DEFAULT_LIMITS]
+            # Another probe's unusable record says nothing about this one.
+            usable = [item for item in self.reported_limits if item.minimum_dc < item.maximum_dc]
+            applicable = [*usable, *self.reported_limits, DEFAULT_LIMITS][:1]
         low = max(MIN_TARGET_DC, *(item.minimum_dc for item in applicable))
         high = min(MAX_TARGET_DC, *(item.maximum_dc for item in applicable))
         return TemperatureLimits(low, high) if low < high else None

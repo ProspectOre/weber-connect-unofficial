@@ -95,9 +95,13 @@ def test_probe_limit_selection_and_bounds():
     assert controls.limits(1) == TemperatureLimits(0, 3000)
     controls.reported_limits = (TemperatureLimits(3100, 3200),)
     assert controls.limits(0) is None
-    controls.reported_limits = (TemperatureLimits(100, 900, 0), TemperatureLimits(0, 0, 1))
-    assert controls.limits(0) == TemperatureLimits(100, 900)
-    assert controls.limits(1) is None
+    usable, unusable = TemperatureLimits(100, 900, 0), TemperatureLimits(0, 0, 1)
+    for reported in ((usable, unusable), (unusable, usable)):
+        controls.reported_limits = reported
+        assert controls.limits(0) == controls.limits(2) == TemperatureLimits(100, 900)
+        assert controls.limits(1) is None
+    controls.reported_limits = (unusable,)
+    assert controls.limits(0) is None
 
 
 def test_probe_write_gate_checks_each_command_and_current_state():
