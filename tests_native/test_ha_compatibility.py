@@ -68,15 +68,21 @@ def test_a_missing_test_package_fails_instead_of_testing_an_older_version(pypi) 
     """The retired package fell behind and nothing said so."""
     pypi["homeassistant"] = released("2026.12.3", "2027.1.0b0")
     pypi["pytest-homeassistant"] = released("2026.12.3")
-    assert compat.resolve(["stable"], CONFIG, None) == {"stable": "2026.12.3"}
+    assert compat.resolve(["stable", "beta"], CONFIG, None) == {
+        "stable": "2026.12.3",
+        "beta": "2027.1.0b0",
+    }
+    assert compat.requirements("stable", "2026.12.3", CONFIG)
     with pytest.raises(compat.CompatibilityError, match=r"no release for .* 2027\.1\.0b0"):
-        compat.resolve(["stable", "beta"], CONFIG, None)
+        compat.requirements("beta", "2027.1.0b0", CONFIG)
 
 
 def test_each_lane_installs_the_test_package_that_matches_it(pypi) -> None:
+    pypi["homeassistant"] = released("2026.12.3")
     minimum = compat.requirements("minimum", "ignored", CONFIG)
     assert "homeassistant==2026.7.2" in minimum
     assert "pytest-homeassistant-custom-component==0.13.346" in minimum
+    assert "pytest-cov==7.1.0" in minimum
     assert not any(line.startswith("pytest-homeassistant[") for line in minimum)
 
     stable = compat.requirements("stable", "2026.12.3", CONFIG)
@@ -85,6 +91,7 @@ def test_each_lane_installs_the_test_package_that_matches_it(pypi) -> None:
         "pytest-homeassistant[bluetooth]==2026.12.3",
     ]
     assert {"habluetooth==1.2.3", "serialx==1.2.3", "aioesphomeapi==1.2.3"} < set(stable)
+    assert stable[-2:] == ["pytest-timeout", "pytest-cov"]
 
     core, package = compat.requirements("dev", COMMIT, CONFIG)[:2]
     archive = f"https://github.com/home-assistant/core/archive/{COMMIT}.tar.gz"
@@ -93,9 +100,12 @@ def test_each_lane_installs_the_test_package_that_matches_it(pypi) -> None:
 
 
 @pytest.mark.parametrize("ref", ["", "dev", COMMIT[:10], f"{COMMIT}/../x", None])
-def test_dev_needs_a_full_commit(pypi, ref) -> None:
+def test_a_failed_dev_lookup_fails_only_the_dev_lane(pypi, ref) -> None:
+    pypi["homeassistant"] = released("2026.12.3")
+    lanes = compat.resolve(["stable", "dev"], CONFIG, ref)
+    assert lanes == {"stable": "2026.12.3", "dev": "unknown"}
     with pytest.raises(compat.CompatibilityError):
-        compat.resolve(["dev"], CONFIG, ref)
+        compat.requirements("dev", lanes["dev"], CONFIG)
     with pytest.raises(compat.CompatibilityError):
         compat.requirements("dev", ref or "", CONFIG)
 

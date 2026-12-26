@@ -108,8 +108,8 @@ def _published(project: str) -> set[str]:
     }
 
 
-def newest_versions(lanes: set[str]) -> dict[str, str]:
-    """Return the newest release and beta for `lanes`; a beta counts only while it is ahead."""
+def newest_versions() -> dict[str, str]:
+    """Return the newest release, and the newest beta while it is ahead of it."""
     versions = sorted(_published("homeassistant"), key=_version_key)
     stable = next((version for version in reversed(versions) if "b" not in version), None)
     if stable is None:
@@ -117,25 +117,20 @@ def newest_versions(lanes: set[str]) -> dict[str, str]:
     newest = {"stable": stable}
     if versions[-1] != stable:
         newest["beta"] = versions[-1]
-    newest = {lane: version for lane, version in newest.items() if lane in lanes}
-    missing = set(newest.values()) - _published(TEST_PACKAGE)
-    if missing:
-        # Testing an older version instead would hide that the newest is untested.
-        raise CompatibilityError(
-            f"{TEST_PACKAGE} has no release for Home Assistant {', '.join(sorted(missing))}"
-        )
     return newest
 
 
 def resolve(lanes: list[str], config: dict[str, dict[str, str]], dev: str | None) -> dict[str, str]:
-    """Return the version or commit to test for each requested lane that exists now."""
+    """Return the version or commit to test for each requested lane that exists now.
+
+    A lane that cannot be tested stays in the list and fails in `requirements`, so
+    a beta or dev problem never stops the supported lanes.
+    """
     found = {"minimum": config["minimum"]["homeassistant"]}
-    if released := {"stable", "beta"} & set(lanes):
-        found |= newest_versions(released)
+    if {"stable", "beta"} & set(lanes):
+        found |= newest_versions()
     if "dev" in lanes:
-        if not dev or not COMMIT.fullmatch(dev):
-            raise CompatibilityError("The dev lane needs --dev-commit with a full commit hash")
-        found["dev"] = dev
+        found["dev"] = dev if dev and COMMIT.fullmatch(dev) else "unknown"
     return {lane: found[lane] for lane in lanes if lane in found}
 
 
@@ -161,9 +156,9 @@ def _component_pins(ref: str) -> dict[str, str]:
 
 def requirements(lane: str, version: str, config: dict[str, dict[str, str]]) -> list[str]:
     """Return pip requirements for one lane at the version `resolve` chose."""
-    tools = [f"{package}=={pin}" for package, pin in config["tools"].items()]
     if lane == "minimum":
-        return [*(f"{package}=={pin}" for package, pin in config["minimum"].items()), *tools]
+        pinned = config["minimum"] | config["tools"]
+        return [f"{package}=={pin}" for package, pin in pinned.items()]
     if lane == "dev":
         if not COMMIT.fullmatch(version):
             raise CompatibilityError("The dev lane needs a full commit hash")
@@ -174,9 +169,13 @@ def requirements(lane: str, version: str, config: dict[str, dict[str, str]]) -> 
         ]
     else:
         _version_key(version)
+        if version not in _published(TEST_PACKAGE):
+            # Testing an older version instead would hide that this one is untested.
+            raise CompatibilityError(f"{TEST_PACKAGE} has no release for Home Assistant {version}")
         core = [f"homeassistant=={version}", f"{TEST_PACKAGE}[bluetooth]=={version}"]
     pins = [f"{package}=={pin}" for package, pin in _component_pins(version).items()]
-    return [*core, *pins, *tools]
+    # Unpinned, so they can never conflict with what a new test package requires.
+    return [*core, *pins, *config["tools"]]
 
 
 def command_matrix(args: argparse.Namespace) -> int:
