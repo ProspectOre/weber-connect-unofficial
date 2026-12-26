@@ -519,11 +519,22 @@ async def test_repeated_clocked_cook_report_cannot_restore_freshness_after_recon
         with pytest.raises(TimeoutError):
             await read_once(session)
         assert session.duplicate_cook_statuses == 1
-        # Same temperature with a new clock, different data on the same
-        # tick, a device reboot, and unclocked legacy frames each remain usable.
-        for frame in (report(1, 121), report(1, 121, 2), report(2, 1), routed(0x80), routed(0x80)):
+        # A new tick, different data on the same tick and a reboot remain usable.
+        for frame in (report(1, 121), report(1, 121, 2), report(2, 1)):
             replacement.responses.append(frame)
             assert (await session._async_receive_status(session._connection))[
+                "kind"
+            ] == "cook_session_status"
+        # Unclocked frames remain readable without advancing the device clock.
+        replacement.responses.extend((routed(0x80), routed(0x80), report(2, 2)))
+        for _ in range(3):
+            await session._async_receive_status(session._connection)
+        assert not replacement.responses
+        # A legacy controller with no clock remains readable.
+        legacy = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
+        legacy_connection = FakeConnection([routed(0x80), routed(0x80)])
+        for _ in range(2):
+            assert (await legacy._async_receive_status(legacy_connection))[
                 "kind"
             ] == "cook_session_status"
     assert session.duplicate_cook_statuses == 1

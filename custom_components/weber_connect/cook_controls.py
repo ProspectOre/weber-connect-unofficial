@@ -41,6 +41,7 @@ from .cook_commands import (
     valid_display_name,
 )
 from .options import ControlAccess, WeberOptions
+from .report_clock import clock_is_newer
 from .saber_frames import DISPLAY_CONTENT
 from .state import ACTIVE_SESSION_STATES
 
@@ -148,10 +149,12 @@ def _is_simple_target(probe: dict[str, Any]) -> bool:
 def _is_newer(report: CookReport, last: CookReport | None) -> bool:
     """Whether the device's own clock shows that it made this report after the last one."""
 
-    boot, uptime = report["boot_count"], report["time_since_boot_raw"]
-    if boot is None or not uptime or last is None:
-        return False
-    return bool(boot != last["boot_count"] or uptime > (last["time_since_boot_raw"] or 0))
+    return last is not None and clock_is_newer(
+        report["boot_count"],
+        report["time_since_boot_raw"],
+        last["boot_count"],
+        last["time_since_boot_raw"],
+    )
 
 
 def _is_lit(burner: dict[str, Any]) -> bool:
@@ -233,6 +236,9 @@ class CookControls:
         self._lock = asyncio.Lock()
         self._report: CookReport | None = None
         self._report_at = 0.0
+        self._report_valid = False
+        self._clock_advanced = False
+        self._session = 0
         self.confirming_probe: int | None = None
         self._waiting: tuple[Source, Match, asyncio.Future[bool]] | None = None
         self._report_shows_change = True
@@ -268,12 +274,22 @@ class CookControls:
 
     # Called by the connection that receives the Hub's messages.
 
-    def receive_report(self, report: CookReport) -> None:
-        """Keep the newest cook report and check it against a waiting change."""
+    def receive_report(
+        self, report: CookReport, *, received_at: float | None = None, readings_only: bool = False
+    ) -> None:
+        """Keep the receipt time and clock evidence of this specific report."""
 
+        self._report_valid = not readings_only and report.get("control_evidence_valid", True)
+        self._clock_advanced = self._report_valid and _is_newer(report, self._report)
         self._report = report
-        self._report_at = asyncio.get_running_loop().time()
+        self._report_at = asyncio.get_running_loop().time() if received_at is None else received_at
         self._receive(Source.COOK, report)
+
+    def invalidate_report(self) -> None:
+        """A late frame cannot replace a reading or authorize an outstanding write."""
+
+        self._report_valid = False
+        self._clock_advanced = False
 
     def receive_settings(self, settings: CookReport) -> None:
         """Check the settings in one status report, which may list only some."""
@@ -310,7 +326,12 @@ class CookControls:
     def connection_closed(self) -> None:
         """Forget what the closed connection reported and end a waiting change."""
 
+        self._session += 1
         self._report = None
+        self.invalidate_report()
+        self._prepared.clear()
+        self._review_until.clear()
+        self.reported = ReportedControls()
         self._errors_expected_until = 0.0
         self._deliver(None)
         self._finish(False)
@@ -347,7 +368,7 @@ class CookControls:
         """Whether the user's choice and the device's own reports allow a command."""
 
         self._restrict_access()
-        if self.access is ControlAccess.READ_ONLY:
+        if self.access is ControlAccess.READ_ONLY or not self._report_valid:
             return False
         grill_controls = self.access is ControlAccess.GRILL
         report = self._report or {}
@@ -401,7 +422,7 @@ class CookControls:
     @property
     def current_burners(self) -> list[dict[str, Any]] | None:
         """Return the current complete burner inventory when its state is clear."""
-        return self.burners_for_report(self._report or {})
+        return self.burners_for_report(self._report or {}) if self._report_valid else None
 
     def _changes_one_lit_burner(
         self, wanted: tuple[BurnerSetting, ...], expected_index: int, level: int
@@ -809,6 +830,7 @@ class CookControls:
         self._restrict_access()
         if self.access is ControlAccess.READ_ONLY:
             raise CookControlError("controls_off")
+        session = self._session
         age = asyncio.get_running_loop().time() - self._report_at
         if (
             self._report is None
@@ -828,7 +850,7 @@ class CookControls:
             raise CookControlError(failure) from exc
         finally:
             self._next_report = None
-        if report is None:
+        if report is None or session != self._session:
             raise CookControlError(offline)
         return report
 

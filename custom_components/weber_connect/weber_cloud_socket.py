@@ -34,6 +34,7 @@ from .programs import (
     PROGRAM_RESPONSE,
     SUPPORTED_PROGRAM_VERSIONS,
 )
+from .report_clock import clock_is_newer
 from .saber_frames import (
     ends_firmware_progress,
     parse_appliance_status_payload,
@@ -179,6 +180,8 @@ class WeberCloudSession:
             MESSAGE_VERSION if self.message_version != MESSAGE_VERSION else None
         )
         self._confirmed_status_version: int | None = None
+        # Read negotiation survives reconnects. Command approval does not.
+        self._confirmed_read_version: int | None = None
         self.timeout = timeout
         self.request_timeout = request_timeout
         self.subscribe_delay = subscribe_delay
@@ -199,6 +202,10 @@ class WeberCloudSession:
         self.malformed_cook_statuses = 0
         self.duplicate_cook_statuses = 0
         self._last_clocked_cook_report: RoutedMessage | None = None
+        self._last_cook_clock: tuple[int, int] | None = None
+        self._last_clock_received_at = 0.0
+        self._late_clock: tuple[int, int] | None = None
+        self._clock_readings_only = False
         self.partial_callback: StatusCallback | None = None
         self._partial_cook_status: dict[str, Any] | None = None
         self._partial_cook_at: float | None = None
@@ -389,6 +396,10 @@ class WeberCloudSession:
         connection, self._connection = self._connection, None
         self._subscribed = False
         self._reporting_since = None
+        self._confirmed_status_version = None
+        self._last_cook_clock = None
+        self._late_clock = None
+        self._clock_readings_only = False
         self._partial_cook_status = None
         self._partial_cook_at = None
         self._reads_rejected = False
@@ -682,6 +693,8 @@ class WeberCloudSession:
                     # The device names the version it wants in the refusal itself.
                     self._alternate_status_version = self.message_version
                     self.message_version = message.message_version
+                    self._confirmed_status_version = None
+                    self.controls.connection_closed()
                     await self._async_subscribe(rounds=1)
                     # Refusals of the reads sent before this can still arrive.
                     self._reads_rejected = True
@@ -692,6 +705,8 @@ class WeberCloudSession:
                         self._alternate_status_version,
                         self.message_version,
                     )
+                    self._confirmed_status_version = None
+                    self.controls.connection_closed()
                     self._subscribed = False
                 raise WeberCloudRequestRejected("The hub rejected the cloud request.")
             if message.type_value == ALERT_MESSAGE:
@@ -813,18 +828,71 @@ class WeberCloudSession:
                     continue
                 # A device may reuse a sequence number. Only suppress an
                 # identical report carrying the same boot counter and uptime.
-                clocked = cook_status["boot_count"] is not None and bool(
-                    cook_status["time_since_boot_raw"]
+                clocked = (
+                    cook_status.get("control_evidence_valid") is not False
+                    and cook_status["boot_count"] is not None
+                    and bool(cook_status["time_since_boot_raw"])
                 )
-                if clocked and message == self._last_clocked_cook_report:
+                boot = cook_status["boot_count"]
+                uptime = cook_status["time_since_boot_raw"]
+                if (
+                    clocked
+                    and self._last_clocked_cook_report is not None
+                    and message.payload == self._last_clocked_cook_report.payload
+                ):
+                    if (boot, uptime) == self._last_cook_clock:
+                        self._late_clock = None
                     self.duplicate_cook_statuses += 1
                     continue
+                previous_clock = self._last_cook_clock
+                same_tick = clocked and previous_clock == (boot, uptime)
+                if same_tick:
+                    self._late_clock = None
+                readings_only = cook_status.get("control_evidence_valid") is False
+                if previous_clock is not None and not same_tick:
+                    if clocked and clock_is_newer(boot, uptime, *previous_clock):
+                        self._late_clock = None
+                        self._clock_readings_only = False
+                    else:
+                        self.controls.invalidate_report()
+                        self._clock_readings_only = True
+                        if not clocked:
+                            self._late_clock = None
+                            readings_only = True
+                        elif self._late_clock is None or not clock_is_newer(
+                            boot, uptime, *self._late_clock
+                        ):
+                            self._late_clock = (boot, uptime)
+                            self.ignored_messages += 1
+                            continue
+                        else:
+                            self._late_clock = (boot, uptime)
+                            readings_only = True
+                if same_tick:
+                    received_at = self._last_clock_received_at
+                readings_only |= self._clock_readings_only
+                if clocked and not readings_only:
+                    if previous_clock is not None and boot != previous_clock[0]:
+                        self.controls.connection_closed()
+                        self._appliance_status.clear()
+                        self._partial_cook_status = None
+                        self._partial_cook_at = None
+                        self.capabilities_received = False
+                        self._capabilities_asked_again = False
+                        self._unanswered.clear()
+                    self._last_cook_clock = (boot, uptime)
+                    self._last_clock_received_at = received_at
                 if message.message_version == self.message_version:
                     self._confirmed_status_version = self.message_version
+                    self._confirmed_read_version = self.message_version
                     # Keep the legacy fallback available for controllers
                     # whose higher paired version later rejects cloud reads.
                     if message.message_version <= MESSAGE_VERSION:
                         self._alternate_status_version = None
+                else:
+                    if self._confirmed_status_version is not None:
+                        self.controls.connection_closed()
+                    self._confirmed_status_version = None
                 self._expire_inherited_fuel()
                 self._program_version = min(message.message_version, NEWEST_PROGRAM_VERSION)
                 self._probe_targets.apply(
@@ -832,7 +900,9 @@ class WeberCloudSession:
                 )
                 self._partial_cook_status = cook_status
                 self._partial_cook_at = received_at
-                self.controls.receive_report(cook_status)
+                self.controls.receive_report(
+                    cook_status, received_at=received_at, readings_only=readings_only
+                )
                 if self._recovery_started_at is not None:
                     recovery_seconds = max(0.0, received_at - self._recovery_started_at)
                     self.last_recovery_seconds = recovery_seconds
@@ -897,12 +967,14 @@ class WeberCloudSession:
 
         if (
             self._alternate_status_version is not None
-            and self._confirmed_status_version != self.message_version
+            and self._confirmed_read_version != self.message_version
         ):
             self.message_version, self._alternate_status_version = (
                 self._alternate_status_version,
                 self.message_version,
             )
+            self._confirmed_status_version = None
+            self.controls.connection_closed()
             self._subscribed = False
 
     def _report_failure(self, exc: Exception, error_callback: ErrorCallback) -> None:

@@ -113,6 +113,35 @@ async def test_read_only_revokes_a_running_change(hass, unload_succeeds):
             await entry.runtime_data.coordinator.async_close()
 
 
+async def test_disconnect_preserves_registered_controls_and_probe_limits(hass):
+    from homeassistant.helpers import entity_registry as er
+
+    from tests_native.test_cook_commands import limit
+
+    entry = controlled_entry(hass, ControlAccess.GRILL, override=True)
+    hub = simulated_grill()
+    hub.capabilities += limit(200, 700)
+    with connected_to(hub):
+        await set_up(hass, entry)
+        registry = er.async_get(hass)
+        controls = entry.runtime_data.coordinator.cloud_session.controls
+
+        def registered():
+            return {
+                item.entity_id
+                for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+            }
+
+        before = registered()
+        assert before and controls.reported.shutdown and controls.burners_supported
+        controls.connection_closed()
+        entry.runtime_data.coordinator.async_update_listeners()
+        assert registered() == before
+        assert controls.limits(0).maximum_dc == 700
+        assert not controls.reported.shutdown and not controls.burners_supported
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_unusable_probe_range_disables_the_number_and_keeps_existing_target(hass):
     from homeassistant.helpers import entity_registry as er
 
