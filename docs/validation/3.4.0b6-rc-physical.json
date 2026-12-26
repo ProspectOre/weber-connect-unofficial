@@ -1,0 +1,14 @@
+{
+  "candidate": "3.4.0b6",
+  "release_channel": "prerelease",
+  "evidence_date": "2026-12-26",
+  "runtime_sha256": "8f90cdf405ed121838b3a70d5780b8c05378e665b9ef0ca2060b7c0ec46c037a",
+  "identifiers": "redacted",
+  "status": "pending_hardware_validation",
+  "verified": {},
+  "pending": [
+    "All physical checks remain open. This build has only been exercised with simulations."
+  ],
+  "instructions": "docs/validation/3.4.0b6-readiness.md",
+  "product_matrix": "docs/product-compatibility.md"
+}

@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.4.0b6 — Unpublished
+
+- Grill controls check the latest device state before sending. If another
+  change is in progress, you can retry your prepared choice until its
+  original minute expires.
+- Probe targets and timers require consistent readings before a change can
+  count as confirmed.
+- Settings and probe target readings update as soon as the device answers.
+  Grill readings clear when the grill stops. Alerts require complete records.
+
 ## 3.4.0b5 — Closer to the Weber app
 
 3.4.0b4 with the places where it read or answered a device differently from the Weber app put
