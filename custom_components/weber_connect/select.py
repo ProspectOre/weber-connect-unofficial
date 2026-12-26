@@ -79,7 +79,7 @@ class WeberTemperatureUnit(WeberControlEntity, SelectEntity):
     @property
     def current_option(self) -> str | None:
         value: str | None = self.coordinator.data.get("temperature_unit")
-        return value
+        return value if value in self.options else None
 
     async def async_select_option(self, option: str) -> None:
         await self._async_control(self._controls.async_set_temperature_unit(option))

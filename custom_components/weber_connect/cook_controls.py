@@ -42,7 +42,7 @@ from .cook_commands import (
 )
 from .options import ControlAccess, WeberOptions
 from .report_clock import clock_is_newer
-from .saber_frames import DISPLAY_CONTENT
+from .saber_frames import DISPLAY_CONTENT, TEMPERATURE_UNITS
 from .state import ACTIVE_COOK_MODES, ACTIVE_SESSION_STATES, STOPPED_DEVICE_STATES
 
 # Used when the controller reports no limits: 60 to 220 °F, rounded outward so
@@ -118,6 +118,17 @@ class CookCommandLink(Protocol):
     async def async_request_cook_report(self) -> None: ...
 
     async def async_request_settings_report(self) -> None: ...
+
+
+DISPLAY_OPTIONS = {
+    "temperature_unit": TEMPERATURE_UNITS.values(),
+    "display_content": DISPLAY_CONTENT.values(),
+}
+
+
+def _setting_readable(report: CookReport, key: str) -> bool:
+    value = report.get(key)
+    return value in DISPLAY_OPTIONS[key] if key in DISPLAY_OPTIONS else value is not None
 
 
 def _out_of_range(limits: TemperatureLimits) -> CookControlError:
@@ -238,6 +249,7 @@ class CookControls:
         self._read_interval = read_interval
         self._lock = asyncio.Lock()
         self._report: CookReport | None = None
+        self._settings: CookReport = {}
         self._report_at = 0.0
         self._report_valid = False
         self._clock_advanced = False
@@ -316,6 +328,7 @@ class CookControls:
         elif settings.get("device_state") is not None:
             self._active_at = None
             self._stop_grill()
+        self._settings = settings
         self._receive(Source.SETTINGS, settings)
 
     def _receive(self, source: Source, report: CookReport) -> None:
@@ -359,6 +372,7 @@ class CookControls:
         """Forget what the closed connection reported and end a waiting change."""
 
         self._session += 1
+        self._settings = {}
         self._report = None
         self._sent_after = None
         self.invalidate_report()
@@ -406,6 +420,14 @@ class CookControls:
         if approved is None or approved[0] is not command:
             raise CommandNotSentError("This change is not allowed.")
         _, report, stops = approved
+        if (
+            isinstance(command, SetTemperatureUnit)
+            and not _setting_readable(self._settings, "temperature_unit")
+        ) or (
+            isinstance(command, SetDisplayContent)
+            and not _setting_readable(self._settings, "display_content")
+        ):
+            raise CommandNotSentError("The display setting is unreadable.", "setting_unreadable")
         if isinstance(command, (SetGrillTemperature, SetBurners, ShutDown)):
             if report is not self._report or stops != self._stops or not self._report_valid:
                 raise CommandNotSentError("The grill state changed.", "grill_state_changed")
@@ -885,7 +907,7 @@ class CookControls:
         async with self._change_slot():
             settings = await self._async_current_report(
                 Source.SETTINGS,
-                lambda report: report[key] is not None,
+                lambda report: _setting_readable(report, key),
                 failure="setting_unreadable",
             )
             if settings[key] != value:

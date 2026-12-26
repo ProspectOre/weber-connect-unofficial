@@ -1986,3 +1986,77 @@ async def test_changed_length_survives_disabled_entity_and_empty_restore_cache(h
         await hass.services.async_call("button", "press", {"entity_id": start}, blocking=True)
         assert hub.commands == [(2, b"\x00\x01" + (45 * 60_000).to_bytes(4, "little"))]
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("key", "tag", "initial", "choice", "expected"),
+    [("temperature_unit", 6, 0, "fahrenheit", 1), ("display_content", 22, 1, "both", 3)],
+)
+def test_unknown_display_setting_blocks_changes_until_recognized(
+    key, tag, initial, choice, expected
+):
+    hub = SimulatedHub()
+    hub.capabilities = capabilities(interfaces=0, grill_limits=())
+    hub.settings.pop(tag, None)
+
+    async def scenario(session):
+        change = getattr(session.controls, f"async_set_{key}")
+        await refused(change(choice), "setting_unreadable")
+        hub.settings[tag] = b"\xff"
+        await refused(change(choice), "setting_unreadable")
+        assert hub.commands == []
+
+        hub.settings[tag] = bytes([initial])
+        send = session.async_send_cook_command
+
+        async def setting_changed(command):
+            session.controls.receive_settings({key: "unknown"})
+            await send(command)
+
+        with patch.object(session, "async_send_cook_command", setting_changed):
+            await refused(change(choice), "setting_unreadable")
+        assert hub.commands == []
+        await change(choice)
+
+    simulate(hub, scenario)
+    assert hub.commands == [(0x09, bytes([tag, 1, expected]))]
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_display_selectors_show_unknown_until_known_values_arrive(hass):
+    from custom_components.weber_connect.select import WeberDisplayContent, WeberTemperatureUnit
+
+    entry = controlled_entry(hass, ControlAccess.CONTROLS, version=10)
+    hub = SimulatedHub()
+    hub.capabilities = capabilities(interfaces=0, grill_limits=())
+    hub.settings = {}
+    registry = er.async_get(hass)
+
+    def selections():
+        return [
+            hass.states.get(
+                registry.async_get_entity_id("select", DOMAIN, f"{ADDRESS}_{key}")
+            ).state
+            for key in ("temperature_unit", "display_content")
+        ]
+
+    with connected_to(hub):
+        await set_up(hass, entry)
+        assert selections() == ["unknown", "unknown"]
+        coordinator = entry.runtime_data.coordinator
+        selectors = (
+            WeberTemperatureUnit(coordinator, entry),
+            WeberDisplayContent(coordinator, entry),
+        )
+        for unit, content, expected in (
+            (7, 7, ["unknown", "unknown"]),
+            (0, 1, ["celsius", "time_remaining"]),
+            (255, 0, ["unknown", "unknown"]),
+        ):
+            hub.push(0x83, tlv(6, bytes([unit])) + tlv(22, bytes([content])))
+            await hass.async_block_till_done()
+            assert selections() == expected
+            assert [entity.current_option for entity in selectors] == [
+                None if value == "unknown" else value for value in expected
+            ]
+        assert await hass.config_entries.async_unload(entry.entry_id)
