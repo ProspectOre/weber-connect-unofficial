@@ -758,14 +758,38 @@ def firmware_update_status(status: dict[str, Any]) -> str | None:
     return "awaiting_restart" if progress == 100 else "installing"
 
 
-def ends_firmware_progress(status: dict[str, Any]) -> bool:
-    """Return whether a report says that no update is running, without any progress."""
+def discard_stale_update_details(previous: dict[str, Any], report: dict[str, Any]) -> None:
+    """Expire cached details before merging a partial appliance report."""
 
-    codes = (status["firmware_update_code"], status["older_firmware_update_code"])
-    return status["firmware_update_progress"] is None and any(
-        _optional_lookup(FIRMWARE_UPDATE_STATES, code) in FIRMWARE_UPDATE_NOT_RUNNING
-        for code in codes
-    )
+    def phase(data: dict[str, Any]) -> str | None:
+        # Compare explicit phases. Progress alone can imply installation on
+        # older devices, even as they repeat the same downloaded code.
+        code = data.get("firmware_update_code")
+        if code is None:
+            code = data.get("older_firmware_update_code")
+        return _optional_lookup(FIRMWARE_UPDATE_STATES, code)
+
+    before, after = phase(previous), phase(report)
+    version = report.get("firmware_update_version")
+    old_version = previous.get("firmware_update_version")
+    changed_version = version is not None and old_version is not None and version != old_version
+    changed_phase = before is not None and after is not None and after != before
+    if after in {"up_to_date", "checking", "unknown"}:
+        # Even a final report can repeat the completed update's metadata.
+        previous.pop("firmware_update_version", None)
+        report["firmware_update_version"] = None
+    elif changed_phase and (
+        after == "available"
+        or (
+            before in {"failed", "restarting", "awaiting_restart"}
+            and after in {"downloading", "downloaded", "installing"}
+        )
+    ):
+        previous.pop("firmware_update_version", None)
+    if changed_phase or changed_version or after in FIRMWARE_UPDATE_NOT_RUNNING:
+        previous.pop("firmware_update_progress", None)
+    if after in FIRMWARE_UPDATE_NOT_RUNNING:
+        report["firmware_update_progress"] = None
 
 
 def _hardware_error_codes(fields: dict[int, list[bytes]]) -> list[int] | None:

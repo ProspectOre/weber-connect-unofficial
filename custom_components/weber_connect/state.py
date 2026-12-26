@@ -88,7 +88,7 @@ def normalize_state(
         else None
     )
     hardware_errors = raw.get("hardware_error_codes")
-    # Reports are merged, so an earlier update's progress and version can still be here.
+    # Only display the metadata that applies to the current update phase.
     update_status = firmware_update_status(raw)
     update_moving = update_status in {"downloading", "installing"}
     update_pending = update_status not in {None, "unknown", "up_to_date", "checking"}
