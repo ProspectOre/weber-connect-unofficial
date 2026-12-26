@@ -947,7 +947,9 @@ async def async_pair(
         version = initial_version
         sequence = 1
         unsupported_greeting: _UnsupportedSaberResponse | None = None
-        for attempt in range(MAX_GREETINGS):
+        # Each refusal lowers the version, so refusals are bounded by the supported
+        # versions. Only silence and unusable replies are bounded by MAX_GREETINGS.
+        for attempt in range(len(SUPPORTED_PROGRAM_VERSIONS)):
             if attempt:
                 await send_greeting(link, sequence, version)
             sequence += 1
@@ -969,19 +971,15 @@ async def async_pair(
                     unsupported_greeting = unusable_reply = None
                     break
             else:
-                if version < initial_version:
+                if version < initial_version or attempt + 1 >= MAX_GREETINGS:
                     break
                 continue
             if type_value in {0xF1, 0xF2}:
                 return version, sequence
             if (refused := _refused_version(reply, parsed)) is not None:
-                if attempt + 1 == MAX_GREETINGS:
-                    raise WeberBluetoothError(
-                        "The hub refused the Bluetooth greeting. Update it in the Weber app and try again."
-                    )
                 refusals.add(reply)
                 version = _lower_pairing_version(version, refused)
-            elif version < initial_version:
+            elif version < initial_version or attempt + 1 >= MAX_GREETINGS:
                 break
         if unsupported_greeting is not None:
             raise unsupported_greeting
