@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.weber_connect.const import (
     CONF_APPLIANCE_ID,
@@ -21,6 +20,7 @@ from custom_components.weber_connect.weber_cloud_socket import (
     WeberCloudSession,
     encode_routed_message,
 )
+from tests_native.ha_testing import MockConfigEntry
 from tests_native.test_cloud_socket import APPLIANCE_ID, DEVICE_ID, tlv
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")

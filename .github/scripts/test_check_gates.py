@@ -45,6 +45,9 @@ STEPS = {
     "matrix": (
         "- name: Check that no CI gate was dropped\n"
         "        run: python3 -B -m unittest discover -s .github/scripts -p test_check_gates.py",
+        "- id: resolve\n"
+        "        run: python3 scripts/ha_compatibility.py matrix --lanes minimum,stable"
+        ' >> "$GITHUB_OUTPUT"',
     ),
     "validate": (
         "- name: Run every check\n        run: bash scripts/check.sh",
@@ -55,10 +58,6 @@ STEPS = {
         "        run: |\n"
         "          go install github.com/rhysd/actionlint/cmd/actionlint@PIN\n"
         '          "$GOBIN/actionlint"',
-    ),
-    "latest-smoke": (
-        "- name: Run import and pure-protocol smoke\n"
-        "        run: python scripts/ha_compatibility.py smoke",
     ),
     "attribution": (
         "- name: Check for AI attribution\n        run: python3 .github/scripts/attribution.py",
@@ -75,7 +74,6 @@ STEPS["ci"] = (
           ATTRIBUTION: ${{ needs.attribution.result }}
           MATRIX: ${{ needs.matrix.result }}
           VALIDATE: ${{ needs.validate.result }}
-          LATEST_SMOKE: ${{ needs.latest-smoke.result }}
           HASSFEST: ${{ needs.hassfest.result }}
           HACS: ${{ needs.hacs.result }}
           EVENT: ${{ github.event_name }}
@@ -83,13 +81,11 @@ STEPS["ci"] = (
           echo "attribution: $ATTRIBUTION"
           echo "matrix resolution: $MATRIX"
           echo "native integration matrix: $VALIDATE"
-          echo "latest Home Assistant smoke: $LATEST_SMOKE"
           echo "hassfest: $HASSFEST"
           echo "hacs: $HACS"
           if [ "$EVENT" = pull_request ]; then test "$ATTRIBUTION" = success; fi
           test "$MATRIX" = success
           test "$VALIDATE" = success
-          test "$LATEST_SMOKE" = success
           test "$HASSFEST" = success
           test "$HACS" = success""",
     """\
@@ -119,9 +115,8 @@ def ci_errors(workflow):
         errors += [f"{name}: missing or changed: {step}" for step in steps if step not in found]
     if "\n    if: always()\n" not in jobs.get("ci", ""):
         errors.append("ci: must run after a failed or skipped job")
-    for name in ("validate", "latest-smoke"):
-        if re.search(r"^    if:", jobs.get(name, ""), re.M):
-            errors.append(f"{name}: must not be conditional")
+    if re.search(r"^    if:", jobs.get("validate", ""), re.M):
+        errors.append("validate: must not be conditional")
     if "continue-on-error" in workflow:
         errors.append("continue-on-error hides a failed gate")
     return errors

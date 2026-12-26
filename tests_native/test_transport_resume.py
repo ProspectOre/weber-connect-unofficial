@@ -10,7 +10,6 @@ from unittest.mock import Mock, patch
 import pytest
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.exceptions import ConfigEntryError
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.weber_connect import coordinator as coordinator_module
 from custom_components.weber_connect import entity as entity_module
@@ -25,6 +24,7 @@ from custom_components.weber_connect.const import (
     DOMAIN,
 )
 from custom_components.weber_connect.coordinator import WeberCoordinator
+from tests_native.ha_testing import MockConfigEntry
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
