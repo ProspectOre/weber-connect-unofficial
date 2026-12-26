@@ -36,9 +36,9 @@
       },
       "pairing_failed": {
         "title": "Pairing did not finish",
-        "description": "**{reason}**\n\nKeep the Weber app closed and phone or tablet Bluetooth off. Wake the hub, then try again. You will be prompted to approve on the physical hub. Existing integration settings have not been changed.",
+        "description": "**{reason}**\n\nKeep the Weber app closed and phone or tablet Bluetooth off. Wake the device before you retry. Approve pairing on the device when prompted. Existing integration settings have not been changed.",
         "menu_options": {
-          "retry_pairing": "Try pairing again",
+          "retry_pairing": "Retry pairing",
           "choose_hub": "Choose another hub",
           "start_over": "Start pairing over",
           "support": "Get help / report a problem"

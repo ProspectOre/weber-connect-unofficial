@@ -335,11 +335,13 @@ async def _connect(
             await _safe_disconnect(client)
     except BleakOutOfConnectionSlotsError as exc:
         raise WeberBluetoothError(
-            "Every Bluetooth proxy connection slot is currently busy. Home Assistant will retry automatically."
+            "Every Bluetooth proxy connection slot is busy. No pairing request was sent. "
+            "Select Retry pairing when a slot is free."
         ) from exc
     except (BleakError, TimeoutError) as exc:
         raise WeberBluetoothError(
-            "The Bluetooth connection could not be established. Home Assistant will retry automatically."
+            "The Bluetooth connection could not be established. No pairing request was sent. "
+            "Select Retry pairing when the device is in range."
         ) from exc
 
 
