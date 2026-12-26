@@ -20,7 +20,7 @@ CHANNELS = {
     "next": (("beta", "dev"), "Early warning: tests fail on the next Home Assistant version"),
 }
 MEANING = {
-    "supported": "People can be running this version now. Don't publish a release until this passes.",
+    "supported": "Don't publish a release until this passes. People already run these versions.",
     "next": "This version is not released yet. It is a warning and blocks nothing.",
 }
 
