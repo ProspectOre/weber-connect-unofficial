@@ -18,7 +18,6 @@ from websockets.exceptions import InvalidStatus
 
 from .alerts import ALERT_MESSAGE, Alert, parse_alert
 from .capabilities import (
-    UNUSABLE_LIMITS,
     TemperatureLimits,
     parse_probe_limits,
     parse_reported_controls,
@@ -734,7 +733,7 @@ class WeberCloudSession:
             if message.type_value == CAPABILITIES_RESPONSE:
                 self.capabilities_received = True
                 limits = parse_probe_limits(message.payload)
-                if limits != UNUSABLE_LIMITS:
+                if all(item.minimum_dc < item.maximum_dc for item in limits):
                     # A clear answer without limits ends an unclear one and keeps the last range.
                     limits = self._known_probe_limits = limits or self._known_probe_limits
                 self.controls.reported_limits = limits

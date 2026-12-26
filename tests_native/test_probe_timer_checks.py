@@ -61,14 +61,15 @@ def test_probe_with_disjoint_reported_limits_cannot_be_set():
     assert hub.commands == []
 
 
+@pytest.mark.parametrize("unclear_answer", [b"\x0d", limit(500, 500)])
 @pytest.mark.parametrize("reported", [b"", limit(200, 700)])
-def test_a_clear_answer_ends_an_unclear_probe_range(reported):
+def test_a_clear_answer_ends_an_unclear_probe_range(reported, unclear_answer):
     hub = SimulatedHub()
     hub.capabilities = reported
     ranges = []
 
     async def scenario(session):
-        for answer in (None, b"\x0d", b""):
+        for answer in (None, unclear_answer, b""):
             if answer is not None:
                 hub.push(0x88, answer)
                 await asyncio.sleep(0.1)
@@ -123,7 +124,8 @@ def test_probe_limit_selection_and_bounds():
         assert controls.limits(0) == controls.limits(2) == TemperatureLimits(100, 900)
         assert controls.limits(1) is None
     controls.reported_limits = (unusable,)
-    assert controls.limits(0) is None
+    assert controls.limits(0) == DEFAULT_LIMITS
+    assert controls.limits(1) is None
 
 
 def test_probe_write_gate_checks_each_command_and_current_state():

@@ -217,7 +217,8 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _async_partial_status(self, status: dict[str, Any]) -> None:
         """Publish fields from the current cook without renewing its freshness."""
         if (
-            self._reading_expiry is None
+            self.consecutive_failures
+            or self._reading_expiry is None
             or self._last_cook_received_at is None
             or self.hass.loop.time() - self._last_cook_received_at >= CLOUD_READING_MAX_AGE
         ):

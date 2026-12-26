@@ -72,7 +72,7 @@ class ReportedControls:
 
 # An empty tuple means the device did not supply a range. An empty intersection
 # means it did supply one, but no target can safely be chosen from it.
-UNUSABLE_LIMITS = (TemperatureLimits(0, 0),)
+_UNUSABLE_LIMITS = (TemperatureLimits(0, 0),)
 
 
 def parse_probe_limits(payload: bytes) -> tuple[TemperatureLimits, ...]:
@@ -80,7 +80,7 @@ def parse_probe_limits(payload: bytes) -> tuple[TemperatureLimits, ...]:
 
     fields = parse_tlv(payload)
     if -1 in fields:
-        return UNUSABLE_LIMITS
+        return _UNUSABLE_LIMITS
     records = fields.get(_PROBE_LIMITS, [])
     return _limits(records) if records else ()
 
@@ -90,10 +90,10 @@ def _limits(records: list[bytes]) -> tuple[TemperatureLimits, ...]:
     for record in records:
         fields = parse_tlv(record)
         if -1 in fields:
-            return UNUSABLE_LIMITS
+            return _UNUSABLE_LIMITS
         lows, highs, identifiers = (fields.get(tag, []) for tag in (1, 2, 5))
         if identifiers and (len(identifiers) != 1 or len(identifiers[0]) != 1):
-            return UNUSABLE_LIMITS
+            return _UNUSABLE_LIMITS
         identifier = identifiers[0][0] if identifiers else None
         clear = all(len(values) == 1 and len(values[0]) == 2 for values in (lows, highs))
         minimum = int.from_bytes(lows[0], "little", signed=True) if clear else 0

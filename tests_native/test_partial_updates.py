@@ -77,6 +77,18 @@ async def test_partial_publication_does_not_extend_expiry_or_count_as_cook(hass)
     assert coordinator.data["probe_1_target_temperature"] is None
 
 
+async def test_partial_publication_waits_for_a_cook_report_after_a_failure(hass):
+    coordinator, _transport = _coordinator(hass, cloud=True)
+    status = {"probes": [{"probe_number": 1, "probe_temp_c": 42, "target_temperature_c": 50}]}
+    coordinator._async_status(status)
+    coordinator._async_error("failed")
+    coordinator._async_partial_status(status)
+    assert coordinator.data["reading_status"] == "reconnecting"
+    assert coordinator.data["probe_1_target_temperature"] is None
+    coordinator._async_status(status)
+    assert coordinator.data["probe_1_target_temperature"] == 50
+
+
 async def test_partial_updates_cannot_create_or_revive_a_cook():
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
     published = []
