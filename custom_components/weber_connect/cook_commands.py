@@ -92,6 +92,7 @@ class StartProbeTarget:
 
     slot: int
     plan_id: int
+    target_dc: int  # Checked again at start. Only the plan carries this on the wire.
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +151,9 @@ class SetBurners:
     """Set the levels of every main burner of a grill in manual mode."""
 
     burners: tuple[BurnerSetting, ...]
+    # The wire format carries the entire vector. Keep the choice for the final check.
+    chosen_index: int
+    chosen_level: int
 
 
 @dataclass(frozen=True, slots=True)

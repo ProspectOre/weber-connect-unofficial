@@ -30,6 +30,7 @@ from .cook_commands import (
     MIN_TIMER_MINUTES,
     TIMER_COUNT,
 )
+from .cook_controls import DEFAULT_LIMITS
 from .coordinator import WeberCoordinator
 from .models import WeberRuntimeData
 from .options import ControlAccess
@@ -104,12 +105,17 @@ class WeberProbeTarget(WeberProbeControl, NumberEntity):
         return value
 
     @property
+    def available(self) -> bool:
+        """A reported but unusable range cannot accept a target."""
+        return super().available and self._controls.limits(self._slot) is not None
+
+    @property
     def native_min_value(self) -> float:
-        return self._controls.limits(self._slot).minimum_dc / 10
+        return (self._controls.limits(self._slot) or DEFAULT_LIMITS).minimum_dc / 10
 
     @property
     def native_max_value(self) -> float:
-        return self._controls.limits(self._slot).maximum_dc / 10
+        return (self._controls.limits(self._slot) or DEFAULT_LIMITS).maximum_dc / 10
 
     async def async_set_native_value(self, value: float) -> None:
         await self._async_control(self._controls.async_set_probe_target(self._slot, value))
@@ -162,6 +168,10 @@ class WeberBurnerLevel(WeberSlotControl, NumberEntity):
 
     def __init__(self, coordinator: WeberCoordinator, entry: ConfigEntry, number: int) -> None:
         super().__init__(coordinator, entry, f"burner_{number}_set_level", number)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._number in controllable_burners(self.coordinator)
 
     @property
     def native_value(self) -> int | None:

@@ -146,6 +146,8 @@ def _simulate(
         run.session = socket.WeberCloudSession(
             FakeHass(), run.cloud, APPLIANCE_ID, message_version=version, subscribe_delay=0
         )
+        # This harness measures cook-report cadence independently of partial updates.
+        run.session.partial_callback = lambda _status: None
 
         def received(_status: dict[str, Any]) -> None:
             run.reports.append(loop.time())

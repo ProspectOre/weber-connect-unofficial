@@ -34,6 +34,51 @@ ADDRESS = "AA:BB:CC:DD:EE:FF"
 PROBE, TIMED, TIMER = 1, 2, 3
 
 
+@pytest.mark.parametrize("version", [10, 11])
+@pytest.mark.parametrize(
+    "payload", [b"\x05\x02\x01\x00", b"\x06\x02\x03\x00", b"\x07\x02\x01\x00", b"\x09\x02\x01\x00"]
+)
+def test_session_fragments_cannot_fire(version: int, payload: bytes) -> None:
+    assert parse_alert(payload, version) is None
+
+
+def test_timer_alert_slot_is_bounded() -> None:
+    assert parse_alert(tlv(6, bytes([TIMER, 255, 9]) + bytes(4)), 10) is None
+
+
+@pytest.mark.parametrize("version", [10, 11])
+@pytest.mark.parametrize("tag", [5, 6, 7, 9])
+def test_each_shorter_session_alert_is_ignored(version: int, tag: int) -> None:
+    size = {5: (24, 27), 6: (7, 7), 7: (20, 23), 9: (25, 28)}[tag][version - 10]
+    kind = TIMER if tag == 6 else PROBE
+    value = bytes([kind, 0]) + bytes(size - 2)
+    assert parse_alert(tlv(tag, value), version) is not None
+    for length in range(size):
+        assert parse_alert(tlv(tag, value[:length]), version) is None
+
+
+@pytest.mark.parametrize("tag", [5, 7, 9])
+def test_program_alert_cannot_name_a_plain_timer(tag: int) -> None:
+    size = {5: 24, 7: 20, 9: 25}[tag]
+    assert parse_alert(tlv(tag, bytes([TIMER, 0]) + bytes(size - 2)), 10) is None
+
+
+@pytest.mark.parametrize("version", [10, 11])
+def test_duration_alert_uses_its_own_kind_and_slot(version: int) -> None:
+    def alert(kind: int, slot: int) -> Alert | None:
+        return parse_alert(tlv(6, bytes([kind, slot]) + bytes(5)), version)
+
+    assert alert(TIMED, 0) == Alert("cook_finished", {})
+    assert alert(TIMER, 3) == Alert("timer_finished", {"timer_number": 4})
+    assert alert(TIMER, 4) is None
+    assert alert(PROBE, 0) is None
+    assert alert(0, 0) is None
+
+
+def test_unknown_alert_layout_is_not_guessed() -> None:
+    assert parse_alert(tlv(5, bytes([PROBE, 0]) + bytes(30)), 12) is None
+
+
 def session(kind: int, slot: int, version: int = 10) -> bytes:
     """The start of a session alert: type, slot, session, plan and program."""
 
@@ -83,8 +128,8 @@ def test_each_alert_is_named(payload: bytes, expected: Alert) -> None:
         tlv(2, b"\x01"),  # Warning
         tlv(7, b"\x01"),
         tlv(7, session(TIMED, 0)),
-        tlv(5, session(0, 0)),
-        tlv(5, session(PROBE, 16)),
+        tlv(5, session(0, 0) + bytes(4)),
+        tlv(5, session(PROBE, 16) + bytes(4)),
         tlv(1, b"\x02") + b"\x07\x20",
     ],
 )
@@ -135,7 +180,7 @@ async def test_alerts_become_events_once_each(hass) -> None:
         relay.frames.put_nowait(removed)
         relay.frames.put_nowait(removed)
         relay.frames.put_nowait(routed_version(0x81, 10, tlv(4, b"")))
-        relay.frames.put_nowait(routed_version(0x81, 10, tlv(5, session(PROBE, 1))))
+        relay.frames.put_nowait(routed_version(0x81, 10, tlv(5, session(PROBE, 1) + bytes(4))))
         relay.frames.put_nowait(removed)
         relay.frames.put_nowait(routed_version(0x81, 10, tlv(1, b"\x02")))
         async with asyncio.timeout(5):
@@ -144,7 +189,7 @@ async def test_alerts_become_events_once_each(hass) -> None:
                 changed.clear()
         # The same message again much later is a new alert.
         with patch.object(weber_cloud_socket, "ALERT_REPEAT_SECONDS", 0.0):
-            relay.frames.put_nowait(routed_version(0x81, 10, tlv(5, session(PROBE, 1))))
+            relay.frames.put_nowait(routed_version(0x81, 10, tlv(5, session(PROBE, 1) + bytes(4))))
             async with asyncio.timeout(5):
                 await changed.wait()
         assert seen == [

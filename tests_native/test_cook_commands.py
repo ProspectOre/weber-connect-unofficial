@@ -74,7 +74,7 @@ def test_target_plan_reads_back_as_the_same_target(version):
         (StartTimer(0, 5), 10, 0x02, "0001e0930400"),
         (StartTimer(3, 1440), 11, 0x02, "0301005c2605"),
         (ResetTimer(1), 10, 0x02, "010200000000"),
-        (StartProbeTarget(2, 9), 10, 0x01, ZERO + "09020102"),
+        (StartProbeTarget(2, 9, target_dc=600), 10, 0x01, ZERO + "09020102"),
         (RemoveProbeTarget(2, 0), 5, 0x01, ZERO + "00040102"),
         (SetTemperatureUnit(False), 10, 0x09, "060100"),
         (SetTemperatureUnit(True), 11, 0x09, "060101"),
@@ -88,12 +88,21 @@ def test_target_plan_reads_back_as_the_same_target(version):
         (SetGrillTemperature(1767), 7, 0x0C, "01e706"),
         (SetGrillTemperature(1767), 11, 0x0C, "0101010202e706"),
         (
-            SetBurners((BurnerSetting(0, True, 255, True), BurnerSetting(1, False, 0, False))),
+            SetBurners(
+                (BurnerSetting(0, True, 255, True), BurnerSetting(1, False, 0, False)),
+                chosen_index=0,
+                chosen_level=6,
+            ),
             11,
             0x0C,
             "010107" + "040c0101000201020301ff040101" + "040c010101020101030100040100",
         ),
-        (StartProbeTarget(2, 9), 11, 0x01, "0101020201010301020410" + ZERO + "050409000000"),
+        (
+            StartProbeTarget(2, 9, target_dc=600),
+            11,
+            0x01,
+            "0101020201010301020410" + ZERO + "050409000000",
+        ),
         (
             RemoveProbeTarget(2, 0x12345678),
             11,
@@ -122,8 +131,8 @@ def test_timer_session_and_setting_commands_have_exact_bytes(command, version, k
         (SendProbeTarget(0, 256, 500), 11),
         (SendProbeTarget(0, 1, -1), 10),
         (SendProbeTarget(0, 1, 3001), 10),
-        (StartProbeTarget(16, 1), 10),
-        (StartProbeTarget(0, 256), 11),
+        (StartProbeTarget(16, 1, target_dc=600), 10),
+        (StartProbeTarget(0, 256, target_dc=600), 11),
         (RemoveProbeTarget(16, 1), 10),
         (RemoveProbeTarget(0, 256), 10),
         (RemoveProbeTarget(0, 2**32), 11),
@@ -144,14 +153,14 @@ def test_timer_session_and_setting_commands_have_exact_bytes(command, version, k
         (SetGrillTemperature(599), 11),
         (SetGrillTemperature(3161), 11),
         (SetGrillTemperature(1767), 6),
-        (SetBurners(()), 11),
-        (SetBurners((BurnerSetting(0, True, 9, False),)), 10),
-        (SetBurners((BurnerSetting(0, True, 9, False),) * 17), 11),
-        (SetBurners((BurnerSetting(16, True, 9, False),)), 11),
-        (SetBurners((BurnerSetting(0, True, 256, False),)), 11),
-        (SetBurners((BurnerSetting(0, False, 1, False),)), 11),
-        (SetBurners((BurnerSetting(0, 1, 9, False),)), 11),
-        (SetBurners((BurnerSetting(0, True, 9, 0),)), 11),
+        (SetBurners((), chosen_index=0, chosen_level=6), 11),
+        (SetBurners((BurnerSetting(0, True, 9, False),), chosen_index=0, chosen_level=6), 10),
+        (SetBurners((BurnerSetting(0, True, 9, False),) * 17, chosen_index=0, chosen_level=6), 11),
+        (SetBurners((BurnerSetting(16, True, 9, False),), chosen_index=0, chosen_level=6), 11),
+        (SetBurners((BurnerSetting(0, True, 256, False),), chosen_index=0, chosen_level=6), 11),
+        (SetBurners((BurnerSetting(0, False, 1, False),), chosen_index=0, chosen_level=6), 11),
+        (SetBurners((BurnerSetting(0, 1, 9, False),), chosen_index=0, chosen_level=6), 11),
+        (SetBurners((BurnerSetting(0, True, 9, 0),), chosen_index=0, chosen_level=6), 11),
         ((0x0C, b"\x01"), 10),
         (b"\x14", 10),
     ],
@@ -176,18 +185,18 @@ def limit(low, high, identifier=b"\x00", *, tag=13):
 
 
 def test_probe_limits_keep_only_usable_records():
-    payload = (
-        tlv(1, b"\x04")
-        + limit(-100, 990, b"\x02")
-        + limit(500, 500)
-        + tlv(13, tlv(1, b"\x01"))
-        + limit(100, 900, b"")
-    )
+    payload = tlv(1, b"\x04") + limit(-100, 990, b"\x02") + limit(100, 900, b"\x03")
     assert parse_probe_limits(payload) == (
         TemperatureLimits(-100, 990, 2),
-        TemperatureLimits(100, 900),
+        TemperatureLimits(100, 900, 3),
     )
-    assert parse_probe_limits(b"\x0d") == ()
+    for unclear in (limit(100, 900, b""), b"\x0d"):
+        assert parse_probe_limits(payload + unclear) == (TemperatureLimits(0, 0),)
+    # A bad record that names its probe leaves the other probes usable.
+    kept = parse_probe_limits(payload)
+    for named in (limit(500, 500), tlv(13, tlv(1, b"\x01") + tlv(5, b"\x00"))):
+        assert parse_probe_limits(payload + named) == (*kept, TemperatureLimits(0, 0, 0))
+    assert parse_probe_limits(payload + tlv(13, b"")) == (*kept, TemperatureLimits(0, 0))
 
 
 def bits(tag, value):

@@ -1,5 +1,32 @@
 # Changelog
 
+## 3.4.0b6 — Stricter checks before a change is sent
+
+Grill and burner controls have still never been tried on a real grill. Stay beside it.
+
+**What works differently**
+
+- One change runs at a time. A second one is refused straight away and says nothing was sent,
+  where it used to wait. In an automation, let each change finish before the next. Do not set two
+  targets in one action.
+- If you replace a chosen grill temperature or burner level with a different one, wait two seconds
+  before you confirm it.
+- Reconnecting, or the grill stopping, clears a temperature or burner level that was waiting to be
+  confirmed. Choose it again.
+- Burner controls appear only if the grill lists all its burners, and every report must match that list.
+- A grill temperature or burner change is refused if the grill answers too slowly. Use the
+  grill's own controls then.
+- Shutdown is offered only in a cooking mode, not while cleaning.
+
+**Fixed**
+
+- Each change is checked again, against the newest reports, at the moment it is sent. Lowering what
+  Home Assistant may change applies at once.
+- A probe target or timer counts as confirmed only from a later, complete report.
+- Settings and probe targets update as soon as the device answers.
+- A stopped grill no longer shows a target, a heating status or cooking because of a kitchen timer.
+- Alerts need a complete message.
+
 ## 3.4.0b5 — Closer to the Weber app
 
 3.4.0b4 with the places where it read or answered a device differently from the Weber app put

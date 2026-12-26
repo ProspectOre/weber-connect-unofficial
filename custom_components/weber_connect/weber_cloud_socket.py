@@ -17,7 +17,11 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus
 
 from .alerts import ALERT_MESSAGE, Alert, parse_alert
-from .capabilities import parse_probe_limits, parse_reported_controls
+from .capabilities import (
+    TemperatureLimits,
+    parse_probe_limits,
+    parse_reported_controls,
+)
 from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE_SLOTS
 from .cook_commands import CookCommand, encode_cook_command
 from .cook_controls import (
@@ -34,6 +38,7 @@ from .programs import (
     PROGRAM_RESPONSE,
     SUPPORTED_PROGRAM_VERSIONS,
 )
+from .report_clock import clock_is_newer
 from .saber_frames import (
     ends_firmware_progress,
     parse_appliance_status_payload,
@@ -179,6 +184,8 @@ class WeberCloudSession:
             MESSAGE_VERSION if self.message_version != MESSAGE_VERSION else None
         )
         self._confirmed_status_version: int | None = None
+        # Read negotiation survives reconnects. Command approval does not.
+        self._confirmed_read_version: int | None = None
         self.timeout = timeout
         self.request_timeout = request_timeout
         self.subscribe_delay = subscribe_delay
@@ -199,6 +206,13 @@ class WeberCloudSession:
         self.malformed_cook_statuses = 0
         self.duplicate_cook_statuses = 0
         self._last_clocked_cook_report: RoutedMessage | None = None
+        self._last_cook_clock: tuple[int, int] | None = None
+        self._last_clock_received_at = 0.0
+        self._late_clock: tuple[int, int] | None = None
+        self._clock_readings_only = False
+        self.partial_callback: StatusCallback | None = None
+        self._partial_cook_status: dict[str, Any] | None = None
+        self._partial_cook_at: float | None = None
         self.alert_callback: AlertCallback | None = None
         self._recent_alerts: dict[RoutedMessage, float] = {}
         self.sent_requests = 0
@@ -227,11 +241,13 @@ class WeberCloudSession:
         self._appliance_status: dict[str, Any] = {}
         self._probe_targets = ProbeTargets()
         self._program_version = MESSAGE_VERSION
-        # Whether the open target read was sent during a change.
-        self._read_for_change = False
+        # Identify the probe whose program was requested by the waiting change.
+        self._read_for_change: int | None = None
+        self._target_read_due = False
         # The reason given for the last refused target read.
         self.program_read_error: str | None = None
         self.controls = CookControls(self)
+        self._known_probe_limits: tuple[TemperatureLimits, ...] = ()
         self.sent_cook_commands = 0
         self._fuel_sample_times: dict[str, float] = {}
         self._fuel_inherited_fields: set[str] = set()
@@ -259,6 +275,12 @@ class WeberCloudSession:
         """Whether the last cook report shows when the device made it."""
 
         return self._last_clocked_cook_report is not None
+
+    @property
+    def cook_received_at(self) -> float | None:
+        """When the latest accepted cook report arrived, even if it repeats a device time."""
+
+        return self._partial_cook_at
 
     @property
     def cook_commands_ready(self) -> bool:
@@ -379,12 +401,19 @@ class WeberCloudSession:
         connection, self._connection = self._connection, None
         self._subscribed = False
         self._reporting_since = None
+        self._confirmed_status_version = None
+        self._last_cook_clock = None
+        self._late_clock = None
+        self._clock_readings_only = False
+        self._partial_cook_status = None
+        self._partial_cook_at = None
         self._reads_rejected = False
         self.capabilities_received = False
         self._capabilities_asked_again = False
         self._hub_away = False
         self._hub_silent = False
         self._unanswered.clear()
+        self._target_read_due = False
         self.controls.connection_closed()
         self._probe_targets.clear()
         # Only fuel carried across a socket change has a 60-second lifetime.
@@ -455,9 +484,12 @@ class WeberCloudSession:
 
         # A refusal during a change would end it, so only ask what the change needs.
         changing = self.controls.changing
-        slot = self._probe_targets.next_read(time.monotonic(), first_only=changing)
+        wanted = self.controls.confirming_probe
+        if changing and wanted is None:
+            return
+        slot = self._probe_targets.next_read(time.monotonic(), first_only=changing, slot=wanted)
         if slot is not None:
-            self._read_for_change = changing
+            self._read_for_change = wanted
             await self._async_send(
                 PROGRAM_REQUEST,
                 bytes([PROBE_SESSION, slot]),
@@ -467,13 +499,13 @@ class WeberCloudSession:
     async def async_send_cook_command(self, command: CookCommand) -> None:
         """Send one command over the socket that is already open, or refuse."""
 
-        if not self.controls.permits(command):
-            raise CommandNotSentError("This change is not allowed for this device.")
-        type_value, payload = encode_cook_command(command, self.message_version)
         connection = self._connection
         if connection is None or not self.cook_commands_ready:
             raise CommandNotSentError("The Hub is not connected.")
-        await self._async_write(connection, type_value, payload, self.message_version)
+        type_value, payload = encode_cook_command(command, self.message_version)
+        await self._async_write(
+            connection, type_value, payload, self.message_version, command=command
+        )
         self.sent_cook_commands += 1
 
     async def async_request_cook_report(self) -> None:
@@ -502,19 +534,24 @@ class WeberCloudSession:
         type_value: int,
         payload: bytes,
         message_version: int,
+        *,
+        command: CookCommand | None = None,
     ) -> int:
         sequence = self._next_sequence()
+        frame = encode_routed_message(
+            self.cloud_client.config.device_id,
+            self.appliance_id,
+            sequence,
+            type_value,
+            payload,
+            message_version=message_version,
+        )
+        if command is not None:
+            if connection is not self._connection or not self.cook_commands_ready:
+                raise CommandNotSentError("The Hub is not connected.")
+            self.controls.authorize_send(command)
         try:
-            await connection.send(
-                encode_routed_message(
-                    self.cloud_client.config.device_id,
-                    self.appliance_id,
-                    sequence,
-                    type_value,
-                    payload,
-                    message_version=message_version,
-                )
-            )
+            await connection.send(frame)
         except Exception:
             self.last_failure_phase = "send"
             raise
@@ -617,6 +654,7 @@ class WeberCloudSession:
 
         while True:
             raw = await connection.recv()
+            received_at = asyncio.get_running_loop().time()
             if not isinstance(raw, bytes):
                 continue
             try:
@@ -642,7 +680,10 @@ class WeberCloudSession:
                 if read_refused:
                     self.program_read_error = parse_error_payload(message.payload)["error_type"]
                 # A read that no change asked for was sent before any waiting command.
-                earlier_read = read_refused and not self._read_for_change
+                earlier_read = read_refused and (
+                    self._read_for_change is None
+                    or self._read_for_change != self.controls.confirming_probe
+                )
                 if self.controls.receive_error(may_answer_read=earlier_read) or read_refused:
                     # Whoever sent the command was told. If a status read was refused
                     # instead of the target read, the next one is refused too.
@@ -662,6 +703,7 @@ class WeberCloudSession:
                     # The device names the version it wants in the refusal itself.
                     self._alternate_status_version = self.message_version
                     self.message_version = message.message_version
+                    self._withdraw_approval()
                     await self._async_subscribe(rounds=1)
                     # Refusals of the reads sent before this can still arrive.
                     self._reads_rejected = True
@@ -672,6 +714,7 @@ class WeberCloudSession:
                         self._alternate_status_version,
                         self.message_version,
                     )
+                    self._withdraw_approval()
                     self._subscribed = False
                 raise WeberCloudRequestRejected("The hub rejected the cloud request.")
             if message.type_value == ALERT_MESSAGE:
@@ -683,13 +726,17 @@ class WeberCloudSession:
                     message.message_version,
                     time.monotonic(),
                 )
-                await self._async_read_next_target()
+                self._publish_partial()
+                self._target_read_due = True
+                self._end_receive_window()
                 continue
             if message.type_value == CAPABILITIES_RESPONSE:
                 self.capabilities_received = True
-                self.controls.reported_limits = (
-                    parse_probe_limits(message.payload) or self.controls.reported_limits
-                )
+                limits = parse_probe_limits(message.payload)
+                if all(item.minimum_dc < item.maximum_dc for item in limits):
+                    # A clear answer without limits ends an unclear one and keeps the last range.
+                    limits = self._known_probe_limits = limits or self._known_probe_limits
+                self.controls.reported_limits = limits
                 self.controls.reported = parse_reported_controls(
                     message.payload, self.message_version
                 )
@@ -702,7 +749,12 @@ class WeberCloudSession:
                     LOGGER.debug("Ignored a malformed appliance status")
                     continue
                 appliance_status = parse_appliance_status_payload(message.payload)
-                self.controls.receive_settings(appliance_status)
+                # A partial reply can omit state. An ambiguous state cannot authorize a change.
+                states = fields.get(17, [])
+                if states and (len(states) != 1 or len(states[0]) != 1):
+                    self.controls.receive_settings({**appliance_status, "device_state": "unknown"})
+                else:
+                    self.controls.receive_settings(appliance_status)
                 # Preserve each reply's own fields before merging partial statuses.
                 connections = {}
                 for name, tag in (("cloud", 4), ("wifi", 15)):
@@ -773,6 +825,7 @@ class WeberCloudSession:
                         if key not in {"kind", "unparsed_tail_hex"} and value is not None
                     }
                 )
+                self._publish_partial()
                 if connections["cloud"] in ("connecting", "disconnected"):
                     self._hub_away = True
                 elif (self._hub_away or self._hub_silent) and connections["cloud"] == "connected":
@@ -790,25 +843,78 @@ class WeberCloudSession:
                     continue
                 # A device may reuse a sequence number. Only suppress an
                 # identical report carrying the same boot counter and uptime.
-                clocked = cook_status["boot_count"] is not None and bool(
-                    cook_status["time_since_boot_raw"]
+                clocked = (
+                    cook_status.get("control_evidence_valid") is not False
+                    and cook_status["boot_count"] is not None
+                    and bool(cook_status["time_since_boot_raw"])
                 )
-                if clocked and message == self._last_clocked_cook_report:
+                boot = cook_status["boot_count"]
+                uptime = cook_status["time_since_boot_raw"]
+                if (
+                    clocked
+                    and self._last_clocked_cook_report is not None
+                    and message == self._last_clocked_cook_report
+                ):
+                    if (boot, uptime) == self._last_cook_clock:
+                        self._late_clock = None
                     self.duplicate_cook_statuses += 1
                     continue
+                previous_clock = self._last_cook_clock
+                same_tick = clocked and previous_clock == (boot, uptime)
+                if same_tick:
+                    self._late_clock = None
+                readings_only = cook_status.get("control_evidence_valid") is False
+                if previous_clock is not None and not same_tick:
+                    if clocked and clock_is_newer(boot, uptime, *previous_clock):
+                        self._late_clock = None
+                        self._clock_readings_only = False
+                    else:
+                        self.controls.invalidate_report()
+                        self._clock_readings_only = True
+                        if not clocked:
+                            self._late_clock = None
+                            readings_only = True
+                        elif self._late_clock is None or not clock_is_newer(
+                            boot, uptime, *self._late_clock
+                        ):
+                            self._late_clock = (boot, uptime)
+                            self.ignored_messages += 1
+                            continue
+                        else:
+                            self._late_clock = (boot, uptime)
+                            readings_only = True
+                # Another answer on the same tick keeps readings alive, as some clocks may be
+                # coarse. For a command, the report is as old as its first copy.
+                evidence_at = self._last_clock_received_at if same_tick else received_at
+                readings_only |= self._clock_readings_only
+                if clocked and not readings_only:
+                    if previous_clock is not None and boot != previous_clock[0]:
+                        self._withdraw_approval()
+                        self._appliance_status.clear()
+                        self._partial_cook_status = None
+                        self._partial_cook_at = None
+                        self._unanswered.clear()
+                    self._last_cook_clock = (boot, uptime)
+                    self._last_clock_received_at = evidence_at
                 if message.message_version == self.message_version:
                     self._confirmed_status_version = self.message_version
+                    self._confirmed_read_version = self.message_version
                     # Keep the legacy fallback available for controllers
                     # whose higher paired version later rejects cloud reads.
                     if message.message_version <= MESSAGE_VERSION:
                         self._alternate_status_version = None
+                elif self._confirmed_status_version is not None:
+                    self._withdraw_approval()
                 self._expire_inherited_fuel()
-                received_at = time.monotonic()
                 self._program_version = min(message.message_version, NEWEST_PROGRAM_VERSION)
                 self._probe_targets.apply(
                     cook_status["probes"], self._program_version, cook_status["boot_count"]
                 )
-                await self._async_read_next_target()
+                self._partial_cook_status = cook_status
+                self._partial_cook_at = received_at
+                self.controls.receive_report(
+                    cook_status, received_at=evidence_at, readings_only=readings_only
+                )
                 if self._recovery_started_at is not None:
                     recovery_seconds = max(0.0, received_at - self._recovery_started_at)
                     self.last_recovery_seconds = recovery_seconds
@@ -817,8 +923,8 @@ class WeberCloudSession:
                     )
                     self._recovery_started_at = None
                 self._last_clocked_cook_report = message if clocked else None
-                self._cook_activity_at = asyncio.get_running_loop().time()
-                self._last_report_at = self._cook_activity_at
+                self._cook_activity_at = received_at
+                self._last_report_at = received_at
                 if self._reporting_since is None:
                     self._reporting_since = self._cook_activity_at
                 if self._fast_recovery_pending:
@@ -826,13 +932,34 @@ class WeberCloudSession:
                     self.fast_recoveries += 1
                 self._start_receive_window()
                 self._hub_silent = False
-                self.controls.receive_report(cook_status)
                 return {
                     **cook_status,
                     **{
                         key: value for key, value in self._appliance_status.items() if key != "kind"
                     },
                 }
+
+    def _publish_partial(self) -> None:
+        """Publish changes against the current cook without advancing its clock."""
+        if (
+            self.partial_callback is None
+            or self._partial_cook_status is None
+            or self._partial_cook_at is None
+            or asyncio.get_running_loop().time() - self._partial_cook_at >= CLOUD_READING_MAX_AGE
+        ):
+            return
+        status = dict(self._partial_cook_status)
+        probes = [dict(probe) for probe in status["probes"]]
+        self._probe_targets.refresh(probes)
+        status["probes"] = probes
+        status.update(
+            {key: value for key, value in self._appliance_status.items() if key != "kind"}
+        )
+        try:
+            self.partial_callback(status)
+        except Exception:
+            # An update that could not be published is not a socket failure.
+            LOGGER.exception("Could not publish a settings or target update")
 
     def _receive_alert(self, message: RoutedMessage) -> None:
         """Pass on an alert the device pushed, once."""
@@ -856,13 +983,22 @@ class WeberCloudSession:
 
         if (
             self._alternate_status_version is not None
-            and self._confirmed_status_version != self.message_version
+            and self._confirmed_read_version != self.message_version
         ):
             self.message_version, self._alternate_status_version = (
                 self._alternate_status_version,
                 self.message_version,
             )
+            self._withdraw_approval()
             self._subscribed = False
+
+    def _withdraw_approval(self) -> None:
+        """Start again without permission on this socket, and ask what is supported."""
+
+        self._confirmed_status_version = None
+        self.capabilities_received = False
+        self._capabilities_asked_again = False
+        self.controls.connection_closed()
 
     def _report_failure(self, exc: Exception, error_callback: ErrorCallback) -> None:
         if self._recovery_started_at is None:
@@ -883,6 +1019,9 @@ class WeberCloudSession:
 
         delay_index = 0
         recovered = False
+        use_status_for_partials = self.partial_callback is None
+        if use_status_for_partials:
+            self.partial_callback = status_callback
         try:
             while not self._closed:
                 # Preserve a wake request that arrives while network I/O is in
@@ -923,6 +1062,8 @@ class WeberCloudSession:
                     pass
         finally:
             await self.async_close()
+            if use_status_for_partials:
+                self.partial_callback = None
 
     async def _async_send_reads(self, send: Callable[[], Awaitable[None]]) -> None:
         window = asyncio.timeout(self.request_timeout)
@@ -982,6 +1123,11 @@ class WeberCloudSession:
                 except Exception as exc:
                     # A report that could not be published is not a socket failure.
                     self._report_failure(exc, error_callback)
+            if status is not None or self._target_read_due:
+                # A target read may block on the socket. Publish first and
+                # perform the read outside the receive deadline.
+                self._target_read_due = False
+                await self._async_send_reads(self._async_read_next_target)
             if loop.time() >= silent_at:
                 self._record_silence()
                 if (

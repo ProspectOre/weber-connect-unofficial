@@ -22,6 +22,7 @@ ACTIVE_COOK_MODES = {
     "warm",
     "pizza",
 }
+STOPPED_DEVICE_STATES = {"idle", "shutting_down", "off"}
 
 
 def _utc_now() -> str:
@@ -60,6 +61,7 @@ def normalize_state(
     """Return capability-driven appliance telemetry in an entity-friendly shape."""
 
     raw = status or {}
+    stopped = raw.get("device_state") in STOPPED_DEVICE_STATES
 
     # Show what the device displays in its own unit. Use the raw sensor reading
     # only if the device sends nothing meant for display.
@@ -102,10 +104,12 @@ def normalize_state(
         "grill_temperature": grill_temp,
         # A grill that reports no cook mode can still repeat its last target.
         "target_grill_temperature": (
-            _number(raw.get("target_cavity_temp_c")) if raw.get("cook_mode_value") != 0 else None
+            _number(raw.get("target_cavity_temp_c"))
+            if not stopped and raw.get("cook_mode_value") != 0
+            else None
         ),
         "heating_status": (
-            _text(raw.get("heating_status")) if raw.get("cook_mode_value") else None
+            _text(raw.get("heating_status")) if not stopped and raw.get("cook_mode_value") else None
         ),
         "cleaning_time_remaining": cleaning_time,
         "cook_mode": _text(raw.get("cook_mode")),
@@ -236,7 +240,7 @@ def normalize_state(
         for row in [
             *probes_by_number.values(),
             *timed_by_number.values(),
-            *timers_by_number.values(),
+            *(timers_by_number.values() if state["device_state"] in {None, "unknown"} else ()),
         ]
     ]
     burner_states = [row.get("state") for row in burners_by_number.values()]
@@ -261,10 +265,7 @@ def normalize_state(
         any(value not in (None, "UNKNOWN") for value in all_session_states)
         or any(value not in (None, "unknown") for value in burner_states)
         or state["cook_mode"] not in (None, "unknown")
-        or (
-            state["cook_mode"] == "unknown"
-            and state["device_state"] in {"idle", "shutting_down", "off"}
-        )
+        or (state["cook_mode"] == "unknown" and stopped)
     ):
         state["cooking"] = False
     else:
