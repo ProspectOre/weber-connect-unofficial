@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, suppress
 from enum import Enum
 from typing import Any, Protocol
 
@@ -68,6 +68,7 @@ TIMER_TOLERANCE_S = 5
 LIGHT_REFUSAL_WAIT = 2.0
 # How long a prepared shutdown, grill temperature or burner change can be confirmed.
 PREPARED_WINDOW = 60.0
+CHOICE_REVIEW_TIME = 2.0
 # How old a report may be when a grill temperature or burner change is sent.
 HEAT_REPORT_MAX_AGE = 2.0
 # Main and sear burners that report whether they sense a flame.
@@ -243,6 +244,7 @@ class CookControls:
         self.burner_override = False
         # What each confirm button would send, and until when.
         self._prepared: dict[type[CookCommand], tuple[Any, float]] = {}
+        self._review_until: dict[type[CookCommand], float] = {}
         self.confirmed_changes = 0
         self.unconfirmed_changes = 0
         self.unsent_changes = 0
@@ -252,6 +254,15 @@ class CookControls:
         """Whether a change is running, so that other reads can wait for it."""
 
         return self._lock.locked()
+
+    @asynccontextmanager
+    async def _change_slot(self, *, shutdown: bool = False) -> AsyncIterator[None]:
+        """Acquire without queuing. A busy refusal must not consume a choice."""
+
+        if self.changing:
+            raise CookControlError("shutdown_busy" if shutdown else "change_busy")
+        async with self._lock:
+            yield
 
     # Called by the connection that receives the Hub's messages.
 
@@ -421,7 +432,7 @@ class CookControls:
     async def async_set_probe_target(self, slot: int, celsius: float) -> None:
         """Replace a probe's simple target with one temperature."""
 
-        async with self._lock:
+        async with self._change_slot():
             probe = _row((await self._async_current_report())["probes"], slot)
             number = str(slot + 1)
             limits = self.limits(slot)
@@ -461,7 +472,7 @@ class CookControls:
     async def async_clear_probe_target(self, slot: int) -> None:
         """Remove a probe's simple target, if it has one."""
 
-        async with self._lock:
+        async with self._change_slot():
             await self._async_remove_target(
                 _row((await self._async_current_report())["probes"], slot), slot
             )
@@ -469,7 +480,7 @@ class CookControls:
     async def async_start_timer(self, slot: int, minutes: int) -> None:
         """Start a timer that is idle or finished."""
 
-        async with self._lock:
+        async with self._change_slot():
             state = _timer_state(await self._async_current_report(), slot)
             if state in ACTIVE_SESSION_STATES:
                 raise CookControlError("timer_running", number=str(slot + 1))
@@ -494,7 +505,7 @@ class CookControls:
         def is_free(report: CookReport) -> bool:
             return _timer_state(report, slot) in FREE_SESSION_STATES
 
-        async with self._lock:
+        async with self._change_slot():
             report = await self._async_current_report()
             if is_free(report):
                 return
@@ -526,7 +537,7 @@ class CookControls:
     async def async_toggle_light(self) -> None:
         """Switch the knob lights over. No report shows whether that worked."""
 
-        async with self._lock:
+        async with self._change_slot():
             await self._async_current_report()
             if not self.permits(ToggleLight()):
                 raise CookControlError("light_not_supported")
@@ -544,7 +555,12 @@ class CookControls:
     def _prepare(self, command: type[CookCommand], value: Any = None) -> None:
         """Remember one risky change for a short time. This sends nothing."""
 
-        self._prepared[command] = (value, asyncio.get_running_loop().time() + PREPARED_WINDOW)
+        now = asyncio.get_running_loop().time()
+        if self._is_prepared(command) and self._prepared[command][0] != value:
+            self._review_until[command] = now + CHOICE_REVIEW_TIME
+        else:
+            self._review_until.pop(command, None)
+        self._prepared[command] = (value, now + PREPARED_WINDOW)
 
     def _is_prepared(self, command: type[CookCommand]) -> bool:
         expires = self._prepared.get(command, (None, 0.0))[1]
@@ -553,6 +569,8 @@ class CookControls:
     def _take_prepared(self, command: type[CookCommand]) -> tuple[Any, float]:
         """Return a prepared change, which can be used only once."""
 
+        if asyncio.get_running_loop().time() < self._review_until.get(command, 0.0):
+            raise CookControlError("choice_changed")
         return self._prepared.pop(command, (None, 0.0))
 
     def prepare_grill_temperature(self, celsius: float) -> None:
@@ -571,21 +589,20 @@ class CookControls:
     async def async_confirm_grill_temperature(self) -> None:
         """Send the prepared temperature to a grill that is cooking in grill mode."""
 
-        celsius, expires = self._take_prepared(SetGrillTemperature)
-        limits = self.grill_limits()
-        if self.access is not ControlAccess.GRILL or limits is None:
-            raise CookControlError("grill_temperature_not_supported")
+        async with self._change_slot():
+            celsius, expires = self._take_prepared(SetGrillTemperature)
+            limits = self.grill_limits()
+            if self.access is not ControlAccess.GRILL or limits is None:
+                raise CookControlError("grill_temperature_not_supported")
 
-        def target_is_set(report: CookReport) -> bool:
-            target = report.get("target_cavity_temp_c")
-            return (
-                report.get("cook_mode") == "grill"
-                and target is not None
-                and round(target * 10) == target_dc
-            )
+            def target_is_set(report: CookReport) -> bool:
+                target = report.get("target_cavity_temp_c")
+                return (
+                    report.get("cook_mode") == "grill"
+                    and target is not None
+                    and round(target * 10) == target_dc
+                )
 
-        async with self._lock:
-            # Another change may have held this one up.
             if asyncio.get_running_loop().time() >= expires:
                 raise CookControlError("grill_temperature_not_prepared")
             target_dc = round(celsius * 10) if math.isfinite(celsius) else MAX_GRILL_DC + 1
@@ -614,15 +631,14 @@ class CookControls:
     async def async_confirm_burner_level(self) -> None:
         """Send the prepared burner change, if every main burner's state is clear."""
 
-        prepared, expires = self._take_prepared(SetBurners)
-        if not self.burners_supported:
-            raise CookControlError("burner_not_supported")
-        async with self._lock:
-            # Another change may have held this one up.
+        async with self._change_slot():
+            prepared, expires = self._take_prepared(SetBurners)
+            if not self.burners_supported:
+                raise CookControlError("burner_not_supported")
             if asyncio.get_running_loop().time() >= expires:
                 raise CookControlError("burner_not_prepared")
             index, level = prepared
-            report, active = await self._async_new_cook_report()
+            report, active = await self._async_new_cook_report(unclear="burner_unclear")
             reported = self.burners_for_report(report) or []
             if not active or not 0 <= index < len(reported):
                 raise CookControlError("burner_unclear")
@@ -664,11 +680,10 @@ class CookControls:
     async def async_shut_down(self) -> None:
         """End the cook, if this was prepared and the grill says it is cooking."""
 
-        _nothing, expires = self._take_prepared(ShutDown)
-        if self.access is not ControlAccess.GRILL or not self.reported.shutdown:
-            raise CookControlError("shutdown_not_supported")
-        async with self._lock:
-            # Another change may have held this one up.
+        async with self._change_slot(shutdown=True):
+            _nothing, expires = self._take_prepared(ShutDown)
+            if self.access is not ControlAccess.GRILL or not self.reported.shutdown:
+                raise CookControlError("shutdown_not_supported")
             if asyncio.get_running_loop().time() >= expires:
                 raise CookControlError("shutdown_not_prepared")
             status = await self._async_current_report(
@@ -703,7 +718,7 @@ class CookControls:
         return report, status["device_state"] == "active"
 
     async def _async_set(self, key: str, value: str, command: CookCommand) -> None:
-        async with self._lock:
+        async with self._change_slot():
             settings = await self._async_current_report(
                 Source.SETTINGS,
                 lambda report: report[key] is not None,

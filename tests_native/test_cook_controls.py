@@ -710,8 +710,11 @@ def test_changes_run_one_at_a_time():
             controls.async_set_probe_target(0, 60),
             return_exceptions=True,
         )
-        assert results[0] is None and results[2] is None
-        assert isinstance(results[1], CookControlError)
+        assert results[0] is None
+        for error in results[1:]:
+            assert isinstance(error, CookControlError) and error.reason == "change_busy"
+        assert kinds(hub) == [0x02]
+        await controls.async_set_probe_target(0, 60)
 
     simulate(hub, scenario)
     assert kinds(hub) == [0x02, 0x04, 0x01]
@@ -1400,13 +1403,12 @@ def test_a_confirmation_that_waited_too_long_is_not_sent():
         controls.prepare_burner_level(0, 6)
         controls.prepare_shutdown()
         async with controls._lock:
-            waiting = [
-                asyncio.create_task(controls.async_confirm_burner_level()),
-                asyncio.create_task(controls.async_shut_down()),
-            ]
+            await refused(controls.async_confirm_burner_level(), "change_busy")
+            await refused(controls.async_shut_down(), "shutdown_busy")
+            assert controls.prepared_burner_level(0) == 6 and controls.shutdown_prepared
             await asyncio.sleep(60)
-        await refused(waiting[0], "burner_not_prepared")
-        await refused(waiting[1], "shutdown_not_prepared")
+        await refused(controls.async_confirm_burner_level(), "burner_not_prepared")
+        await refused(controls.async_shut_down(), "shutdown_not_prepared")
 
     simulate(hub, scenario, **OVERRIDE)
     assert hub.commands == []
@@ -1716,18 +1718,18 @@ async def test_the_shutdown_switch_shows_while_a_shutdown_can_be_confirmed(hass)
         assert hass.states.get(switch).state == "off"
         await refused()
 
-        # Once confirmed, it can't be taken back, even while the change waits its turn.
+        # Busy refusals leave the choice available for a deliberate retry.
         await turn("on")
         controls = entry.runtime_data.coordinator.cloud_session.controls
         async with controls._lock:
-            press = hass.async_create_task(
-                hass.services.async_call("button", "press", {"entity_id": confirm}, blocking=True)
-            )
-            await asyncio.sleep(0.05)
-            assert not press.done()
-            assert hass.states.get(switch).state == "off"
+            with pytest.raises(HomeAssistantError, match="at the grill"):
+                await hass.services.async_call(
+                    "button", "press", {"entity_id": confirm}, blocking=True
+                )
+            assert hass.states.get(switch).state == "on"
             assert hub.commands == []
-        await press
+        await hass.services.async_call("button", "press", {"entity_id": confirm}, blocking=True)
+        assert hass.states.get(switch).state == "off"
         assert [command for command, _payload in hub.commands] == [0x0C]
         assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -1838,6 +1840,10 @@ async def test_home_assistant_entities_control_the_simulated_grill(hass):
         assert to_confirm() == ["unknown", "0", "unknown"]
         await call("number", "set_value", "burner_1_set_level", value=6)
         assert (to_confirm(), len(hub.commands)) == (["6", "unknown", "unknown"], sent)
+        with pytest.raises(HomeAssistantError, match="choice changed"):
+            await call("button", "press", "confirm_burner")
+        assert (to_confirm(), len(hub.commands)) == (["6", "unknown", "unknown"], sent)
+        await asyncio.sleep(2)
         await call("button", "press", "confirm_burner")
         assert (to_confirm(), levels()) == (["unknown"] * 3, ["6", "5", "0"])
 

@@ -133,9 +133,8 @@ class WeberConfirmButton(WeberGrillButton):
     """Send the change that was chosen a moment ago."""
 
     async def _async_confirm(self, change: Awaitable[None]) -> None:
-        # This runs until the change first has to wait, and by then the choice is used up.
+        # Start before refreshing so the entities show whether the choice was used.
         sending = self.hass.async_create_task(self._async_control(change), eager_start=True)
-        # Clear it now, because it can no longer be taken back.
         self.coordinator.async_update_listeners()
         await sending
 
