@@ -41,7 +41,7 @@ from .cook_commands import (
     valid_display_name,
 )
 from .options import ControlAccess
-from .saber_frames import BURNER_TYPES, DISPLAY_CONTENT
+from .saber_frames import DISPLAY_CONTENT
 from .state import ACTIVE_SESSION_STATES
 
 # Used when the controller reports no limits: 60 to 220 °F, rounded outward so
@@ -73,8 +73,6 @@ HEAT_REPORT_MAX_AGE = 2.0
 # Main and sear burners that report whether they sense a flame.
 MAIN_BURNER_TYPES = frozenset({9, 10, 11, 12})
 BROILER_TYPES = frozenset({13, 14})
-MAIN_BURNERS = frozenset(BURNER_TYPES[value] for value in MAIN_BURNER_TYPES)
-BROILERS = frozenset(BURNER_TYPES[value] for value in BROILER_TYPES)
 STOPPED_DEVICE_STATES = frozenset({"idle", "shutting_down", "off"})
 
 CookReport = dict[str, Any]
@@ -160,10 +158,12 @@ def _is_lit(burner: dict[str, Any]) -> bool:
 
 
 def _is_off(burner: dict[str, Any]) -> bool:
-    return burner["state"] == "off" and burner["flame_sensed"] is not True
+    return burner["state"] == "off" and burner["flame_sensed"] is False
 
 
-def main_burners(report: CookReport) -> list[dict[str, Any]] | None:
+def main_burners(
+    report: CookReport, inventory: tuple[tuple[int, int], ...]
+) -> list[dict[str, Any]] | None:
     """Return every main burner, or None unless the report is clear about all of them.
 
     The levels of all main burners are sent together, so one unclear burner
@@ -171,6 +171,14 @@ def main_burners(report: CookReport) -> list[dict[str, Any]] | None:
     """
 
     rows = report.get("burners", [])
+    observed = sorted(
+        (row["index"], row["type_value"])
+        for row in rows
+        if type(row["index"]) is int and type(row["type_value"]) is int
+    )
+    if not inventory or observed != list(inventory) or len(rows) != len(inventory):
+        return None
+    rows = sorted(rows, key=lambda row: row["index"])
     burners = [row for row in rows if row["type_value"] in MAIN_BURNER_TYPES]
     broilers = [row for row in rows if row["type_value"] in BROILER_TYPES]
     clear = (
@@ -332,8 +340,8 @@ class CookControls:
                     and report.get("cook_mode") == "grill"
                     and report.get("target_cavity_temp_c") is not None
                 )
-            case SetBurners(burners):
-                return self.burners_supported and self._changes_one_lit_burner(burners)
+            case SetBurners(burners, index, level):
+                return self.burners_supported and self._changes_one_lit_burner(burners, index, level)
         return True
 
     @property
@@ -344,18 +352,30 @@ class CookControls:
             self.access is ControlAccess.GRILL
             and self.burner_override
             and self.reported.smart_valves
+            and bool(self.reported.burner_inventory)
         )
 
     def _report_is_recent(self) -> bool:
         return asyncio.get_running_loop().time() - self._report_at <= HEAT_REPORT_MAX_AGE
 
-    def _changes_one_lit_burner(self, wanted: tuple[BurnerSetting, ...]) -> bool:
+    def burners_for_report(self, report: CookReport) -> list[dict[str, Any]] | None:
+        """Require the complete inventory reported by the controller."""
+        return main_burners(report, self.reported.burner_inventory)
+
+    @property
+    def current_burners(self) -> list[dict[str, Any]] | None:
+        """Return the current complete burner inventory when its state is clear."""
+        return self.burners_for_report(self._report or {})
+
+    def _changes_one_lit_burner(
+        self, wanted: tuple[BurnerSetting, ...], expected_index: int, level: int
+    ) -> bool:
         """Whether a new report shows that this opens no burner and leaves one lit."""
 
         report = self._report
         if report is None or not self._report_is_recent() or report["cook_mode"] != "manual":
             return False
-        burners = main_burners(report)
+        burners = self.burners_for_report(report)
         if burners is None or len(burners) != len(wanted):
             return False
         changed = [
@@ -366,7 +386,14 @@ class CookControls:
         if len(changed) != 1 or not any(new.is_on for new in wanted):
             return False
         now, new = changed[0]
-        return now.is_on and not now.locked and (now.index, now.locked) == (new.index, new.locked)
+        return (
+            now.index == expected_index
+            and new.is_on == (level > 0)
+            and new.intensity == (burner_intensity(level) if level else 0)
+            and now.is_on
+            and not now.locked
+            and (now.index, now.locked) == (new.index, new.locked)
+        )
 
     # Called by entities.
 
@@ -596,7 +623,7 @@ class CookControls:
                 raise CookControlError("burner_not_prepared")
             index, level = prepared
             report, active = await self._async_new_cook_report()
-            reported = main_burners(report) or []
+            reported = self.burners_for_report(report) or []
             if not active or not 0 <= index < len(reported):
                 raise CookControlError("burner_unclear")
             burners = _burner_settings(reported)
@@ -607,14 +634,14 @@ class CookControls:
             if wanted[index] == (level > 0, level):
                 raise CookControlError("burner_already_set", number=str(index + 1))
             wanted[index] = (level > 0, level)
-            command = SetBurners((*burners[:index], changed, *burners[index + 1 :]))
+            command = SetBurners((*burners[:index], changed, *burners[index + 1 :]), index, level)
             if not self.permits(command):
                 raise CookControlError("burner_unclear")
 
             def burners_are_set(report: CookReport) -> bool:
                 # Every burner was sent, so check every flame and level. A lit burner
                 # without a flame may be letting gas out.
-                return _burner_levels(main_burners(report) or []) == wanted
+                return _burner_levels(self.burners_for_report(report) or []) == wanted
 
             await self._async_change(burners_are_set, command, failure="burner_not_confirmed")
 

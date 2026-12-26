@@ -922,7 +922,7 @@ COMMANDS = (
     SetDisplayContent(1),
     ToggleLight(),
     SetGrillTemperature(1500),
-    SetBurners((BurnerSetting(0, True, 141, False),)),
+    SetBurners((BurnerSetting(0, True, 141, False),), chosen_index=0, chosen_level=6),
     ShutDown(),
 )
 
@@ -1351,7 +1351,9 @@ def test_the_connection_itself_refuses_a_stale_or_unsafe_burner_command():
     async def scenario(session):
         await session.controls._async_current_report()
         permits = session.controls.permits
-        assert permits(SetBurners((lit, sear, closed)))
+        assert permits(SetBurners((lit, sear, closed), chosen_index=0, chosen_level=6))
+        assert not permits(SetBurners((lit, sear, closed), chosen_index=1, chosen_level=6))
+        assert not permits(SetBurners((lit, sear, closed), chosen_index=0, chosen_level=7))
         for unsafe in (
             (lit, sear),
             (now, sear, closed),  # Changes nothing.
@@ -1361,11 +1363,11 @@ def test_the_connection_itself_refuses_a_stale_or_unsafe_burner_command():
             (BurnerSetting(0, True, 141, True), sear, closed),  # Locks it.
             (BurnerSetting(1, True, 141, False), sear, closed),  # Names another.
         ):
-            assert not permits(SetBurners(unsafe))
+            assert not permits(SetBurners(unsafe, chosen_index=0, chosen_level=6))
         await asyncio.sleep(3)
-        assert not permits(SetBurners((lit, sear, closed)))
+        assert not permits(SetBurners((lit, sear, closed), chosen_index=0, chosen_level=6))
         session.controls.connection_closed()
-        assert not permits(SetBurners((lit, sear, closed)))
+        assert not permits(SetBurners((lit, sear, closed), chosen_index=0, chosen_level=6))
 
     simulate(hub, scenario, **OVERRIDE)
     assert hub.commands == []

@@ -3,11 +3,13 @@
 import pytest
 
 from custom_components.weber_connect.capabilities import (
+    ReportedControls,
     TemperatureLimits,
     parse_capabilities,
     parse_probe_limits,
     parse_reported_controls,
 )
+from custom_components.weber_connect.cook_controls import CookControls, _is_off, main_burners
 from custom_components.weber_connect.saber_frames import parse_cook_session_status_payload
 from tests_native.test_cloud_socket import tlv
 from tests_native.test_cook_controls import capabilities
@@ -40,6 +42,64 @@ def test_bad_grill_limits_do_not_grant_control(suffix):
     record = tlv(1, (900).to_bytes(2, "little")) + tlv(2, (3000).to_bytes(2, "little"))
     controls = parse_reported_controls(capabilities(grill_limits=()) + tlv(14, record + suffix), 11)
     assert controls.grill_limits == ()
+
+
+def test_unknown_flame_is_not_off():
+    assert not _is_off({"state": "off", "flame_sensed": None})
+
+
+def test_missing_burner_inventory_never_authorizes_a_partial_report():
+    report = {
+        "burners": [
+            {
+                "index": 0,
+                "type_value": 10,
+                "state": "on",
+                "flame_sensed": True,
+                "locked": False,
+                "target_intensity_raw": 113,
+            }
+        ]
+    }
+    assert main_burners(report, ()) is None
+    assert main_burners(report, ((0, 10), (1, 12))) is None
+    assert main_burners(report, ((0, 12),)) is None
+    assert main_burners(report, ((0, 10),)) == report["burners"]
+
+
+def test_inventory_cannot_change_type_or_omit_a_burner():
+    controls = CookControls(None)  # type: ignore[arg-type]
+    controls.reported = ReportedControls(burner_inventory=((0, 10), (1, 12)))
+    report = {
+        "burners": [
+            {
+                "index": 0,
+                "type_value": 10,
+                "state": "on",
+                "flame_sensed": True,
+                "locked": False,
+                "target_intensity_raw": 113,
+            },
+            {
+                "index": 1,
+                "type_value": 12,
+                "state": "off",
+                "flame_sensed": False,
+                "locked": False,
+                "target_intensity_raw": 0,
+            },
+        ]
+    }
+    assert controls.burners_for_report(report) == report["burners"]
+    swapped = {"burners": [dict(row) for row in report["burners"]]}
+    swapped["burners"][1]["type_value"] = 10
+    assert controls.burners_for_report(swapped) is None
+    assert controls.burners_for_report({"burners": report["burners"][:1]}) is None
+    swapped["burners"][1]["index"] = 0
+    assert main_burners(swapped, ((0, 10), (1, 12))) is None
+    swapped["burners"][1]["index"] = 1
+    swapped["burners"][1]["type_value"] = 5
+    assert main_burners(swapped, ((0, 10), (1, 12))) is None
 
 
 @pytest.mark.parametrize("tag", [6, 7])
