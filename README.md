@@ -20,8 +20,9 @@ The release checks for 3.3.0, the control tests for 3.4.0rc1 and a pairing test 
 but 3 of 10 probe targets did not start. On 3.4.0b9 timers worked and 19 of 20 probe targets
 were confirmed, but the Hub took no commands for minutes at a time. 3.4.0b10 checks for
 that before it changes a timer, probe target, setting or light, but not before grill, burner and
-shutdown commands. The check has only been tested in simulation and can miss a Hub that takes no
-commands. Other models are still being tested. See
+shutdown commands. On 3.4.0b10 timers worked and all 30 probe targets were confirmed. The Hub always
+answered in time, so refusing a change has only been tested in simulation. The check can also miss
+a Hub that takes no commands. Other models are still being tested. See
 [all published releases](https://github.com/ProspectOre/weber-connect-unofficial/releases)
 and the [tested models and firmware](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/product-compatibility.md).
 

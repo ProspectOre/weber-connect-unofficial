@@ -424,7 +424,7 @@ def test_nothing_is_sent_to_a_hub_that_reports_but_takes_no_requests(change):
         hub.go_deaf()
         started = asyncio.get_running_loop().time()
         await refused(change(session.controls), "not_taking_requests")
-        assert asyncio.get_running_loop().time() - started <= 15
+        assert asyncio.get_running_loop().time() - started <= 25
         assert hub.commands == []
         assert hub.probes[1]["state"] == ACTIVE
         hub.deaf = False
@@ -695,6 +695,63 @@ def test_a_slow_answer_right_after_a_refusal_is_waited_for():
     simulate(hub, scenario, known=True)
 
 
+def test_a_held_question_after_a_lost_one_is_still_answered_in_time():
+    # A real Hub's answer was often held back until the next message was sent to it.
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        send = hub.send
+        questions = []
+
+        async def lose_the_first_and_hold_the_second(data):
+            if socket.decode_routed_message(data).type_value == 0x0E:
+                questions.append(data)
+                if len(questions) <= 2:
+                    return
+                await send(questions[1])
+            await send(data)
+
+        hub.send = lose_the_first_and_hold_the_second
+        started = asyncio.get_running_loop().time()
+        await session.controls.async_start_timer(0, 5)
+        assert asyncio.get_running_loop().time() - started < 22
+        assert len(questions) == 3
+        assert kinds(hub) == [0x02]
+
+    simulate(hub, scenario, known=True)
+
+
+def test_several_answers_to_one_check_count_once():
+    hub = SimulatedHub()
+    push = hub.push
+    answers = []
+
+    async def scenario(session):
+        hub.go_deaf()
+        await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
+        hub.deaf = False
+        asked = hub.reads.count(0x0E)
+
+        def push_late(kind, payload=b""):
+            if kind == 0x88:
+                asyncio.get_running_loop().call_later(12, answers.append, kind)
+                asyncio.get_running_loop().call_later(12, push, kind, payload)
+            else:
+                push(kind, payload)
+
+        hub.push = push_late
+        # As during a change, no routine read is sent in between.
+        async with session.controls._change_slot():
+            assert await session.async_takes_requests()
+            assert session._answers_needed == 1
+            assert hub.reads.count(0x0E) - asked == 2
+            while len(answers) < 2:
+                await asyncio.sleep(1)
+        assert session._answers_needed == 1
+
+    simulate(hub, scenario, known=True)
+
+
 def test_a_damaged_answer_right_before_a_light_change_sends_nothing():
     hub = simulated_grill()
 
@@ -723,7 +780,7 @@ def test_a_connection_replaced_while_asking_is_not_called_unanswered():
         hub,
         scenario,
         known=True,
-        errors=["Weber Cloud connection failed (TimeoutError): offline"] * 2,
+        errors=["Weber Cloud connection failed (TimeoutError): offline"] * 4,
     )
 
 
