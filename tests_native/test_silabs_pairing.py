@@ -484,6 +484,13 @@ async def test_damaged_capabilities_stop_pairing_with_a_reason_that_can_be_shown
         await pairing.async_pair_exchange(
             peer, SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
         )
+    peer = Peer()
+    result = await pairing.async_pair_exchange(
+        peer, SiLabsExchange(COMPANION_ID, "HA", SiLabsSigningKeys.generate())
+    )
+    peer.capabilities = damaged
+    with pytest.raises(SiLabsSecurityError, match="Appliance capabilities contain"):
+        await pairing.async_resume_exchange(peer, result.credentials)
 
 
 async def test_stored_pairing_requires_authenticated_greeting() -> None:

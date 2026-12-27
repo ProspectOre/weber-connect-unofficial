@@ -409,6 +409,31 @@ def test_a_target_starts_only_once_the_hub_has_stored_it(version, delay):
     simulate(hub, scenario)
 
 
+def test_a_target_stored_too_late_is_reported_and_can_be_set_again_or_cleared():
+    """The start is ignored, which leaves a stored target that never runs."""
+
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        controls = session.controls
+        for changes in range(2):
+            hub.store_delay = 20
+            await refused(controls.async_set_probe_target(0, 60), "not_confirmed")
+            assert kinds(hub) == [0x04, 0x01]
+            assert hub.probes[0]["state"] == READY
+            hub.store_delay = 0.2
+            if changes:
+                await controls.async_clear_probe_target(0)
+                assert hub.probes[0]["state"] == PROBED
+            else:
+                await controls.async_set_probe_target(0, 70)
+                assert hub.probes[0]["state"] == ACTIVE
+                await controls.async_clear_probe_target(0)
+            hub.commands.clear()
+
+    simulate(hub, scenario)
+
+
 def test_a_device_that_never_reports_a_stored_plan_is_still_started():
     hub = SimulatedHub()
     hub.reports_stored_plan = False
@@ -417,6 +442,46 @@ def test_a_device_that_never_reports_a_stored_plan_is_still_started():
         started = asyncio.get_running_loop().time()
         await session.controls.async_set_probe_target(0, 60)
         assert 15 <= asyncio.get_running_loop().time() - started < 20
+        assert kinds(hub) == [0x04, 0x01]
+
+    simulate(hub, scenario)
+
+
+def test_a_stored_plan_reported_as_primed_is_started_after_the_wait():
+    hub = SimulatedHub()
+    store = hub.store
+
+    def primed(slot, *plan) -> None:
+        store(slot, *plan)
+        hub.probes[slot]["state"] = 3
+
+    hub.store = primed
+
+    async def scenario(session):
+        await session.controls.async_set_probe_target(0, 60)
+        assert kinds(hub) == [0x04, 0x01]
+
+    simulate(hub, scenario)
+
+
+def test_one_lost_report_does_not_use_up_the_wait_for_the_stored_plan():
+    """The connection asks again by itself when a report is lost."""
+
+    hub = SimulatedHub()
+    apply = hub.apply
+
+    def lose_the_next_report(kind, payload) -> None:
+        apply(kind, payload)
+        if kind == 0x04:
+            hub.ignored.add(0x05)
+            asyncio.get_running_loop().call_later(5, hub.ignored.clear)
+
+    hub.apply = lose_the_next_report
+
+    async def scenario(session):
+        started = asyncio.get_running_loop().time()
+        await session.controls.async_set_probe_target(0, 60)
+        assert 10 <= asyncio.get_running_loop().time() - started < 14
         assert kinds(hub) == [0x04, 0x01]
 
     simulate(hub, scenario)

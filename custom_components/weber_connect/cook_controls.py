@@ -602,7 +602,10 @@ class CookControls:
         return (
             (
                 probe.get("state") in FREE_SESSION_STATES
-                or (isinstance(command, StartProbeTarget) and self._plan_is_stored(command))
+                or (
+                    isinstance(command, StartProbeTarget)
+                    and self._plan_is_stored(command, {"READY", "PRIMED"})
+                )
             )
             and limits is not None
             and limits.minimum_dc <= command.target_dc <= limits.maximum_dc
@@ -611,13 +614,13 @@ class CookControls:
             and not self._link.target_unreadable(command.slot)
         )
 
-    def _plan_is_stored(self, command: StartProbeTarget) -> bool:
-        """Whether the latest report shows this plan waiting to be started."""
+    def _plan_is_stored(self, command: StartProbeTarget, states: set[str]) -> bool:
+        """Whether the latest report shows this plan in one of these states."""
         if self._report is None or not self._report_valid:
             return False
         probe = _row(self._report["probes"], command.slot)
         return (
-            probe.get("state") == "READY"
+            probe.get("state") in states
             and _is_simple_target(probe)
             and probe["plan_id"] == command.plan_id
         )
@@ -625,7 +628,11 @@ class CookControls:
     async def _async_wait_for_plan(
         self, command: StartProbeTarget, finished: asyncio.Future[bool]
     ) -> None:
-        """Read reports until one shows the stored plan, for a limited time."""
+        """Read reports until one shows the stored plan, for a limited time.
+
+        No device has been seen to report a stored plan as primed, so that state does not
+        end the wait early, but it does not stop the start afterwards.
+        """
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + PLAN_STORED_TIMEOUT
@@ -635,7 +642,7 @@ class CookControls:
             with suppress(TimeoutError):
                 async with asyncio.timeout_at(deadline):
                     await self._answered.wait()
-            if finished.done() or self._plan_is_stored(command):
+            if finished.done() or self._plan_is_stored(command, {"READY"}):
                 return
             await asyncio.wait({finished}, timeout=PLAN_READ_INTERVAL)
 
