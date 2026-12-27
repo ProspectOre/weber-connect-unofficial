@@ -45,3 +45,29 @@ Assistant. They may be outdoors, on a phone and near a fire. It should feel calm
 
 - 24 December 2026: read-only is the default. Burner controls ship in the beta behind an
   extreme override with warnings. There is no control that lights a grill.
+
+## Choices made while building
+
+Made during the work, not decided in advance by the owner. Change one here when it changes in
+the integration. The other options that were considered follow each choice.
+
+3.4.0b9, December 2026:
+
+- While a burner that lists no levels is lit, every burner change is refused, because its level
+  is unknown. *Or: allow only turning other burners off, or hide all burner controls.*
+- That burner gets no level control. *Or: show it as unavailable, or offer only "off".*
+- A Bluetooth error gives fixed advice, worded by whether an adapter can see the device. It
+  names no adapter or proxy. *Or: keep Home Assistant's text with the names removed, or use one
+  message for everything.*
+- A cloud error says to check Home Assistant's internet connection, with no technical name.
+  *Or: show the type of error.*
+- After a grill restarts, its optional controls are unavailable until it says what it supports.
+  It is asked again with gaps that grow to five minutes. *Or: leave the controls on, or ask at
+  a fixed pace.*
+- The last 256 alerts are remembered for a minute, to leave out repeats. No alert is dropped,
+  but one may show twice in a flood. *Or: limit how many are shown.*
+- Setting a probe target waits up to 15 seconds for the device to store it, shows no progress,
+  then starts it once. *Or: show "starting", give up without starting it, or send the start
+  twice.*
+- An unreadable reply during pairing is ignored while waiting goes on. *Or: say so at once and
+  offer to try again.*
