@@ -7,7 +7,8 @@
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "All physical checks remain open. This build has only been exercised with simulations."
+    "The Hub test in the readiness page FAILED on a Connect Hub on 26 December 2026, on this runtime. 32 changes were confirmed and 4 were refused although the Hub was answering, so the run stopped after 11 of 30 probe targets.",
+    "No light, grill temperature, shutdown or burner control has been tested on a real grill."
   ],
   "instructions": "docs/validation/3.4.0b11-readiness.md",
   "product_matrix": "docs/product-compatibility.md"

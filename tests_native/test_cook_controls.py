@@ -1588,6 +1588,111 @@ def test_a_slow_hub_confirms_every_change_and_loses_no_message():
     simulate(hub, scenario)
 
 
+class HoldingHub(SimulatedHub):
+    """A Hub that is always some messages behind: each one it is sent releases an older one.
+
+    A real Hub did this. Questions sent alone each drew the answer to an earlier message, and
+    the next three messages released three answers together.
+    """
+
+    def __init__(self, behind: int) -> None:
+        super().__init__()
+        self.behind = behind
+        self.delay = 0.2
+        self.held: list[bytes] = []
+        self.releasing: set[asyncio.Future[None]] = set()
+
+    async def send(self, data: bytes) -> None:
+        self.held.append(data)
+        if len(self.held) > self.behind:
+            asyncio.get_running_loop().call_later(self.delay, self.release, self.held.pop(0))
+
+    def release(self, data: bytes) -> None:
+        self.releasing.add(task := asyncio.ensure_future(super().send(data)))
+        task.add_done_callback(self.releasing.discard)
+
+    def apply(self, kind: int, payload: bytes) -> None:
+        super().apply(kind, payload)
+        self.report()  # A real Hub reports a change without being asked.
+
+
+def test_the_holding_hub_answers_as_the_real_one_was_recorded():
+    hub = HoldingHub(3)
+
+    async def send(*kinds):
+        for kind in kinds:
+            await hub.send(socket.encode_routed_message(DEVICE_ID, APPLIANCE_ID, 1, kind, b""))
+        await asyncio.sleep(1)
+        frames = [hub.frames.get_nowait() for _ in range(hub.frames.qsize())]
+        return [socket.decode_routed_message(frame).type_value for frame in frames]
+
+    async def main():
+        assert await send(0x05, 0x05, 0x05) == []
+        for _question in range(3):
+            assert await send(0x0E) == [0x80]
+        assert await send(0x05, 0x05, 0x05) == [0x88, 0x88, 0x88]
+
+    with asyncio.Runner(loop_factory=_VirtualLoop) as runner:
+        runner.run(main())
+
+
+def test_a_question_behind_three_other_messages_is_answered():
+    # A real Hub that was reading and answering was refused like this on 3.4.0b11.
+    hub = HoldingHub(3)
+
+    async def scenario(session):
+        await asyncio.sleep(65)
+        read = socket.encode_routed_message(DEVICE_ID, APPLIANCE_ID, 1, 0x05, b"")
+        hub.held = [read] * 3
+        # Each reply comes a little sooner, so no routine read falls due in between.
+        for after, delay in ((5, 0.15), (15, 0.1)):
+            asyncio.get_running_loop().call_later(after, setattr, hub, "delay", delay)
+        async with session.controls._change_slot():
+            assert await session.async_takes_requests()
+
+    simulate(hub, scenario, known=True)
+
+
+def test_no_read_is_sent_to_move_messages_without_a_connection():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        connection, session._connection = session._connection, None
+        reads = len(hub.reads)
+        async with session.keep_messages_moving():
+            session._answered_promptly.set()
+            await asyncio.sleep(3)
+        assert len(hub.reads) == reads
+        session._connection = connection
+
+    simulate(hub, scenario)
+
+
+@pytest.mark.parametrize("behind", range(6))
+def test_a_hub_that_holds_messages_confirms_every_change(behind):
+    hub = HoldingHub(behind)
+
+    async def scenario(session):
+        controls = session.controls
+        await asyncio.sleep(60)
+        loop = asyncio.get_running_loop()
+        for change in (
+            partial(controls.async_start_timer, 0, 5),
+            partial(controls.async_cancel_timer, 0),
+            partial(controls.async_set_display_name, "Patio"),
+            partial(controls.async_set_probe_target, 0, 60),
+            partial(controls.async_set_probe_target, 0, 70),
+            partial(controls.async_clear_probe_target, 0),
+        ):
+            started = loop.time()
+            await change()
+            assert loop.time() - started < 25
+            await asyncio.sleep(1)
+        assert (controls.unconfirmed_changes, controls.unsent_changes) == (0, 0)
+
+    simulate(hub, scenario, known=True)
+
+
 def test_a_late_report_that_the_old_target_is_gone_does_not_lose_the_new_one():
     hub = SimulatedHub()
 

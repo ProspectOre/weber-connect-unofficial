@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.4.0b12 — A Hub that holds messages back
+
+Grill and burner controls have still never been tried on a real grill. Stay beside it.
+
+**Fixed**
+
+- Some timer and probe target changes were slow or refused although the Hub was working. On 3.4.0b11
+  a real Hub wrongly refused 4 changes, and the rest took 10 to 56 seconds. Messages were held back
+  until later ones arrived, so the answer Home Assistant waited for came too late. While a change
+  waits, Home Assistant now also asks for the current readings about once a second, which moves held
+  messages along. This has been tested only in simulation.
+
+**What has not changed**
+
+- The checks before a grill temperature, burner or shutdown command. Only after such a command is
+  sent does Home Assistant ask for readings more often, to confirm it sooner.
+- A device that takes no commands is still refused after 25 seconds, and nothing is sent to it.
+
 ## 3.4.0b11 — More time for a Hub that answers late
 
 Grill and burner controls have still never been tried on a real grill. Stay beside it.

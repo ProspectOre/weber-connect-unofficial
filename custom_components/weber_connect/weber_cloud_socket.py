@@ -10,8 +10,8 @@ import ssl
 import struct
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -91,6 +91,10 @@ ANSWER_MATCH_WINDOW = 15.0
 ANSWER_MEMORY = 3600.0
 # One answer can be meant for the Weber app, so two of our questions in a row must be answered.
 ANSWERS_NEEDED = 2
+# A hub that replies this soon can take another message. One still working on the last cannot.
+PROMPT_REPLY = 0.5
+# While a change waits, send a message to move held ones along this long after the last.
+MOVE_INTERVAL = 1.0
 # Ask again for lost capabilities after this long, doubling up to the maximum.
 CAPABILITIES_RETRY = 2 * STATUS_INTERVAL
 MAX_CAPABILITIES_RETRY = 300.0
@@ -247,6 +251,8 @@ class WeberCloudSession:
         self.answer_callback: Callable[[bool], object] | None = None
         # How long the hub has gone on reporting since it last answered one.
         self._reported_unanswered = 0.0
+        self._answered_promptly = asyncio.Event()
+        self._sent_at = 0.0
         self._request_answered = asyncio.Event()
         self.capabilities_received: bool
         self._capabilities_due_at: float
@@ -547,6 +553,32 @@ class WeberCloudSession:
 
         await self._async_read_open_socket(0x07)
 
+    @asynccontextmanager
+    async def keep_messages_moving(self) -> AsyncIterator[None]:
+        """Send harmless reads while a change waits for the Hub.
+
+        A real Hub was seen to stay some messages behind: each one it was sent only
+        released the answer to an older one. A question or command sent alone then waits
+        for the next message. Send that next one only after a prompt reply, so a slow hub
+        gets no more than it can answer.
+        """
+
+        moving = asyncio.create_task(self._async_move_messages())
+        try:
+            yield
+        finally:
+            moving.cancel()
+            await asyncio.gather(moving, return_exceptions=True)
+
+    async def _async_move_messages(self) -> None:
+        while (connection := self._connection) is not None:
+            await self._answered_promptly.wait()
+            due_in = self._sent_at + MOVE_INTERVAL - asyncio.get_running_loop().time()
+            if due_in > 0:
+                await asyncio.sleep(due_in)
+            else:
+                await self._async_write(connection, 0x05, b"", self.message_version)
+
     async def async_takes_requests(self) -> bool:
         """Whether the hub answers a question asked now.
 
@@ -563,7 +595,7 @@ class WeberCloudSession:
             raise WeberCloudSocketError("The Hub is not connected.")
         self._request_answered.clear()
         with suppress(TimeoutError):
-            async with asyncio.timeout(REQUEST_CHECK_TIMEOUT):
+            async with asyncio.timeout(REQUEST_CHECK_TIMEOUT), self.keep_messages_moving():
                 while not self._request_answered.is_set():
                     # An earlier question may be lost, so don't wait for its answer first.
                     await self._async_write(connection, 0x0E, b"", self.message_version)
@@ -664,6 +696,8 @@ class WeberCloudSession:
             if connection is not self._connection or not self.cook_commands_ready:
                 raise CommandNotSentError("The Hub is not connected.")
             self.controls.authorize_send(command)
+        self._answered_promptly.clear()
+        self._sent_at = asyncio.get_running_loop().time()
         try:
             await connection.send(frame)
         except Exception:
@@ -791,6 +825,8 @@ class WeberCloudSession:
                 continue
             self.received_types = [*self.received_types[-19:], message.type_value]
             self.received_messages += 1
+            if 0 < received_at - self._sent_at <= PROMPT_REPLY:
+                self._answered_promptly.set()
             self.received_cook_statuses += message.type_value == 0x80
             self._receive_window_types = [*self._receive_window_types[-19:], message.type_value]
             if message.type_value == 0x87:

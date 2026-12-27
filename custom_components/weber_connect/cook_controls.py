@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext, suppress
 from enum import Enum
 from typing import Any, Protocol
 
@@ -116,6 +116,8 @@ class CookCommandLink(Protocol):
     def cook_commands_ready(self) -> bool: ...
 
     def target_unreadable(self, slot: int) -> bool: ...
+
+    def keep_messages_moving(self) -> AbstractAsyncContextManager[None]: ...
 
     async def async_takes_requests(self) -> bool: ...
 
@@ -668,15 +670,16 @@ class CookControls:
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + PLAN_STORED_TIMEOUT
-        while loop.time() < deadline:
-            self._answered.clear()
-            await self._async_request(Source.COOK)
-            with suppress(TimeoutError):
-                async with asyncio.timeout_at(deadline):
-                    await self._answered.wait()
-            if finished.done() or self._plan_is_stored(command, {"READY"}):
-                return
-            await asyncio.wait({finished}, timeout=PLAN_READ_INTERVAL)
+        async with self._link.keep_messages_moving():
+            while loop.time() < deadline:
+                self._answered.clear()
+                await self._async_request(Source.COOK)
+                with suppress(TimeoutError):
+                    async with asyncio.timeout_at(deadline):
+                        await self._answered.wait()
+                if finished.done() or self._plan_is_stored(command, {"READY"}):
+                    return
+                await asyncio.wait({finished}, timeout=PLAN_READ_INTERVAL)
 
     def _validate_probe_target(self, probe: dict[str, Any], slot: int, target_dc: int) -> None:
         """Validate the reported probe and its current limits before a change."""
@@ -1016,6 +1019,7 @@ class CookControls:
 
         `must_answer` first refuses a device that sends reports but takes no requests.
         Grill commands leave it off: one that makes a grill safer is always worth sending.
+        They also send no extra reads here, because a second report would veto the command.
         """
 
         self._restrict_access()
@@ -1033,8 +1037,9 @@ class CookControls:
             await self._async_check_requests_arrive()
         received: asyncio.Future[CookReport | None] = asyncio.get_running_loop().create_future()
         self._next_report = (source, accepts, received)
+        moving = self._link.keep_messages_moving() if must_answer else nullcontext()
         try:
-            async with asyncio.timeout(FRESH_REPORT_TIMEOUT):
+            async with asyncio.timeout(FRESH_REPORT_TIMEOUT), moving:
                 while not received.done():
                     await self._async_request(source)
                     await asyncio.wait({received}, timeout=ANSWER_TIMEOUT)
@@ -1111,13 +1116,14 @@ class CookControls:
                         nothing_sent = number == 0
                         unsent = exc.reason or unsent
                         raise
-                while not finished.done():
-                    self._answered.clear()
-                    await self._async_request(source)
-                    with suppress(TimeoutError):
-                        async with asyncio.timeout(ANSWER_TIMEOUT):
-                            await self._answered.wait()
-                    await asyncio.wait({finished}, timeout=self._read_interval)
+                async with self._link.keep_messages_moving():
+                    while not finished.done():
+                        self._answered.clear()
+                        await self._async_request(source)
+                        with suppress(TimeoutError):
+                            async with asyncio.timeout(ANSWER_TIMEOUT):
+                                await self._answered.wait()
+                        await asyncio.wait({finished}, timeout=self._read_interval)
             confirmed = finished.result()
         except Exception as exc:
             # Losing the old target matters more than why the new one was not sent.
