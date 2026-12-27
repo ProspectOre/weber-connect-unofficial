@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from custom_components.weber_connect import weber_cloud as cloud
+from custom_components.weber_connect.support import error_category
 from custom_components.weber_connect.weber_cloud import (
     CloudConfig,
     WeberCloudAuthError,
@@ -284,9 +285,21 @@ def test_open_normalizes_http_auth_server_and_network_errors() -> None:
         with pytest.raises(WeberCloudTokenError, match="401"):
             client._open(request)
 
-    with patch.object(client._opener, "open", side_effect=OSError("offline")):
-        with pytest.raises(WeberCloudError, match="offline"):
-            client._open(urllib.request.Request("https://api.walker-cloud.com/test"))
+    # The system's own text can name a private proxy or address.
+    for failure, category in (
+        (OSError("proxy.private.example"), "cloud_unreachable"),
+        (urllib.error.URLError(ConnectionRefusedError("10.0.0.5")), "cloud_unreachable"),
+        (urllib.error.URLError("proxy.private.example"), "cloud_unreachable"),
+        (urllib.error.URLError(TimeoutError("10.0.0.5")), "timeout"),
+        (TimeoutError("10.0.0.5"), "timeout"),
+    ):
+        with patch.object(client._opener, "open", side_effect=failure):
+            with pytest.raises(WeberCloudError) as raised:
+                client._open(urllib.request.Request("https://api.walker-cloud.com/test"))
+        text = str(raised.value)
+        assert error_category(text) == category
+        assert "private" not in text and "10.0.0.5" not in text
+        assert "Check Home Assistant's internet connection" in text
 
 
 def test_request_payload_rejects_invalid_json_and_scalar_payloads() -> None:

@@ -136,7 +136,10 @@ async def async_negotiate(
                 return False
             if not 5 <= body[0] <= exchange.message_version:
                 raise SiLabsSecurityError("SiLabs capabilities use an unsupported message version.")
-            capabilities = parse_capabilities(body[2:])
+            try:
+                capabilities = parse_capabilities(body[2:])
+            except ValueError as exc:
+                raise SiLabsSecurityError(str(exc)) from exc
             exchange.message_version = body[0]
             exchange.state = ExchangeState.ACTIVE
             return True

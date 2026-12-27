@@ -648,11 +648,6 @@ async def test_pairing_refreshes_gatt_without_losing_a_slow_advertising_device(
     with (
         patch.object(transport.bluetooth, "async_ble_device_from_address", resolve),
         patch.object(
-            transport.bluetooth,
-            "async_address_reachability_diagnostics",
-            return_value="unknown (never seen by any scanner)",
-        ),
-        patch.object(
             transport, "establish_connection", AsyncMock(side_effect=[stale, fresh])
         ) as establish,
     ):
@@ -833,33 +828,64 @@ async def test_connect_normalizes_busy_proxy_slots() -> None:
 
 
 @pytest.mark.asyncio
-async def test_connect_explains_why_no_proxy_can_reach_the_hub() -> None:
+@pytest.mark.parametrize(
+    ("seen", "advice"),
+    [(True, "Free a connection"), (False, "Wake the hub, bring it closer")],
+)
+async def test_connect_says_what_to_do_without_naming_an_adapter_or_proxy(seen, advice) -> None:
+    private = "Upstairs Bedroom Proxy (11:22:33:44:55:66)"
     with (
-        patch.object(
-            transport.bluetooth,
-            "async_ble_device_from_address",
-            return_value=None,
-        ),
+        patch.object(transport.bluetooth, "async_ble_device_from_address", return_value=None),
         patch.object(
             transport.bluetooth,
             "async_address_reachability_diagnostics",
-            return_value="The active proxy last saw it five minutes ago.",
-        ) as diagnostics,
+            return_value=f"{private} last saw it five minutes ago.",
+        ),
+        patch.object(transport.bluetooth, "async_address_present", return_value=seen) as present,
         patch.object(
             transport.bluetooth,
             "async_process_advertisements",
             AsyncMock(side_effect=TimeoutError),
         ) as wait,
+        pytest.raises(transport.WeberBluetoothError, match="hub is not reachable") as caught,
     ):
-        with pytest.raises(transport.WeberBluetoothError, match="five minutes ago"):
-            await transport._connect(SimpleNamespace(), ADDRESS)
+        await transport._connect(SimpleNamespace(), ADDRESS)
 
-    diagnostics.assert_called_once_with(
-        ANY,
-        ADDRESS,
-        transport.bluetooth.BluetoothReachabilityIntent.CONNECTION,
-    )
+    assert advice in str(caught.value)
+    assert "No pairing request was sent." in str(caught.value)
+    assert not any(text in str(caught.value) for text in (private, "Proxy", "11:22", ADDRESS))
+    # A passive adapter counts as seeing it, so its result can't be a connectable one.
+    present.assert_called_once_with(ANY, ADDRESS, connectable=False)
     assert wait.await_args.args[-1] == transport.ADVERTISEMENT_WAIT_SECONDS
+
+
+@pytest.mark.parametrize("reconnecting", [False, True])
+@pytest.mark.parametrize(
+    ("failure", "shown"),
+    [
+        (ValueError("Upstairs Bedroom Proxy"), "The SiLabs exchange used an invalid value, so "),
+        (transport.SiLabsFrameError("The frame was too short."), "The frame was too short."),
+        (transport.SiLabsSecurityError("The proof failed."), "The proof failed."),
+    ],
+)
+async def test_silabs_errors_show_only_this_integrations_own_text(reconnecting, failure, shown):
+    client = FakeClient()
+    exchange = "async_resume_exchange" if reconnecting else "async_pair_exchange"
+    keys = transport.SiLabsSigningKeys.generate()
+    identity = CompanionIdentity(IDENTITY.companion_id, keys.public_key.hex())
+    with (
+        patch.object(transport, "_connect", AsyncMock(return_value=client)),
+        patch.object(transport, exchange, AsyncMock(side_effect=failure)),
+        patch.object(transport, "PairingKeyStore", return_value=Mock(async_load=AsyncMock())),
+        pytest.raises(transport.WeberBluetoothError) as caught,
+    ):
+        if reconnecting:
+            await transport.async_reconnect_silabs(SimpleNamespace(), ADDRESS, "ref", "id")
+        else:
+            await transport.async_pair_silabs(SimpleNamespace(), ADDRESS, identity, keys)
+    assert str(caught.value).startswith(shown)
+    assert "Upstairs" not in str(caught.value)
+    assert client.disconnected
 
 
 @pytest.mark.asyncio
@@ -1299,6 +1325,68 @@ async def test_pairing_stops_when_the_hub_refuses_every_version(pairing_clock):
     ):
         await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
     assert _requested_versions(client) == [11, 10, 9, 8, 7, 6, 5]
+
+
+def _damaged_saber_greeting() -> bytes:
+    damaged = bytearray(_pairing_required())
+    damaged[-2] ^= 0xFF
+    return bytes(damaged)
+
+
+@pytest.mark.parametrize("unreadable", [_opaque_saber_greeting, _damaged_saber_greeting])
+@pytest.mark.parametrize("readable_at", [3, 4, None])
+async def test_an_unreadable_reply_at_a_lower_version_uses_the_remaining_greetings(
+    pairing_clock, unreadable, readable_at
+):
+    """The first greeting is refused, and the second gets a reply that can't be read."""
+
+    replies = {1: build_command_frame(1, 10, 0x87, b"\x00\x01\x00"), 2: unreadable()}
+    if readable_at is not None:
+        replies[readable_at] = _pairing_required()
+    client = FakeClient()
+    original_write = client.write_gatt_char
+    greetings = 0
+
+    async def write(uuid, data, response=True):
+        nonlocal greetings
+        await original_write(uuid, data, response)
+        if uuid != transport.COMMAND_UUID:
+            return
+        if data[13] == transport.HANDSHAKE_GREETING:
+            greetings += 1
+            if greetings in replies:
+                client.responses.append(replies[greetings])
+        elif data[13] == 0x0A:
+            client.responses.append(_pairing_confirmed())
+
+    client.write_gatt_char = write
+    with patch.object(transport, "_connect", AsyncMock(return_value=client)):
+        if readable_at is None:
+            with pytest.raises(transport.WeberBluetoothFrameError):
+                await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+            # The refused greeting isn't one of the three. Nobody was asked to approve.
+            assert greetings == 1 + transport.MAX_GREETINGS
+            assert _requested_versions(client) == []
+        else:
+            result = await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+            assert result.message_version == 10
+            # One more greeting always follows the approval.
+            assert greetings == readable_at + 1
+            assert _requested_versions(client) == [10]
+    assert client.disconnected
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+async def test_a_damaged_reply_does_not_end_the_wait_for_approval(pairing_clock, confirmed):
+    replies = [_pairing_required(), _damaged_saber_greeting()]
+    client = FakeClient([*replies, _pairing_confirmed()] if confirmed else replies)
+    with patch.object(transport, "_connect", AsyncMock(return_value=client)):
+        if confirmed:
+            result = await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
+            assert result.appliance_id == bytes(range(16)).hex()
+        else:
+            with pytest.raises(transport.WeberBluetoothFrameError):
+                await transport.async_pair(SimpleNamespace(), ADDRESS, IDENTITY)
 
 
 async def test_pairing_continues_after_unrecognized_handshake_responses(pairing_clock):

@@ -188,7 +188,13 @@ class WeberCloudClient:
                 raise WeberCloudAuthError(message) from exc
             raise WeberCloudError(message) from exc
         except OSError as exc:
-            raise WeberCloudError(f"Could not reach Weber cloud: {exc}") from exc
+            # The system's text can name a private proxy or address, so leave it out.
+            timed_out = isinstance(getattr(exc, "reason", exc), TimeoutError)
+            raise WeberCloudError(
+                ("The connection to Weber cloud timed out. " if timed_out else "")
+                + "Could not reach Weber cloud. Check Home Assistant's internet connection, "
+                "then try again."
+            ) from exc
 
     def _request_payload(
         self,

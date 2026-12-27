@@ -58,6 +58,10 @@ class WeberPrepareShutdownSwitch(WeberControlEntity, SwitchEntity):
         self._cancel_expiry: CALLBACK_TYPE | None = None
 
     @property
+    def available(self) -> bool:
+        return super().available and self._controls.reported.shutdown
+
+    @property
     def is_on(self) -> bool:
         return self._controls.shutdown_prepared
 

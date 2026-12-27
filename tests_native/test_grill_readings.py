@@ -252,6 +252,31 @@ async def read_states(*reports: bytes) -> list[dict[str, Any]]:
             [tlv(5, b"\x03") + tlv(24, b"\x64"), tlv(5, b"\x01"), tlv(5, b"\x02")],
             [("awaiting_restart", None), ("up_to_date", None), ("available", None)],
         ),
+        # A device that goes back to the older field is believed, without the newer
+        # field's progress. A report that says nothing about updates changes nothing.
+        (
+            [
+                tlv(36, b"\x04") + tlv(24, b"\x28"),
+                tlv(5, b"\x03"),
+                tlv(1, b"\x32"),
+                tlv(24, b"\x32"),
+                tlv(5, b"\x01"),
+                tlv(36, b"\x0e") + tlv(5, b"\x01"),
+            ],
+            [
+                ("downloading", 40),
+                ("downloaded", None),
+                ("downloaded", None),
+                ("installing", 50),
+                ("up_to_date", None),
+                ("installing", None),
+            ],
+        ),
+        # The same phase in both fields still drops the newer field's progress.
+        (
+            [tlv(36, b"\x04") + tlv(24, b"\x28"), tlv(5, b"\x04")],
+            [("downloading", 40), ("downloading", None)],
+        ),
     ],
 )
 async def test_firmware_update_across_partial_reports(

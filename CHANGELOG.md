@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.4.0b9 — Probe targets that start, controls after a restart and pairing
+
+Grill and burner controls have still never been tried on a real grill. Stay beside it.
+
+**What works differently**
+
+- If a grill lists a burner without any levels, the other burners can now be changed while that
+  one is off. While it is lit, every burner change is refused, because its level is unknown.
+- When Bluetooth or Weber cloud can't be reached, the message says what to try and no longer shows
+  the names of your adapters or proxies, or text from the network.
+
+**Fixed**
+
+- The Hub sometimes stored a probe target without starting it, because the start was sent too soon.
+  Home Assistant now waits until the Hub has stored the target, so setting one can take a few
+  seconds longer. This has been tested only in simulation so far.
+- Light, shutdown, grill and burner controls come back after a grill restarts, however many replies
+  are lost. Until the grill says what it supports, they stay unavailable.
+- Thousands of alerts within a minute no longer slow Home Assistant.
+- A device that goes back to the older kind of firmware report no longer keeps its earlier status.
+- One unreadable reply no longer ends pairing early.
+
 ## 3.4.0b8 — Starts again on Home Assistant 2026.11 and later
 
 Update if you run 3.4.0b7. Grill and burner controls have still never been tried on a real grill.

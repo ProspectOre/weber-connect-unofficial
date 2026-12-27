@@ -67,6 +67,17 @@ def test_missing_burner_inventory_never_authorizes_a_partial_report():
     assert main_burners(report, ((0, 10),)) == report["burners"]
 
 
+def test_a_burner_without_levels_must_be_off():
+    off = {"index": 0, "type_value": 10, "state": "off", "flame_sensed": False}
+    off |= {"locked": False, "target_intensity_raw": 0}
+    lit = {**off, "index": 1, "state": "on", "flame_sensed": True, "target_intensity_raw": 113}
+    report, inventory = {"burners": [off, lit]}, ((0, 10), (1, 10))
+    assert main_burners(report, inventory, frozenset({0})) == [off, lit]
+    assert main_burners(report, inventory, frozenset({1})) is None
+    for unclear in ({"state": None}, {"flame_sensed": True}, {"flame_sensed": None}):
+        assert main_burners({"burners": [off | unclear, lit]}, inventory, frozenset({0})) is None
+
+
 def test_inventory_cannot_change_type_or_omit_a_burner():
     controls = CookControls(None)  # type: ignore[arg-type]
     controls.reported = ReportedControls(burner_inventory=((0, 10), (1, 12)))
@@ -122,7 +133,6 @@ def burner_spec(index=0, kind=10, stops=10):
         tlv(2, b"\x01") * 2 + burner_spec(),
         tlv(2, b"\x02") + burner_spec(),
         tlv(2, b"\x02") + burner_spec() * 2,
-        tlv(2, b"\x01") + burner_spec(stops=0),
         tlv(2, b"\x01") + tlv(17, tlv(1, b"\x00") + tlv(2, b"\x0a")),
         tlv(2, b"\x01") + tlv(17, tlv(1, b"\x00") * 2 + tlv(2, b"\x0a") + tlv(3, b"\x0a")),
         tlv(2, b"\x01") + tlv(17, tlv(1, b"\x00") + tlv(2, b"\x0a\x0a") + tlv(3, b"\x0a")),
@@ -131,6 +141,16 @@ def burner_spec(index=0, kind=10, stops=10):
 )
 def test_incomplete_burner_specs_never_grant_inventory(payload):
     assert not parse_reported_controls(payload, 11).burner_inventory
+
+
+def test_a_burner_without_levels_stays_in_the_inventory():
+    payload = tlv(2, b"\x02") + burner_spec(1, 12, stops=0) + burner_spec(0, 10)
+    controls = parse_reported_controls(payload, 11)
+    assert controls.burner_inventory == ((0, 10), (1, 12))
+    assert controls.burners_without_levels == {1}
+    assert not parse_reported_controls(payload, 10).burners_without_levels
+    # An unclear list says nothing about any burner.
+    assert not parse_reported_controls(payload + burner_spec(), 11).burners_without_levels
 
 
 def test_inventory_is_versioned_and_sorted():

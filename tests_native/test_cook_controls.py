@@ -7,6 +7,8 @@ import math
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from datetime import timedelta
+from functools import partial
+from itertools import pairwise
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -60,7 +62,7 @@ from tests_native.test_quiet_hub import _VirtualLoop
 
 ZERO = bytes(16)
 GUIDED = bytes(range(16))
-IDLE, PROBED, ACTIVE, COMPLETE = 1, 2, 5, 7
+IDLE, PROBED, READY, ACTIVE, COMPLETE = 1, 2, 4, 5, 7
 READS = {0x05, 0x07, 0x0B, 0x0E}
 GRILL_MODE, MANUAL_MODE = 1, 7
 MAIN, SEAR, BROILER = 10, 12, 14
@@ -72,6 +74,7 @@ def capabilities(
     bits=1 << 2 | 1 << 15,
     grill_limits=((900, 3000),),
     burners=((0, MAIN), (1, SEAR), (2, MAIN)),
+    without_levels=(),
 ):
     """What a made-up grill says it can do."""
 
@@ -79,7 +82,12 @@ def capabilities(
         tlv(2, bytes([len(burners)]))
         + tlv(8, interfaces.to_bytes(8, "little"))
         + b"".join(
-            tlv(17, tlv(1, bytes([index])) + tlv(2, bytes([kind])) + tlv(3, b"\x0a"))
+            tlv(
+                17,
+                tlv(1, bytes([index]))
+                + tlv(2, bytes([kind]))
+                + tlv(3, b"\x00" if index in without_levels else b"\x0a"),
+            )
             for index, kind in burners
         )
         + tlv(21, bits.to_bytes(8, "little"))
@@ -106,6 +114,8 @@ class SimulatedHub:
         self.probes = {0: self.free_probe(), 1: self.free_probe(None)}
         self.timers: dict[int, tuple[int, int, int]] = {}
         self.plans: dict[int, tuple[bytes, bytes]] = {}
+        self.store_delay = 0.0
+        self.reports_stored_plan = True
         self.capabilities = b""
         self.ignored: set[int] = set()
         self.refused: set[int] = set()
@@ -118,6 +128,7 @@ class SimulatedHub:
         self.after_shutdown = b"\x02"
         self.silent = False
         self.uptime = 0
+        self.boot = 1
 
     @staticmethod
     def free_probe(temperature: int | None = 250) -> dict:
@@ -132,7 +143,9 @@ class SimulatedHub:
 
     def report(self) -> None:
         self.uptime += 1
-        payload = tlv(9, b"\x01\0\0\0") + tlv(10, self.uptime.to_bytes(8, "little"))
+        payload = tlv(9, self.boot.to_bytes(4, "little")) + tlv(
+            10, self.uptime.to_bytes(8, "little")
+        )
         for slot, probe in self.probes.items():
             row = tlv(1, bytes([slot])) + tlv(2, b"\x01") + tlv(3, probe["program"])
             row += (
@@ -197,13 +210,24 @@ class SimulatedHub:
             size = 16 + (4 if self.wide else 1)
             index, session_type, slot = payload[size : size + 3]
             assert (index, session_type) == (0, 1)
-            self.plans[slot] = (payload[:size], payload[size + 3 :])
+            store = partial(self.store, slot, payload[:size], payload[size + 3 :])
+            if self.store_delay:
+                asyncio.get_running_loop().call_later(self.store_delay, store)
+            else:
+                store()
         elif self.wide:
             action, slot = payload[2], payload[8]
             self.session(action, slot, payload[11:27], int.from_bytes(payload[29:], "little"))
         else:
             plan, action, _type, slot = payload[16:]
             self.session(action, slot, payload[:16], plan)
+
+    def store(self, slot: int, plan: bytes, steps: bytes) -> None:
+        self.plans[slot] = (plan, steps)
+        if self.reports_stored_plan:
+            self.probes[slot].update(
+                state=READY, program=plan[:16], plan=int.from_bytes(plan[16:], "little")
+            )
 
     def set_mode(self, payload: bytes) -> None:
         if payload == (b"\x01\x01\x00" if self.wide else b"\x00\x00\x80"):
@@ -229,7 +253,10 @@ class SimulatedHub:
             probe["state"] = PROBED
         else:
             assert action == 2
-            probe.update(state=ACTIVE, program=program, plan=plan)
+            stored = program + plan.to_bytes(4 if self.wide else 1, "little")
+            # A real Hub says nothing about a start that arrives before its plan.
+            if self.plans.get(slot, (None,))[0] == stored:
+                probe.update(state=ACTIVE, program=program, plan=plan)
 
     async def recv(self) -> bytes:
         item = await self.frames.get()
@@ -363,6 +390,142 @@ def test_a_target_the_probe_has_reached_is_refused_and_the_old_one_kept():
     simulate(hub, scenario)
 
 
+@pytest.mark.parametrize("version", [9, 10, 11])
+@pytest.mark.parametrize("delay", [0.2, 2, 12])
+def test_a_target_starts_only_once_the_hub_has_stored_it(version, delay):
+    """A real Hub stored the plan but ignored a start sent straight after it."""
+
+    hub = SimulatedHub(version)
+    hub.store_delay = delay
+
+    async def scenario(session):
+        controls = session.controls
+        for celsius in (60, 70):
+            await controls.async_set_probe_target(0, celsius)
+            assert hub.probes[0]["state"] == ACTIVE
+        assert kinds(hub) == [0x04, 0x01, 0x01, 0x04, 0x01]
+        assert (controls.confirmed_changes, controls.unconfirmed_changes) == (3, 0)
+
+    simulate(hub, scenario)
+
+
+def test_a_target_stored_too_late_is_reported_and_can_be_set_again_or_cleared():
+    """The start is ignored, which leaves a stored target that never runs."""
+
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        controls = session.controls
+        for changes in range(2):
+            hub.store_delay = 20
+            await refused(controls.async_set_probe_target(0, 60), "not_confirmed")
+            assert kinds(hub) == [0x04, 0x01]
+            assert hub.probes[0]["state"] == READY
+            hub.store_delay = 0.2
+            if changes:
+                await controls.async_clear_probe_target(0)
+                assert hub.probes[0]["state"] == PROBED
+            else:
+                await controls.async_set_probe_target(0, 70)
+                assert hub.probes[0]["state"] == ACTIVE
+                await controls.async_clear_probe_target(0)
+            hub.commands.clear()
+
+    simulate(hub, scenario)
+
+
+def test_a_device_that_never_reports_a_stored_plan_is_still_started():
+    hub = SimulatedHub()
+    hub.reports_stored_plan = False
+
+    async def scenario(session):
+        started = asyncio.get_running_loop().time()
+        await session.controls.async_set_probe_target(0, 60)
+        assert 15 <= asyncio.get_running_loop().time() - started < 20
+        assert kinds(hub) == [0x04, 0x01]
+
+    simulate(hub, scenario)
+
+
+def test_a_stored_target_is_not_read_until_it_runs():
+    """A device may refuse to read a target that has not started."""
+
+    hub = SimulatedHub()
+    hub.store_delay = 2
+    send = hub.send
+
+    async def refuse_early_reads(data) -> None:
+        hub.refused = set() if hub.probes[0]["state"] == ACTIVE else {0x0B}
+        await send(data)
+
+    hub.send = refuse_early_reads
+
+    async def scenario(session):
+        await session.controls.async_set_probe_target(0, 60)
+        assert kinds(hub) == [0x04, 0x01]
+        assert hub.reads.count(0x0B) == 1
+
+    simulate(hub, scenario)
+
+
+def test_a_stored_plan_reported_as_primed_is_started_after_the_wait():
+    hub = SimulatedHub()
+    store = hub.store
+
+    def primed(slot, *plan) -> None:
+        store(slot, *plan)
+        hub.probes[slot]["state"] = 3
+
+    hub.store = primed
+
+    async def scenario(session):
+        await session.controls.async_set_probe_target(0, 60)
+        assert kinds(hub) == [0x04, 0x01]
+
+    simulate(hub, scenario)
+
+
+def test_one_lost_report_does_not_use_up_the_wait_for_the_stored_plan():
+    """The connection asks again by itself when a report is lost."""
+
+    hub = SimulatedHub()
+    apply = hub.apply
+
+    def lose_the_next_report(kind, payload) -> None:
+        apply(kind, payload)
+        if kind == 0x04:
+            hub.ignored.add(0x05)
+            asyncio.get_running_loop().call_later(5, hub.ignored.clear)
+
+    hub.apply = lose_the_next_report
+
+    async def scenario(session):
+        started = asyncio.get_running_loop().time()
+        await session.controls.async_set_probe_target(0, 60)
+        assert 10 <= asyncio.get_running_loop().time() - started < 14
+        assert kinds(hub) == [0x04, 0x01]
+
+    simulate(hub, scenario)
+
+
+@pytest.mark.parametrize("fault", ["plan", "program"])
+def test_another_plan_waiting_in_the_slot_is_never_started(fault):
+    hub = SimulatedHub()
+    store = hub.store
+
+    def another(slot, *plan) -> None:
+        store(slot, *plan)
+        hub.probes[slot].update({"plan": 9} if fault == "plan" else {"program": GUIDED})
+
+    hub.store = another
+
+    async def scenario(session):
+        await refused(session.controls.async_set_probe_target(0, 60), "not_confirmed")
+        assert kinds(hub) == [0x04]
+
+    simulate(hub, scenario)
+
+
 @pytest.mark.parametrize("state", [3, 4])  # Primed and ready.
 def test_a_target_that_is_stored_but_not_started_is_not_confirmed(state):
     hub = SimulatedHub()
@@ -405,18 +568,107 @@ def test_a_change_that_was_never_sent_says_so_and_is_counted_apart(replacing):
 
 
 @pytest.mark.parametrize("access", [ControlAccess.READ_ONLY, ControlAccess.CONTROLS])
-def test_lost_capabilities_are_asked_for_once_more_unless_read_only(access):
+def test_lost_capabilities_are_asked_for_less_and_less_often_unless_read_only(access):
     hub = SimulatedHub()
     hub.ignored = {0x0E}
 
     async def scenario(session):
-        first = hub.reads.count(0x0E)
-        await asyncio.sleep(120)
-        again = access is not ControlAccess.READ_ONLY
-        assert hub.reads.count(0x0E) == first + again
+        asked = [hub.reads.count(0x0E)]
+        for _ in range(4):
+            await asyncio.sleep(1200)
+            asked.append(hub.reads.count(0x0E))
+        more = [after - before for before, after in pairwise(asked)]
+        if access is ControlAccess.READ_ONLY:
+            assert more == [0, 0, 0, 0]
+        else:
+            # It never gives up, and settles at one every five minutes or so.
+            assert more[0] > more[1]
+            assert all(3 <= count <= 5 for count in more[1:])
         assert not session.capabilities_received
 
     simulate(hub, scenario, access=access)
+
+
+def test_a_grill_that_refuses_the_question_is_not_asked_again_until_it_restarts():
+    hub = simulated_grill(10)
+    hub.ignored = {0x0E}
+
+    async def scenario(session):
+        # No other version is left to try.
+        hub.push(0x87, b"\x00\x01\x00")
+        await asyncio.sleep(1)
+        asked = hub.reads.count(0x0E)
+        await asyncio.sleep(1200)
+        assert hub.reads.count(0x0E) == asked
+        assert not session.capabilities_received
+        assert not session.controls.reported.light
+        hub.ignored = set()
+        hub.boot += 1
+        hub.report()
+        await asyncio.sleep(120)
+        assert hub.reads.count(0x0E) > asked
+        assert session.controls.reported.light
+
+    rejected = "The hub rejected the cloud request."
+    failure = f"Weber Cloud connection failed (WeberCloudRequestRejected): {rejected}"
+    simulate(hub, scenario, errors=[failure], **GRILL)
+
+
+@pytest.mark.parametrize("damaged_later", [False, True])
+def test_a_damaged_answer_grants_nothing_and_is_asked_for_again(damaged_later):
+    hub = simulated_grill(mode=MANUAL_MODE)
+    clear, damaged = hub.capabilities, hub.capabilities + b"\x0d"
+    hub.capabilities = clear if damaged_later else damaged
+
+    async def scenario(session):
+        controls = session.controls
+        assert controls.burners_supported is damaged_later
+        if damaged_later:
+            hub.capabilities = damaged
+            hub.push(0x88, damaged)
+        await asyncio.sleep(120)
+        assert not session.capabilities_received
+        assert not controls.burners_supported and not controls.reported.light
+        await refused(change_burner(session, 0, 6), "burner_not_supported")
+        hub.capabilities = clear
+        await asyncio.sleep(400)
+        assert session.capabilities_received
+        assert controls.burners_supported and controls.reported.light
+
+    simulate(hub, scenario, **OVERRIDE)
+    assert hub.commands == []
+
+
+@pytest.mark.parametrize("lost", [1, 2, 5])
+def test_controls_come_back_after_a_restart_however_many_answers_are_lost(lost):
+    hub = simulated_grill(mode=MANUAL_MODE)
+
+    async def scenario(session):
+        controls = session.controls
+        assert controls.burners_supported and controls.reported.light
+        hub.ignored = {0x0E}
+        hub.boot += 1
+        hub.report()
+        before = hub.reads.count(0x0E)
+        async with asyncio.timeout(3600):
+            while hub.reads.count(0x0E) < before + lost:
+                await asyncio.sleep(1)
+        # What the grill can do is unknown, so nothing optional is sent.
+        assert not session.capabilities_received
+        assert not controls.burners_supported and not controls.reported.shutdown
+        await refused(change_burner(session, 0, 6), "burner_not_supported")
+        assert hub.commands == []
+        hub.ignored = set()
+        await asyncio.sleep(400)
+        assert session.capabilities_received
+        assert hub.commands == []
+        await change_burner(session, 0, 6)
+        asked = hub.reads.count(0x0E)
+        await asyncio.sleep(1200)
+        assert hub.reads.count(0x0E) == asked
+
+    simulate(hub, scenario, **OVERRIDE)
+    assert kinds(hub) == [0x0C]
 
 
 @pytest.mark.parametrize(
@@ -589,14 +841,15 @@ def test_nothing_more_is_sent_after_an_early_error():
     assert kinds(hub) == [0x04]
 
 
-def test_two_late_errors_for_one_change_never_count_as_failed_reads():
+def test_a_refused_plan_is_not_started_and_late_errors_are_not_failed_reads():
     hub = SimulatedHub(9)
-    hub.refused = {0x04, 0x01}
+    hub.refused = {0x04}
 
     async def scenario(session):
         await refused(session.controls.async_set_probe_target(0, 60), "not_confirmed")
+        hub.push(0x87, b"\x01")
         await asyncio.sleep(1)
-        assert kinds(hub) == [0x04, 0x01]
+        assert kinds(hub) == [0x04]
         assert session.message_version == 9
         await asyncio.sleep(30)
         hub.push(0x87)
@@ -1275,6 +1528,24 @@ def test_no_burner_is_changed_unless_every_one_is_clear(index, level, change):
     assert hub.commands == []
 
 
+def test_a_burner_without_levels_leaves_the_others_controllable_while_it_is_off():
+    hub = simulated_grill(mode=MANUAL_MODE)
+    hub.capabilities = capabilities(without_levels=(2,))
+
+    async def scenario(session):
+        await change_burner(session, 0, 6)
+        # The burner without levels is sent as off, as it was.
+        assert hub.commands[0][1][-14:] == bytes.fromhex("040c010102020101030100040100")
+        await refused(change_burner(session, 2, 5), "burner_unclear")
+        # Lit, its level is unknown, and every burner's level is sent together.
+        hub.burners[2] = burner(2)
+        for index, level in ((0, 5), (0, 0), (2, 6), (2, 0)):
+            await refused(change_burner(session, index, level), "burner_unclear")
+
+    simulate(hub, scenario, **OVERRIDE)
+    assert kinds(hub) == [0x0C]
+
+
 @pytest.mark.parametrize(("index", "level"), [(0, 5), (2, 0)])
 def test_a_burner_already_at_that_level_says_so(index, level):
     hub = simulated_grill(mode=MANUAL_MODE)
@@ -1749,6 +2020,27 @@ async def test_a_grill_with_an_unfamiliar_burner_gets_no_burner_controls(hass):
         keys = {item.unique_id.removeprefix(f"{ADDRESS}_") for item in items}
         assert keys & (GRILL_KEYS | BURNER_KEYS) == GRILL_KEYS
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.usefixtures("enable_custom_integrations")
+async def test_a_burner_without_levels_gets_no_level_control_of_its_own(hass):
+    entry = controlled_entry(hass, ControlAccess.GRILL, override=True)
+    hub = simulated_grill(mode=MANUAL_MODE)
+    hub.capabilities = capabilities(without_levels=(2,))
+    with connected_to(hub):
+        await set_up(hass, entry)
+        names = {
+            item.original_name
+            for item in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+            if item.domain in CONTROL_PLATFORMS and (item.original_name or "").startswith("Burner")
+        }
+        assert names == {
+            "Burner 1: choose level",
+            "Burner 2: choose level",
+            "Burner change: confirm",
+        }
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    assert hub.commands == []
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

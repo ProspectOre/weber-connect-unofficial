@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import math
 import ssl
 import struct
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -75,6 +78,11 @@ SUBSCRIPTION_READS = (0x0E, 0x05, 0x07)
 CAPABILITIES_RESPONSE = 0x88
 # The same alert message again within this time is a repeat, not a new alert.
 ALERT_REPEAT_SECONDS = 60.0
+# Beyond this many alerts in that time, the oldest are forgotten first.
+MAX_RECENT_ALERTS = 256
+# Ask again for lost capabilities after this long, doubling up to the maximum.
+CAPABILITIES_RETRY = 2 * STATUS_INTERVAL
+MAX_CAPABILITIES_RETRY = 300.0
 
 StatusCallback = Callable[[dict[str, Any]], None]
 ErrorCallback = Callable[[str], None]
@@ -214,14 +222,16 @@ class WeberCloudSession:
         self._partial_cook_status: dict[str, Any] | None = None
         self._partial_cook_at: float | None = None
         self.alert_callback: AlertCallback | None = None
-        self._recent_alerts: dict[RoutedMessage, float] = {}
+        self._recent_alerts: OrderedDict[tuple[int, int, bytes], float] = OrderedDict()
         self.sent_requests = 0
         # When a cook report last arrived or was last asked for.
         self._cook_activity_at = 0.0
         self._last_report_at: float | None = None
         self._reads_rejected = False
-        self.capabilities_received = False
-        self._capabilities_asked_again = False
+        self.capabilities_received: bool
+        self._capabilities_due_at: float
+        self._capabilities_retry: float
+        self._forget_capabilities()
         # True after a report that the hub is not connected.
         self._hub_away = False
         # True after silence, until the hub sends any report.
@@ -408,8 +418,7 @@ class WeberCloudSession:
         self._partial_cook_status = None
         self._partial_cook_at = None
         self._reads_rejected = False
-        self.capabilities_received = False
-        self._capabilities_asked_again = False
+        self._forget_capabilities()
         self._hub_away = False
         self._hub_silent = False
         self._unanswered.clear()
@@ -583,10 +592,11 @@ class WeberCloudSession:
         if (
             self.controls.access is not ControlAccess.READ_ONLY
             and not self.capabilities_received
-            and not self._capabilities_asked_again
+            and (now := asyncio.get_running_loop().time()) >= self._capabilities_due_at
         ):
-            # Optional controls stay missing without this answer, so ask once more.
-            self._capabilities_asked_again = True
+            # Optional controls stay missing without this answer, so keep asking.
+            self._capabilities_due_at = now + self._capabilities_retry
+            self._capabilities_retry = min(2 * self._capabilities_retry, MAX_CAPABILITIES_RETRY)
             await self._async_send(0x0E, message_version=self.message_version)
 
     async def _async_send_cook_read(self) -> None:
@@ -709,6 +719,8 @@ class WeberCloudSession:
                     self._reads_rejected = True
                     continue
                 self._reads_rejected = True
+                # A clear refusal is an answer. Only a new version or connection asks again.
+                self._capabilities_due_at = math.inf
                 if self._alternate_status_version is not None:
                     self.message_version, self._alternate_status_version = (
                         self._alternate_status_version,
@@ -731,7 +743,8 @@ class WeberCloudSession:
                 self._end_receive_window()
                 continue
             if message.type_value == CAPABILITIES_RESPONSE:
-                self.capabilities_received = True
+                # A damaged answer grants nothing, so ask again.
+                self.capabilities_received = -1 not in parse_tlv(message.payload)
                 limits = parse_probe_limits(message.payload)
                 if all(item.minimum_dc < item.maximum_dc for item in limits):
                     # A clear answer without limits ends an unclear one and keeps the last range.
@@ -963,18 +976,27 @@ class WeberCloudSession:
     def _receive_alert(self, message: RoutedMessage) -> None:
         """Pass on an alert the device pushed, once."""
 
-        now = time.monotonic()
-        self._recent_alerts = {
-            seen: at for seen, at in self._recent_alerts.items() if now - at < ALERT_REPEAT_SECONDS
-        }
-        repeated = message in self._recent_alerts
-        self._recent_alerts[message] = now
-        if repeated:
-            return
         alert = parse_alert(message.payload, message.message_version)
         if alert is None:
             LOGGER.debug("Ignored an alert that Home Assistant doesn't use")
-        elif self.alert_callback is not None:
+            return
+        now = time.monotonic()
+        recent = self._recent_alerts
+        # The oldest come first, so stop at the first one that is still recent.
+        while recent and now - next(iter(recent.values())) >= ALERT_REPEAT_SECONDS:
+            recent.popitem(last=False)
+        # The sender and receiver were checked. Keep a digest, not the message.
+        seen = (
+            message.sequence,
+            message.message_version,
+            hashlib.sha256(message.payload).digest(),
+        )
+        repeated = seen in recent
+        recent[seen] = now
+        recent.move_to_end(seen)
+        if len(recent) > MAX_RECENT_ALERTS:
+            recent.popitem(last=False)
+        if not repeated and self.alert_callback is not None:
             self.alert_callback(alert)
 
     def _use_alternate_version(self) -> None:
@@ -995,9 +1017,15 @@ class WeberCloudSession:
         """Start again without permission on this socket, and ask what is supported."""
 
         self._confirmed_status_version = None
-        self.capabilities_received = False
-        self._capabilities_asked_again = False
+        self._forget_capabilities()
         self.controls.connection_closed()
+
+    def _forget_capabilities(self) -> None:
+        """Treat every optional control as unknown until the device answers again."""
+
+        self.capabilities_received = False
+        self._capabilities_due_at = 0.0
+        self._capabilities_retry = CAPABILITIES_RETRY
 
     def _report_failure(self, exc: Exception, error_callback: ErrorCallback) -> None:
         if self._recovery_started_at is None:

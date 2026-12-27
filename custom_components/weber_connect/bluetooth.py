@@ -123,10 +123,6 @@ class WeberBluetoothFrameError(WeberBluetoothError):
         )
 
 
-class _UnsupportedSaberResponse(WeberBluetoothFrameError):
-    """A complete Saber frame with no supported plaintext body."""
-
-
 def generate_identity() -> CompanionIdentity:
     """Generate the opaque identity shape used by the official companion."""
 
@@ -166,7 +162,7 @@ def _payload(data: bytes) -> tuple[int | None, dict[str, Any] | None]:
         )
     candidate = envelope.get("body_plain_candidate")
     if not isinstance(candidate, dict):
-        raise _UnsupportedSaberResponse(
+        raise WeberBluetoothFrameError(
             "The hub returned an unsupported encrypted or undecodable response.", data, decoded
         )
     return (
@@ -289,14 +285,16 @@ async def _connect(
 ) -> BleakClientWithServiceCache:
     device = await _async_wait_for_device(hass, address)
     if device is None:
-        reason = bluetooth.async_address_reachability_diagnostics(
-            hass,
-            address,
-            bluetooth.BluetoothReachabilityIntent.CONNECTION,
-        )
+        # Home Assistant's own explanation names the person's adapters and proxies.
         raise WeberBluetoothError(
             "The hub is not reachable from an active Home Assistant Bluetooth adapter or proxy. "
-            f"{reason}"
+            "No pairing request was sent. "
+            + (
+                "One can see it but can't connect to it now. Free a connection, or move an "
+                "adapter or active proxy closer."
+                if bluetooth.async_address_present(hass, address, connectable=False)
+                else "None can see it. Wake the hub, bring it closer and close the Weber app."
+            )
         )
     try:
         links_left = max_attempts
@@ -836,8 +834,14 @@ async def async_pair_silabs(
             confirmation_timeout=confirmation_timeout,
             progress_callback=progress_callback,
         )
-    except ValueError as exc:
+    except (SiLabsSecurityError, SiLabsFrameError) as exc:
         raise WeberBluetoothError(str(exc)) from exc
+    except ValueError as exc:
+        # Another library wrote this text, so it can hold anything.
+        raise WeberBluetoothError(
+            "The SiLabs exchange used an invalid value, so "
+            "pairing did not finish. Wake the device and try pairing again."
+        ) from exc
     except (BleakError, TimeoutError) as exc:
         raise WeberBluetoothError("The SiLabs pairing transport failed or timed out.") from exc
     finally:
@@ -865,8 +869,14 @@ async def async_reconnect_silabs(
         channel = GattResponseChannel(client, RESPONSE_UUID, watch.lost)
         await channel.async_open()
         return await async_resume_exchange(channel, credentials)
-    except ValueError as exc:
+    except (SiLabsSecurityError, SiLabsFrameError) as exc:
         raise WeberBluetoothError(str(exc)) from exc
+    except ValueError as exc:
+        # Another library wrote this text, so it can hold anything.
+        raise WeberBluetoothError(
+            "The SiLabs exchange used an invalid value, so "
+            "the reconnect did not finish. Wake the device and try again."
+        ) from exc
     except (BleakError, TimeoutError) as exc:
         raise WeberBluetoothError("The SiLabs reconnect transport failed or timed out.") from exc
     finally:
@@ -946,9 +956,10 @@ async def async_pair(
         refusals.clear()
         version = initial_version
         sequence = 1
-        unsupported_greeting: _UnsupportedSaberResponse | None = None
+        attempts = 0
+        unreadable_greeting: WeberBluetoothFrameError | None = None
         # Every refusal lowers the version until none is left. MAX_GREETINGS bounds
-        # the attempts that end in silence or an unusable reply.
+        # the other attempts, which end in silence or an unusable reply.
         while True:
             if sequence > 1:
                 await send_greeting(link, sequence, version)
@@ -961,17 +972,20 @@ async def async_pair(
                     continue
                 try:
                     type_value, parsed = _pairing_payload(reply)
-                except _UnsupportedSaberResponse as exc:
-                    # A decodable greeting can still arrive in this response window.
-                    unsupported_greeting = exc
+                except WeberBluetoothFrameError as exc:
+                    # A readable greeting can still arrive in this response window.
+                    unreadable_greeting = exc
                     unusable_reply = exc.frame_summary
                 except WeberBluetoothTelemetryError:
                     _LOGGER.warning("Ignored unauthenticated telemetry during Weber pairing")
                 else:
-                    unsupported_greeting = unusable_reply = None
+                    unreadable_greeting = unusable_reply = None
                     break
             else:
-                if version < initial_version or sequence > MAX_GREETINGS:
+                attempts += 1
+                # Silence at a lower version may mean that it was accepted.
+                accepted = version < initial_version and unreadable_greeting is None
+                if accepted or attempts >= MAX_GREETINGS:
                     break
                 continue
             if type_value in {0xF1, 0xF2}:
@@ -979,10 +993,12 @@ async def async_pair(
             if (refused := _refused_version(reply, parsed)) is not None:
                 refusals.add(reply)
                 version = _lower_pairing_version(version, refused)
-            elif version < initial_version or sequence > MAX_GREETINGS:
+                continue
+            attempts += 1
+            if version < initial_version or attempts >= MAX_GREETINGS:
                 break
-        if unsupported_greeting is not None:
-            raise unsupported_greeting
+        if unreadable_greeting is not None:
+            raise unreadable_greeting
         return version, sequence
 
     # A hub that has just restarted can advertise before its complete GATT
@@ -1108,7 +1124,7 @@ async def async_pair(
             progress_callback(SupportEvent.REQUESTED)
         deadline = asyncio.get_running_loop().time() + confirmation_timeout
         pairing_payload: dict[str, Any] | None = None
-        unsupported_reply: _UnsupportedSaberResponse | None = None
+        unreadable_reply: WeberBluetoothFrameError | None = None
         while asyncio.get_running_loop().time() < deadline:
             reply = await poll_response(
                 client, min(2.0, deadline - asyncio.get_running_loop().time())
@@ -1117,10 +1133,10 @@ async def async_pair(
                 continue
             try:
                 _type_value, parsed = _pairing_payload(reply)
-            except _UnsupportedSaberResponse as exc:
+            except WeberBluetoothFrameError as exc:
                 # This frame does not establish a pairing outcome. A usable
                 # response can still arrive within the same approval window.
-                unsupported_reply = exc
+                unreadable_reply = exc
                 unusable_reply = exc.frame_summary
                 continue
             except WeberBluetoothTelemetryError:
@@ -1137,8 +1153,8 @@ async def async_pair(
                 sequence += 1
                 await request_pairing(client)
         if pairing_payload is None:
-            if unsupported_reply is not None:
-                raise unsupported_reply
+            if unreadable_reply is not None:
+                raise unreadable_reply
             raise WeberBluetoothError(
                 "The hub did not confirm pairing. Wake it, approve the request on its display, and try again."
             )

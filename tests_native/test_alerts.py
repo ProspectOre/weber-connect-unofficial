@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import struct
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -19,7 +20,10 @@ from custom_components.weber_connect.const import (
     CONF_MESSAGE_VERSION,
     DOMAIN,
 )
-from custom_components.weber_connect.weber_cloud_socket import decode_routed_message
+from custom_components.weber_connect.weber_cloud_socket import (
+    decode_routed_message,
+    encode_routed_message,
+)
 from tests_native.ha_testing import MockConfigEntry
 from tests_native.test_cloud_recovery_e2e import (
     _connected_status,
@@ -27,7 +31,14 @@ from tests_native.test_cloud_recovery_e2e import (
     _ScriptedCloudClient,
     _ScriptedConnection,
 )
-from tests_native.test_cloud_socket import APPLIANCE_ID, DEVICE_ID, routed_version, tlv
+from tests_native.test_cloud_socket import (
+    APPLIANCE_ID,
+    DEVICE_ID,
+    FakeCloudClient,
+    FakeHass,
+    routed_version,
+    tlv,
+)
 
 MODULE = "custom_components.weber_connect"
 ADDRESS = "AA:BB:CC:DD:EE:FF"
@@ -204,3 +215,47 @@ async def test_alerts_become_events_once_each(hass) -> None:
     # Someone can disable the event. An alert then goes nowhere and breaks nothing.
     assert session_in_use.alert_callback is None
     session_in_use._receive_alert(decode_routed_message(removed))
+
+
+def test_a_flood_of_alerts_is_passed_on_without_keeping_them_all() -> None:
+    session = weber_cloud_socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
+    seen: list[Alert] = []
+    session.alert_callback = seen.append
+    clock = SimpleNamespace(now=100.0)
+    limit, repeat = weber_cloud_socket.MAX_RECENT_ALERTS, weber_cloud_socket.ALERT_REPEAT_SECONDS
+
+    def receive(sequence: int, payload: bytes = tlv(1, b"\x02")) -> int:
+        """Return how many alerts this one passed on."""
+        before = len(seen)
+        session._receive_alert(
+            decode_routed_message(
+                encode_routed_message(
+                    APPLIANCE_ID, DEVICE_ID, sequence, 0x81, payload, message_version=10
+                )
+            )
+        )
+        return len(seen) - before
+
+    with patch.object(weber_cloud_socket, "time", SimpleNamespace(monotonic=lambda: clock.now)):
+        # Alerts that aren't used take no room.
+        assert not any(receive(sequence, tlv(4, b"")) for sequence in range(1000))
+        assert not session._recent_alerts
+
+        assert all(receive(sequence) for sequence in range(4 * limit))
+        assert len(session._recent_alerts) == limit
+        newest = 4 * limit - 1
+        assert not receive(newest)
+        # The oldest kept alert is recognized, which makes it the newest.
+        assert not receive(3 * limit)
+        assert receive(4 * limit)
+        assert not receive(3 * limit)
+        assert receive(3 * limit + 1)
+
+        # Each repeat starts the wait again. A quiet minute ends it.
+        clock.now += repeat - 1
+        assert not receive(newest)
+        clock.now += repeat - 1
+        assert not receive(newest)
+        assert len(session._recent_alerts) == 1
+        clock.now += repeat
+        assert receive(newest)
