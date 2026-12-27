@@ -13,6 +13,11 @@ Grill and burner controls have still never been tried on a real grill. Stay besi
 - An earlier b12 build reported a failed replacement even though the Hub started the new target.
   Home Assistant now acts on a report that the plan is ready, even between polls. Waiting
   for the plan no longer uses up time needed to check the running target.
+- A target could start on the Hub while Home Assistant was still waiting to read its
+  temperature. If reports keep arriving promptly after a retry, Home Assistant can ask
+  for status twice more, five seconds apart. It still needs the correct temperature
+  within the original deadline. On slow connections it holds back routine reads to
+  leave room for the command and its reply.
 - Home Assistant asks for the first readings once when it connects. If the device stays silent,
   it asks again at the first regular poll.
 - When two reports arrive together, a reading from another probe no longer blocks a timer

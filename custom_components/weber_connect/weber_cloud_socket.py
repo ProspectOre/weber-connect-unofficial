@@ -27,7 +27,13 @@ from .capabilities import (
     parse_reported_controls,
 )
 from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE_SLOTS
-from .cook_commands import CookCommand, StartProbeTarget, encode_cook_command
+from .cook_commands import (
+    PLAN_COMMAND,
+    SESSION_COMMAND,
+    CookCommand,
+    StartProbeTarget,
+    encode_cook_command,
+)
 from .cook_controls import (
     ANSWER_TIMEOUT,
     PLAN_READ_INTERVAL,
@@ -585,6 +591,8 @@ class WeberCloudSession:
         finally:
             self._extra_reads_left = None
             self._extra_read_at = math.inf
+            # A plan can only be awaiting storage during its own wait.
+            self._unanswered.pop(PLAN_COMMAND, None)
 
     def _start_read_wait(self) -> None:
         """Give each step its own budget for extra reads."""
@@ -602,6 +610,7 @@ class WeberCloudSession:
     def _reset_cook_timing(self) -> None:
         self._uneven_replies = False
         self._pushed_reports = 0
+        self._prompt_cook_reads = 0
 
     def _note_cook_timing(self, received_at: float, asked_at: float | None) -> None:
         """Use the first report after a cook read to estimate its round trip.
@@ -615,34 +624,65 @@ class WeberCloudSession:
             return
         if asked_at is None:
             self._pushed_reports += 1
+            if self._checking_unmeasured_link and received_at - self._last_send_at > PROMPT_REPORT:
+                self._uneven_replies = True
             # One unrelated push can fall between the question and the first
             # extra read. Two outside the prompt window indicate a stream
             # independent of our sends. Leave the slow receiver alone.
             if (
-                self._checking_unmeasured_link
-                and self._extra_reads_left == MAX_EXTRA_READS
-                and self._pushed_reports > 1
+                self._pushed_reports > 1
                 and self._last_report_at is not None
                 and self._last_report_at - self._last_send_at > PROMPT_REPORT
             ):
-                self._extra_read_at = math.inf
+                self._prompt_cook_reads = 0
+                if self._extra_reads_left == MAX_EXTRA_READS and 0x0E in self._unanswered:
+                    self._extra_read_at = math.inf
             return
         delay = received_at - asked_at
+        self._prompt_cook_reads = self._prompt_cook_reads + 1 if 0 < delay <= PROMPT_REPORT else 0
         if (
             math.isfinite(self._reply_delay)
             and max(self._reply_delay, delay) > PLAN_READ_INTERVAL
             and abs(delay - self._reply_delay) > PROMPT_REPORT
         ):
             self._uneven_replies = True
+            # A slow answer can arrive just after an unrelated poll. A cook
+            # read with nothing written since can disprove that fast estimate.
+            if asked_at == self._last_send_at and self._reply_delay <= PROMPT_REPORT:
+                self._reply_delay = delay
+                self._extra_read_at = math.inf
+
+    def _pace_target_read(self, *, cook: bool) -> bool:
+        """Allow two spaced reads when a retry left the link speed unknown."""
+        if (
+            self._read_for_change is None
+            or self._read_for_change is not self.controls.starting_plan
+            or self.controls.confirming_probe is None
+            or not math.isinf(self._reply_delay)
+        ):
+            return False
+        if self._extra_reads_left == MAX_EXTRA_READS - 1:
+            # Only a prompt report following the first extra read can earn a second.
+            return self._last_send_at == self._last_cook_request
+        # A different report immediately after the program request can be
+        # traffic queued ahead of its answer. Require two prompt cook reads
+        # as well. A stream of pushes alone cannot establish this pattern.
+        return (
+            self._extra_reads_left == MAX_EXTRA_READS
+            and not cook
+            and self._last_send_at == self._unanswered.get(PROGRAM_REQUEST)
+            and self._prompt_cook_reads >= 2
+            and self._last_send_at - self._last_cook_request <= PROMPT_REPORT
+        )
 
     def _note_report(
         self, received_at: float, *, sent_at: float | None = None, cook: bool = False
     ) -> None:
         """Pace reads from report timing, separately from command authorization.
 
-        Cook reports can be unsolicited. Only a settings or capability
-        report with a matching outstanding request updates the speed estimate. After the
-        check, require evidence that a different message followed a cook read, too.
+        Only a settings or capability report for an outstanding request can
+        suggest a fast link. A slow cook or program response can contradict it.
+        A prompt cook report alone cannot establish that a reply is held.
         """
 
         elapsed = received_at - self._last_send_at
@@ -651,15 +691,24 @@ class WeberCloudSession:
             self._reset_cook_timing()
             if self._reply_delay > PROMPT_REPORT:
                 self._extra_read_at = math.inf
-        if (
-            not self._extra_reads_left
-            or (self._reply_delay > PROMPT_REPORT and not self._checking_unmeasured_link)
-            or not 0 < elapsed <= PROMPT_REPORT
-        ):
+        if not self._extra_reads_left or not 0 < elapsed <= PROMPT_REPORT:
+            return
+        if self._reply_delay > PROMPT_REPORT and not self._checking_unmeasured_link:
+            if self._pace_target_read(cook=cook):
+                self._extra_read_at = self._last_send_at + SLOW_READ_INTERVAL
+                self._end_receive_window(by=self._extra_read_at)
             return
         if not cook and self._last_send_at == self._last_cook_request:
             self._saw_late_reply = True
-        if 0x0E in self._unanswered or self._saw_late_reply:
+        question = self._unanswered.get(0x0E)
+        if (
+            question is not None
+            and self._extra_reads_left == MAX_EXTRA_READS
+            and self._last_send_at != question
+        ):
+            # A push just after a regular poll says nothing about the question.
+            return
+        if question is not None or self._saw_late_reply:
             # With no speed sample, also leave the prompt-report window clear.
             # A five-second answer must not look like a reply to the extra read.
             grace = SLOW_READ_INTERVAL + (PROMPT_REPORT if self._checking_unmeasured_link else 0)
@@ -688,6 +737,18 @@ class WeberCloudSession:
         connection = self._connection
         if connection is None:
             raise WeberCloudSocketError("The Hub is not connected.")
+        # A previous fast sample is stale when the last settings poll is
+        # still unanswered and no prompt cook report accompanied it.
+        if (
+            self._reply_delay <= PROMPT_REPORT
+            and self._unanswered.get(0x07) == self._last_send_at
+            and asyncio.get_running_loop().time() - self._last_send_at > PROMPT_REPORT
+            and (
+                self._last_report_at is None
+                or not 0 <= self._last_report_at - self._last_send_at <= PROMPT_REPORT
+            )
+        ):
+            self._reply_delay = math.inf
         self._request_answered.clear()
         attempts = 0
         with suppress(TimeoutError):
@@ -698,10 +759,10 @@ class WeberCloudSession:
                     await self._async_write(
                         connection, 0x0E, b"", self.message_version, repeat_question=attempts > 1
                     )
-                    # On a slow connection, earlier polls can still be ahead
-                    # of this question. Give them the full answer window before
+                    # A quick connection can slow down with polls still ahead
+                    # of the question. Give them the full answer window before
                     # repeating it. The overall check still ends at 25 seconds.
-                    queued = self._reply_delay > PROMPT_REPORT and any(
+                    queued = any(
                         self._last_send_at - self._unanswered.get(kind, -math.inf)
                         < ANSWER_MATCH_WINDOW
                         for kind in (0x05, 0x07)
@@ -798,12 +859,28 @@ class WeberCloudSession:
                 self._answers_needed = ANSWERS_NEEDED
                 self._set_known_to_answer(False)
 
+    def _probe_read_busy(self, now: float) -> bool:
+        """Leave room for a plan and its start on a slow or unmeasured link."""
+        if self._reply_delay < SLOW_READ_INTERVAL:
+            return False
+        if self.controls.starting_plan is None:
+            # A regular poll can still show the plan ready during the storage wait.
+            return PLAN_COMMAND in self._unanswered
+        # A push can mask a queued read. Let the normal poll or an incoming
+        # report provide progress while a start or value request is in flight.
+        return not self._prompt_cook_reads and any(
+            now - self._unanswered.get(kind, -math.inf) < ANSWER_TIMEOUT
+            for kind in (SESSION_COMMAND, PROGRAM_REQUEST)
+        )
+
     async def _async_read_open_socket(self, type_value: int) -> None:
         now = asyncio.get_running_loop().time()
         asked_at = self._unanswered.get(type_value)
         if self._extra_reads_left is None:
             # A grill precheck must not inherit a previous change's timing.
             self._saw_late_reply = False
+        elif type_value == 0x05 and self._probe_read_busy(now):
+            return
         elif type_value == 0x05 and asked_at is None:
             # One intervening push must not delay a normal confirmation read.
             # On a continuous stream, avoid queuing reads faster than the Hub works.
@@ -1040,11 +1117,24 @@ class WeberCloudSession:
                 self._receive_alert(message)
                 continue
             if message.type_value == PROGRAM_RESPONSE:
-                self._probe_targets.receive(
+                delay = self._probe_targets.receive(
                     message.payload,
                     message.message_version,
                     time.monotonic(),
                 )
+                if self._read_for_change is not None and not self._probe_targets.read_pending:
+                    if self._read_for_change is self.controls.starting_plan:
+                        self._extra_read_at = math.inf
+                    self._read_for_change = None
+                # A long wait for the matching value can reveal a slow link
+                # after a retry. It cannot establish that the link is fast.
+                if (
+                    delay is not None
+                    and delay >= SLOW_READ_INTERVAL
+                    and self._reply_delay > PROMPT_REPORT
+                ):
+                    self._reply_delay = delay
+                    self._extra_read_at = math.inf
                 self.controls.receive_targets(self._probe_targets.refresh)
                 self._publish_partial()
                 self._target_read_due = True
@@ -1060,6 +1150,7 @@ class WeberCloudSession:
                     or (
                         self._extra_reads_left is not None
                         and self._extra_reads_left < MAX_EXTRA_READS - 1
+                        and (not self._uneven_replies or self._prompt_cook_reads >= 2)
                     )
                 ):
                     question = self._last_send_at
@@ -1436,6 +1527,18 @@ class WeberCloudSession:
                 self.last_failure_phase = "request_window_timeout"
             raise
 
+    def _next_cook_read(self) -> float:
+        """Avoid polling alongside a pending question or its retry."""
+        due = self._cook_activity_at + STATUS_INTERVAL
+        if self._extra_reads_left is not None and (
+            not self._checking_unmeasured_link or self._pushed_reports > 1
+        ):
+            # Leave time for a prompt answer before the silence limit.
+            question = self._unanswered.get(0x0E, -math.inf)
+            latest = self._cook_activity_at + HUB_SILENCE_LIMIT - PROMPT_REPORT
+            due = max(due, min(question + ANSWER_MATCH_WINDOW, latest))
+        return min(due, self._extra_read_at)
+
     async def _async_use_socket(
         self, status_callback: StatusCallback, error_callback: ErrorCallback
     ) -> None:
@@ -1481,13 +1584,11 @@ class WeberCloudSession:
                     await self._async_send_reads(self._async_send_status_read)
                 first_poll = False
             # Outside a change, ask for cook reports only when one is late.
-            if loop.time() >= min(self._extra_read_at, self._cook_activity_at + STATUS_INTERVAL):
+            if loop.time() >= self._next_cook_read():
                 if self._extra_reads_left and loop.time() >= self._extra_read_at:
                     self._extra_reads_left -= 1
                 await self._async_send_reads(self._async_send_cook_read)
-            deadline = min(
-                next_read, silent_at, self._cook_activity_at + STATUS_INTERVAL, self._extra_read_at
-            )
+            deadline = min(next_read, silent_at, self._next_cook_read())
             try:
                 status = await self._async_receive_until(connection, deadline)
             except WeberCloudRequestRejected as exc:

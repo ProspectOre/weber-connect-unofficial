@@ -160,7 +160,9 @@ def test_a_target_is_read_once_and_kept_for_the_whole_cook():
     assert poll(cache, [row], 0) == 2
     assert target(row) is None
     assert poll(cache, [row], 1) is None
-    cache.receive(program_frame(), 10, 1)
+    assert cache.read_pending
+    assert cache.receive(program_frame(), 10, 1) == 1
+    assert not cache.read_pending
     assert poll(cache, [row], 2) is None
     assert target(row) == 50
     row["step_id"] = 1
@@ -294,7 +296,9 @@ def test_an_error_that_was_not_about_the_read_does_not_lose_its_reply():
     assert cache.refused(1)
     assert cache.next_read(1) == 2
     cache.receive(program_frame(slot=1, plan=5), 10, 2)
-    cache.receive(program_frame(slot=1), 10, 2)
+    # An earlier slot can still be updated, but cannot time the pending read.
+    assert cache.receive(program_frame(slot=1), 10, 2) is None
+    assert cache.read_pending
     assert not cache.unreadable(1)
     assert cache.next_read(2) is None  # The other read is still open.
     poll(cache, rows, 3)

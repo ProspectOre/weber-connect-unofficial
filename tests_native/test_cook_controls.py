@@ -1071,6 +1071,80 @@ def test_plan_wait_observes_pushes_between_reads_and_stops_at_its_deadline(ready
     simulate(hub, scenario, known=True)
 
 
+@pytest.mark.parametrize(
+    ("reply", "expected_reads"),
+    [
+        ("held", [5, 10]),
+        ("late", [5, 10]),
+        ("silent", [5]),
+        ("cook_only", [10.1]),
+        ("different_target", [10.1]),
+    ],
+)
+def test_target_read_after_a_repeated_question_keeps_the_original_deadline(reply, expected_reads):
+    # The running plan and its value arrive separately. Only the latter can
+    # confirm the target. A response tied to elapsed time can still be too late.
+    hub = SimulatedHub()
+    hub.reports_stored_plan = False
+    questions = []
+    starts = []
+    programs = []
+    following = []
+
+    async def send(data):
+        loop = asyncio.get_running_loop()
+        kind = socket.decode_routed_message(data).type_value
+        if kind == 0x0E:
+            questions.append(data)
+            if len(questions) == 2:
+                loop.call_later(0.1, hub.process, data)
+        elif kind == 0x01:
+            starts.append(loop.time())
+            loop.call_later(31.5, hub.process, data)
+            loop.call_later(31.5, hub.report)
+        elif kind == 0x0B:
+            programs.append((loop.time(), data))
+            if reply != "cook_only":
+                loop.call_later(0.04, hub.push, 0x83, tlv(4, hub.cloud))
+            loop.call_later(0.1, hub.report)
+            if reply == "different_target":
+                plan, steps = hub.plans[0]
+                other = steps.replace((606).to_bytes(2, "little"), (700).to_bytes(2, "little"))
+                assert other != steps
+                hub.plans[0] = (plan, other)
+                loop.call_later(2.5, hub.process, data)
+            if reply == "late":
+                loop.call_later(21.5, hub.process, data)
+        elif kind == 0x05 and programs:
+            following.append(loop.time() - programs[0][0])
+            if reply == "held" and len(following) == 2:
+                loop.call_later(0.1, hub.process, programs[0][1])
+            elif reply != "silent":
+                loop.call_later(0.1, hub.report)
+        else:
+            loop.call_later(0.4, hub.process, data)
+
+    async def scenario(session):
+        hub.send = send
+        change = session.controls.async_set_probe_target(0, 60.6)
+        if reply == "held":
+            await change
+            assert session.controls.confirmed_changes == 1
+        else:
+            await refused(change, "not_confirmed")
+            assert asyncio.get_running_loop().time() - starts[0] == pytest.approx(45)
+        assert len(questions) == 2 and kinds(hub) == [0x04, 0x01]
+        assert len(programs) == 1
+        assert following == pytest.approx(expected_reads)
+        if reply == "late":
+            await asyncio.sleep(9)
+            assert session.program_read_counts["matched"] == 1
+            assert session.controls.confirmed_changes == 0
+            assert kinds(hub) == [0x04, 0x01]
+
+    simulate(hub, scenario, known=True)
+
+
 @pytest.mark.parametrize("ready", [True, False])
 def test_a_missing_target_value_cannot_keep_confirmation_open(ready):
     hub = SimulatedHub()
@@ -2009,6 +2083,85 @@ def check_slow_changes(slowdown, push_interval, first_push, delay, probe, *, sta
         assert session.controls.confirmed_changes == 2
         assert not hub.dropped
         worker.cancel()
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    ("delay", "interval", "offset", "start", "unmeasured"),
+    [
+        (4.2, 5, 2.7, 7.6, False),  # A push while a settings poll is queued.
+        (3.8, 11.8, 1.6, 4.9, False),  # An answer near a routine poll.
+        (6.8, 2.8, 0.4, 3.1, True),  # Independent pushes around a paced read.
+        (7.9, 2.8, 3, 2.9, True),  # An apparently quick second reply.
+        (8.5, 11.2, 2.1, 25.3, False),  # Several polls before the command.
+    ],
+)
+def test_a_late_answer_near_another_read_cannot_fill_a_slow_inbox(
+    delay, interval, offset, start, unmeasured
+):
+    # The Hub slows down after connection. Pushes continue while it works
+    # through settings, capabilities and a plan that is never reported ready.
+    hub = SlowHub(delay)
+    hub.reports_stored_plan = False
+    queued_send = hub.send
+    hub.send = lambda data: SimulatedHub.send(hub, data)
+
+    async def scenario(session):
+        await asyncio.sleep(25)
+        hub.send = queued_send
+        hub.push_reports(interval, offset)
+        worker = asyncio.create_task(hub.work())
+        try:
+            await asyncio.sleep(start)
+            if unmeasured:
+                session._reply_delay = math.inf
+            await session.controls.async_set_probe_target(0, 60.6)
+            await session.controls.async_clear_probe_target(0)
+            assert session.controls.confirmed_changes == 2
+            assert kinds(hub) == [0x04, 0x01, 0x01]
+        finally:
+            worker.cancel()
+            assert not hub.dropped
+
+    simulate(hub, scenario, known=True)
+
+
+def test_pushes_after_a_delayed_program_cannot_flood_the_next_check():
+    # A settings report and unsolicited cook reports can look like replies to
+    # our reads. The program itself took several seconds to come back.
+    hub = SlowHub(6.98)
+    hub.reports_stored_plan = False
+    queued_send = hub.send
+    hub.send = lambda data: SimulatedHub.send(hub, data)
+    reading = False
+
+    async def send(data):
+        nonlocal reading
+        loop = asyncio.get_running_loop()
+        kind = socket.decode_routed_message(data).type_value
+        await queued_send(data)
+        if kind == 0x0B:
+            reading = True
+            loop.call_later(0.08, hub.push, 0x83, tlv(4, hub.cloud))
+            loop.call_later(0.16, hub.report)
+        elif reading and kind == 0x05:
+            loop.call_later(0.1, hub.report)
+
+    async def scenario(session):
+        await asyncio.sleep(25)
+        hub.send = send
+        hub.push_reports(11.43, 2.36)
+        worker = asyncio.create_task(hub.work())
+        try:
+            await asyncio.sleep(17.18)
+            await session.controls.async_set_probe_target(0, 60.6)
+            await session.controls.async_clear_probe_target(0)
+            assert session.controls.confirmed_changes == 2
+            assert kinds(hub) == [0x04, 0x01, 0x01]
+        finally:
+            worker.cancel()
+            assert not hub.dropped
 
     simulate(hub, scenario, known=True)
 
