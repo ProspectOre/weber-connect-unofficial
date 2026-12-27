@@ -2203,6 +2203,86 @@ def test_b11_probe_change_behind_three_messages_is_not_refused(clear):
     simulate(hub, scenario, known=True)
 
 
+async def clear_after_three_questions(hub, session):
+    """Reproduce the successful change immediately before the b12 refusal."""
+
+    send = hub.send
+    questions = []
+
+    async def hold_questions(data):
+        if socket.decode_routed_message(data).type_value != 0x0E:
+            await send(data)
+            return
+        questions.append(data)
+        if len(questions) == 3:
+            loop = asyncio.get_running_loop()
+            for index, question in enumerate(questions):
+                loop.call_later(0.1 * (index + 1), hub.process, question)
+
+    hub.send = hold_questions
+    await session.controls.async_clear_probe_target(0)
+    await asyncio.sleep(0.4)
+    hub.send = send
+    assert len(questions) == 3 and kinds(hub) == [0x01]
+
+
+@pytest.mark.parametrize("behind", [3, 4, 5])
+@pytest.mark.parametrize("first_push", [9.97, 3.5])
+def test_a_retried_check_does_not_strand_the_next_probe_target(behind, first_push):
+    # The real Hub sent cook reports during a check but no capability report
+    # until after the deadline. Model older reports released by later reads.
+    hub = HoldingHub(0)
+    hub.probes[0].update(state=ACTIVE, plan=3)
+
+    async def scenario(session):
+        await clear_after_three_questions(hub, session)
+        read = socket.encode_routed_message(DEVICE_ID, APPLIANCE_ID, 1, 0x05, b"")
+        hub.behind = behind
+        hub.held = [read] * behind
+        loop = asyncio.get_running_loop()
+        # Cover a routine push near a retry and another between paced reads.
+        for offset in (0, 10, 20):
+            loop.call_later(first_push + offset, hub.report)
+        start = loop.time()
+        await session.controls.async_set_probe_target(0, 82.8)
+        assert session.controls.confirmed_changes == 2
+        assert kinds(hub) == [0x01, 0x04, 0x01]
+        assert loop.time() - start < 25
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    ("speed", "wait", "push", "offset"),
+    [
+        (5, 0, 0.5, 0.08),  # Continuous unsolicited reports.
+        (4, 11, 0.5, 0.08),  # A regular poll still ahead of the question.
+        (4.424, 6.114, 11.53, 0.32),  # A slow answer just after an unrelated poll.
+        (6, 0, 9.9, 0.07),  # A slow answer just after an extra read.
+        (7, 11, 0.5, 0.07),  # A push can hide a queued read across command steps.
+    ],
+)
+def test_a_retried_check_cannot_flood_a_slow_receiver(speed, wait, push, offset):
+    hub = SlowHub(0.1)
+    hub.probes[0].update(state=ACTIVE, plan=3)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(60)
+        await clear_after_three_questions(hub, session)
+        hub.delay = speed
+        hub.push_reports(push, offset)
+        await asyncio.sleep(wait)
+        await session.controls.async_set_probe_target(0, 82.8)
+        await session.controls.async_clear_probe_target(0)
+        assert session.controls.confirmed_changes == 3
+        assert kinds(hub) == [0x01, 0x04, 0x01, 0x01]
+        assert not hub.dropped
+        worker.cancel()
+
+    simulate(hub, scenario, known=True)
+
+
 @pytest.mark.parametrize("behind", range(6))
 def test_a_hub_that_holds_messages_confirms_every_change(behind):
     hub = HoldingHub(behind)
@@ -2240,8 +2320,9 @@ def test_a_hub_that_holds_messages_confirms_every_change(behind):
     simulate(hub, scenario, known=True)
 
 
+@pytest.mark.parametrize("unmeasured", [False, True])
 @pytest.mark.parametrize("reply", ["prompt", "late", "other", "malformed"])
-def test_extra_reads_are_bounded_and_never_authorize_a_command(reply):
+def test_extra_reads_are_bounded_and_never_authorize_a_command(reply, unmeasured):
     hub = SimulatedHub()
 
     async def scenario(session):
@@ -2259,15 +2340,20 @@ def test_extra_reads_are_bounded_and_never_authorize_a_command(reply):
                 loop.call_later(0.5 if reply == "prompt" else 0.51, hub.report)
 
         hub.send = send
+        if unmeasured:
+            session._reply_delay = float("inf")
         # Keep the regular ten-second late-report poll out of the measurement.
         for after in (8.75, 17.75):
             loop.call_later(after, hub.report)
         await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
         assert loop.time() - start == 25
-        assert [at for at, kind in sent if kind == 0x0E] == [0, 10, 20]
+        # At the ten-second boundary the last read can still be queued.
+        pending = unmeasured and reply == "prompt"
+        assert [at for at, kind in sent if kind == 0x0E] == ([0, 10] if pending else [0, 10, 20])
         assert {kind for _, kind in sent} <= {0x05, 0x0E}
+        first = 5.5 if unmeasured else 5
         assert [at for at, kind in sent if kind == 0x05] == (
-            [5, 6, 7, 8, 9] if reply == "prompt" else []
+            [first + i for i in range(5)] if reply == "prompt" else []
         )
 
     simulate(hub, scenario, known=True)

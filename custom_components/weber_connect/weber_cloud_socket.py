@@ -262,6 +262,8 @@ class WeberCloudSession:
         self._extra_read_at = math.inf
         self._extra_reads_left: int | None = None
         self._reply_delay = math.inf
+        self._checking_unmeasured_link = False
+        self._pushed_during_check = False
         self._pushed_reports: int
         self._reset_cook_timing()
         self._saw_late_reply = False
@@ -587,13 +589,15 @@ class WeberCloudSession:
     def _start_read_wait(self) -> None:
         """Give each step its own budget for extra reads."""
 
-        # A burst alone can end with this step. When replies are also uneven,
-        # the last read may still be queued. Keep its deadline across steps
-        # so a replacement does not fill the Hub's inbox just after removal.
-        if not self._uneven_replies or self._pushed_reports < 2:
+        # A push can hide a queued read. Keep its deadline across steps
+        # after a retry with pushes, or a burst with uneven replies. A retry
+        # alone must not delay the read that confirms the next command.
+        masked = self._pushed_during_check and math.isinf(self._reply_delay)
+        if not self._uneven_replies or (not masked and self._pushed_reports < 2):
             self._last_cook_request = -math.inf
         self._pushed_reports = 0
         self._extra_reads_left = MAX_EXTRA_READS
+        self._checking_unmeasured_link = False
 
     def _reset_cook_timing(self) -> None:
         self._uneven_replies = False
@@ -611,6 +615,17 @@ class WeberCloudSession:
             return
         if asked_at is None:
             self._pushed_reports += 1
+            # One unrelated push can fall between the question and the first
+            # extra read. Two outside the prompt window indicate a stream
+            # independent of our sends. Leave the slow receiver alone.
+            if (
+                self._checking_unmeasured_link
+                and self._extra_reads_left == MAX_EXTRA_READS
+                and self._pushed_reports > 1
+                and self._last_report_at is not None
+                and self._last_report_at - self._last_send_at > PROMPT_REPORT
+            ):
+                self._extra_read_at = math.inf
             return
         delay = received_at - asked_at
         if (
@@ -620,32 +635,37 @@ class WeberCloudSession:
         ):
             self._uneven_replies = True
 
-    def _note_report(self, received_at: float, *, requested: bool | None = None) -> None:
+    def _note_report(
+        self, received_at: float, *, sent_at: float | None = None, cook: bool = False
+    ) -> None:
         """Pace reads from report timing, separately from command authorization.
 
-        Cook reports (requested=None) can be unsolicited. Only a settings or capability
+        Cook reports can be unsolicited. Only a settings or capability
         report with a matching outstanding request updates the speed estimate. After the
         check, require evidence that a different message followed a cook read, too.
         """
 
         elapsed = received_at - self._last_send_at
-        if requested:
-            self._reply_delay = elapsed
+        if sent_at is not None:
+            self._reply_delay = received_at - sent_at
             self._reset_cook_timing()
-            if elapsed > PROMPT_REPORT:
+            if self._reply_delay > PROMPT_REPORT:
                 self._extra_read_at = math.inf
         if (
             not self._extra_reads_left
-            or self._reply_delay > PROMPT_REPORT
+            or (self._reply_delay > PROMPT_REPORT and not self._checking_unmeasured_link)
             or not 0 < elapsed <= PROMPT_REPORT
         ):
             return
-        if requested is not None and self._last_send_at == self._last_cook_request:
+        if not cook and self._last_send_at == self._last_cook_request:
             self._saw_late_reply = True
         if 0x0E in self._unanswered or self._saw_late_reply:
+            # With no speed sample, also leave the prompt-report window clear.
+            # A five-second answer must not look like a reply to the extra read.
+            grace = SLOW_READ_INTERVAL + (PROMPT_REPORT if self._checking_unmeasured_link else 0)
             self._extra_read_at = max(
                 self._last_send_at + EXTRA_READ_INTERVAL,
-                self._unanswered.get(0x0E, -math.inf) + SLOW_READ_INTERVAL,
+                self._unanswered.get(0x0E, -math.inf) + grace,
             )
             # A settings or capability report need not return from the receive loop.
             self._end_receive_window(by=self._extra_read_at)
@@ -660,6 +680,7 @@ class WeberCloudSession:
         """
 
         # A previous change cannot establish that the current one is backed up.
+        self._pushed_during_check = False
         self._saw_late_reply = False
         self._reset_cook_timing()
         if not self._known_to_answer:
@@ -685,10 +706,19 @@ class WeberCloudSession:
                         < ANSWER_MATCH_WINDOW
                         for kind in (0x05, 0x07)
                     )
+                    # A retry loses the speed sample. Regular settings polls pause
+                    # during changes, so waiting for another sample here can strand
+                    # the very question that would provide it. Let prompt reports
+                    # pace this check only, unless a poll may already be ahead of it.
+                    self._checking_unmeasured_link = math.isinf(self._reply_delay) and not queued
                     retry = ANSWER_MATCH_WINDOW if queued else ANSWER_TIMEOUT
-                    with suppress(TimeoutError):
+                    try:
                         async with asyncio.timeout(retry):
                             await self._request_answered.wait()
+                    except TimeoutError:
+                        pass
+                    finally:
+                        self._checking_unmeasured_link = False
         if self._connection is not connection:
             raise WeberCloudSocketError("The connection closed before the Hub answered.")
         # The answer may belong to an earlier attempt. It says nothing about
@@ -715,6 +745,7 @@ class WeberCloudSession:
         self._request_answered.set()
         if self._extra_reads_left is not None:
             # A regular poll can fall between a question and its prompt answer.
+            self._pushed_during_check = self._pushed_reports > 0
             self._saw_late_reply = self._last_send_at > asked_at and now - asked_at > PROMPT_REPORT
             self._extra_read_at = math.inf
             self._start_read_wait()
@@ -1020,12 +1051,23 @@ class WeberCloudSession:
                 self._end_receive_window()
                 continue
             if message.type_value == CAPABILITIES_RESPONSE:
-                requested = 0x0E in self._unanswered
+                # A lone intervening read may just have coincided with a slow
+                # answer. Without a speed sample, time the actual question until
+                # successive extra reads have each elicited a prompt report.
+                question = self._unanswered.get(0x0E)
+                if question is not None and (
+                    not self._checking_unmeasured_link
+                    or (
+                        self._extra_reads_left is not None
+                        and self._extra_reads_left < MAX_EXTRA_READS - 1
+                    )
+                ):
+                    question = self._last_send_at
                 self._receive_answer()
                 # A damaged answer grants nothing, so ask again.
                 self.capabilities_received = -1 not in parse_tlv(message.payload)
                 if self.capabilities_received:
-                    self._note_report(received_at, requested=requested)
+                    self._note_report(received_at, sent_at=question)
                 limits = parse_probe_limits(message.payload)
                 if all(item.minimum_dc < item.maximum_dc for item in limits):
                     # A clear answer without limits ends an unclear one and keeps the last range.
@@ -1039,13 +1081,14 @@ class WeberCloudSession:
                 # An old settings reply just after a different send can make a
                 # slow device look fast. Only time a request still last in line.
                 settings_at = self._unanswered.pop(0x07, None)
-                requested = settings_at == self._last_send_at
+                if settings_at != self._last_send_at:
+                    settings_at = None
                 fields = parse_tlv(message.payload)
                 if -1 in fields:
                     self.ignored_messages += 1
                     LOGGER.debug("Ignored a malformed appliance status")
                     continue
-                self._note_report(received_at, requested=requested)
+                self._note_report(received_at, sent_at=settings_at)
                 appliance_status = parse_appliance_status_payload(message.payload)
                 # A partial reply can omit state. An ambiguous state cannot authorize a change.
                 states = fields.get(17, [])
@@ -1224,7 +1267,7 @@ class WeberCloudSession:
                     self._recovery_started_at = None
                 self._last_clocked_cook_report = message if clocked else None
                 self._note_cook_timing(received_at, cook_requested_at)
-                self._note_report(received_at)
+                self._note_report(received_at, cook=True)
                 self._cook_activity_at = received_at
                 self._count_unanswered(received_at)
                 self._last_report_at = received_at
