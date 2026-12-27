@@ -25,6 +25,9 @@ Assistant. They may be outdoors, on a phone and near a fire. It should feel calm
   "Burner change: confirm".
 - **Refuse a change that depends on something unknown.** While a lit burner's level is unknown,
   no burner can be changed, because all levels are sent together.
+- **Send nothing to a device that has stopped answering.** Check that it answers before changing a
+  timer, probe target, setting or light. Grill temperature, burner and shutdown commands skip this
+  check, because they can make a fire safer, but still need a new report from the grill.
 - **Put what tells two controls apart first.** Home Assistant cuts long names off on a phone.
   On a control, a probe's nickname comes after its number.
 - Home Assistant sorts a device's controls by name. Choose names that put setting and

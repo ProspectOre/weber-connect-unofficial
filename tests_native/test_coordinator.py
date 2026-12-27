@@ -144,8 +144,30 @@ def test_coordinator_passes_paired_version_to_cloud_session(hass: object) -> Non
     with patch.object(coordinator_module, "WeberCloudSession") as build:
         coordinator = WeberCoordinator(hass, entry)
     build.assert_called_once_with(
-        hass, coordinator.cloud_client, entry.data[CONF_APPLIANCE_ID], message_version=11
+        hass,
+        coordinator.cloud_client,
+        entry.data[CONF_APPLIANCE_ID],
+        message_version=11,
+        known_to_answer=False,
     )
+
+
+def test_an_answer_over_the_cloud_is_remembered_after_a_restart(hass: object) -> None:
+    entry = _entry(hass)
+    before = dict(entry.data)
+    with patch.object(coordinator_module, "WeberCloudSession") as build:
+        coordinator = WeberCoordinator(hass, entry)
+        with patch.object(hass.config_entries, "async_update_entry") as update:
+            coordinator.cloud_session.answer_callback(False)
+            assert (
+                update.call_args.kwargs["data"][coordinator_module.CONF_ANSWERS_REQUESTS] is False
+            )
+            coordinator.cloud_session.answer_callback(True)
+        saved = update.call_args.kwargs["data"]
+        assert saved == {**before, coordinator_module.CONF_ANSWERS_REQUESTS: True}
+        entry.data.update(saved)
+        WeberCoordinator(hass, entry)
+    assert build.call_args.kwargs["known_to_answer"] is True
 
 
 def test_retired_local_mode_migrates_fail_closed_to_cloud_transport(hass: object) -> None:

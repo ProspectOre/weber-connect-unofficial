@@ -127,6 +127,8 @@ class SimulatedHub:
         self.grill_target: int | None = None
         self.after_shutdown = b"\x02"
         self.silent = False
+        # A real Hub was seen sending its own reports while nothing sent to it arrived.
+        self.deaf = False
         self.uptime = 0
         self.boot = 1
 
@@ -176,7 +178,7 @@ class SimulatedHub:
             self.commands.append((kind, payload))
         else:
             self.reads.append(kind)
-        if self.silent or kind in self.ignored:
+        if self.silent or self.deaf or kind in self.ignored:
             return
         if kind in self.refused:
             self.push(0x87, b"\x01")
@@ -258,6 +260,19 @@ class SimulatedHub:
             if self.plans.get(slot, (None,))[0] == stored:
                 probe.update(state=ACTIVE, program=program, plan=plan)
 
+    def go_deaf(self) -> None:
+        """Take no more requests, but keep sending reports unasked."""
+
+        self.deaf = True
+        self.report_unasked()
+
+    def report_unasked(self) -> None:
+        if self.deaf:
+            self.report()
+            settings = b"".join(tlv(tag, value) for tag, value in self.settings.items())
+            self.push(0x83, tlv(4, self.cloud) + tlv(17, self.power) + settings)
+            asyncio.get_running_loop().call_later(10, self.report_unasked)
+
     async def recv(self) -> bytes:
         item = await self.frames.get()
         if isinstance(item, Exception):
@@ -268,7 +283,9 @@ class SimulatedHub:
         return None
 
 
-def simulate(hub, scenario, *, errors=(), access=ControlAccess.CONTROLS, override=False):
+def simulate(
+    hub, scenario, *, errors=(), access=ControlAccess.CONTROLS, override=False, known=False
+):
     """Run a scenario against a live session on a virtual clock."""
 
     reported: list[str] = []
@@ -281,6 +298,7 @@ def simulate(hub, scenario, *, errors=(), access=ControlAccess.CONTROLS, overrid
             FakeCloudClient(),
             APPLIANCE_ID,
             message_version=hub.version,
+            known_to_answer=known,
             subscribe_delay=0,
         )
         session.controls.access = access
@@ -333,6 +351,340 @@ def test_target_is_set_replaced_and_cleared_with_each_command_sent_once(version)
         assert (controls.confirmed_changes, controls.unconfirmed_changes) == (4, 0)
 
     simulate(hub, scenario)
+
+
+def test_a_target_is_confirmed_as_soon_as_it_is_read_back():
+    hub = SimulatedHub()
+    push = hub.push
+
+    def push_no_report_after_the_target(kind, payload=b""):
+        push(kind, payload)
+        if kind == 0x86:
+            hub.ignored = {0x05}
+
+    hub.push = push_no_report_after_the_target
+
+    async def scenario(session):
+        started = asyncio.get_running_loop().time()
+        await session.controls.async_set_probe_target(0, 60)
+        assert asyncio.get_running_loop().time() - started < 10
+        assert session._probe_targets.read_counts["matched"] == 1
+
+    simulate(hub, scenario)
+
+
+def test_a_target_that_reads_back_differently_is_not_confirmed():
+    hub = SimulatedHub()
+    store = hub.store
+
+    def store_another_temperature(slot, plan, steps):
+        other = steps.replace((600).to_bytes(2, "little"), (700).to_bytes(2, "little"))
+        assert other != steps
+        store(slot, plan, other)
+
+    hub.store = store_another_temperature
+
+    async def scenario(session):
+        await refused(session.controls.async_set_probe_target(0, 60), "not_confirmed")
+        assert session._probe_targets.read_counts["matched"] == 1
+
+    simulate(hub, scenario)
+
+
+def test_a_connection_lost_while_asking_sends_nothing():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        lost = socket.WeberCloudSocketError("lost")
+        with patch.object(session, "async_takes_requests", side_effect=lost):
+            await refused(session.controls.async_start_timer(0, 5), "not_connected")
+        assert hub.commands == []
+
+    simulate(hub, scenario)
+
+
+HARMLESS_CHANGES = {
+    "target": lambda controls: controls.async_set_probe_target(0, 60),
+    "new target": lambda controls: controls.async_set_probe_target(1, 60),
+    "clear target": lambda controls: controls.async_clear_probe_target(1),
+    "timer": lambda controls: controls.async_start_timer(0, 5),
+    "cancel timer": lambda controls: controls.async_cancel_timer(1),
+    "name": lambda controls: controls.async_set_display_name("Patio"),
+    "light": lambda controls: controls.async_toggle_light(),
+}
+
+
+@pytest.mark.parametrize("change", HARMLESS_CHANGES.values(), ids=HARMLESS_CHANGES)
+def test_nothing_is_sent_to_a_hub_that_reports_but_takes_no_requests(change):
+    hub = simulated_grill()
+    hub.probes[1].update(temperature=250, state=ACTIVE, plan=3)
+    hub.timers[1] = (ACTIVE, 300, 0)
+
+    async def scenario(session):
+        hub.go_deaf()
+        started = asyncio.get_running_loop().time()
+        await refused(change(session.controls), "not_taking_requests")
+        assert asyncio.get_running_loop().time() - started <= 15
+        assert hub.commands == []
+        assert hub.probes[1]["state"] == ACTIVE
+        hub.deaf = False
+        await change(session.controls)
+        assert hub.commands
+
+    simulate(hub, scenario, access=ControlAccess.GRILL)
+
+
+def test_a_hub_that_was_already_deaf_at_a_restart_is_recognized():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        assert not session.capabilities_received
+        await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
+        assert hub.commands == []
+
+    async def start(session):
+        hub.report_unasked()
+        await asyncio.sleep(1)
+        await scenario(session)
+
+    hub.deaf = True
+    simulate(hub, start, known=True)
+
+
+def test_a_device_that_never_answers_the_question_keeps_its_controls():
+    hub = SimulatedHub()
+    hub.ignored = {0x0E}
+
+    async def scenario(session):
+        await session.controls.async_start_timer(0, 5)
+        await session.controls.async_set_probe_target(0, 60)
+        assert kinds(hub) == [0x02, 0x04, 0x01]
+
+    simulate(hub, scenario)
+
+
+@pytest.mark.parametrize("cause", ["update", "never recovers"])
+def test_a_device_that_stops_answering_for_good_gets_its_controls_back(cause):
+    hub = SimulatedHub()
+    remembered = []
+
+    async def scenario(session):
+        session.answer_callback = remembered.append
+        if cause == "update":
+            hub.ignored = {0x0E}
+            hub.boot += 1
+            hub.uptime = 0
+        else:
+            hub.go_deaf()
+        await asyncio.sleep(30)
+        await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
+        await asyncio.sleep(1800)
+        await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
+        assert remembered == []
+        await asyncio.sleep(2000)
+        assert remembered == [False]
+        assert hub.commands == []
+        if cause == "update":
+            await session.controls.async_start_timer(0, 5)
+        else:
+            await refused(session.controls.async_start_timer(0, 5), "not_confirmed")
+        # Asking went on, so the next answer restores the check.
+        hub.ignored = set()
+        hub.deaf = False
+        await asyncio.sleep(400)
+        assert remembered == [False, True]
+
+    simulate(hub, scenario)
+
+
+def test_an_answer_to_the_app_does_not_show_that_requests_arrive():
+    # A real Hub's answers to the Weber app reached Home Assistant too.
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        hub.go_deaf()
+        await asyncio.sleep(1)
+        hub.push(0x88, hub.capabilities)
+        await asyncio.sleep(1)
+        await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
+        assert hub.commands == []
+
+    simulate(hub, scenario)
+
+
+def test_a_device_that_answers_only_the_app_keeps_its_controls():
+    hub = SimulatedHub()
+    hub.ignored = {0x0E}
+    remembered = []
+
+    async def scenario(session):
+        session.answer_callback = remembered.append
+        await asyncio.sleep(16)
+        while hub.reads.count(0x0E) < 6:
+            await asyncio.sleep(16)
+            if asyncio.get_running_loop().time() - session._unanswered[0x0E] > 15:
+                hub.push(0x88, hub.capabilities)
+        assert session.capabilities_received
+        assert remembered == []
+        await session.controls.async_start_timer(0, 5)
+        assert kinds(hub) == [0x02]
+
+    simulate(hub, scenario)
+
+
+def test_answers_to_the_app_do_not_keep_a_device_refused():
+    hub = SimulatedHub()
+    remembered = []
+
+    async def scenario(session):
+        session.answer_callback = remembered.append
+        hub.go_deaf()
+        await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
+        for _exchange in range(8):
+            while asyncio.get_running_loop().time() - session._unanswered[0x0E] <= 15:
+                await asyncio.sleep(1)
+            hub.push(0x88, hub.capabilities)
+            await asyncio.sleep(600)
+        assert remembered == [False]
+
+    simulate(hub, scenario)
+
+
+def test_time_without_reports_does_not_count_as_unanswered():
+    hub = SimulatedHub()
+    remembered = []
+
+    async def scenario(session):
+        session.answer_callback = remembered.append
+        hub.silent = True
+        await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
+        await asyncio.sleep(2 * socket.ANSWER_MEMORY)
+        hub.go_deaf()
+        await asyncio.sleep(60)
+        assert remembered == []
+
+    silence = (
+        "Weber Cloud connection failed (TimeoutError): No response before the connection deadline"
+    )
+    simulate(
+        hub, scenario, errors=[silence] * int(2 * socket.ANSWER_MEMORY / socket.HUB_SILENCE_LIMIT)
+    )
+
+
+def test_a_read_only_device_that_is_asked_only_once_keeps_its_answer():
+    hub = SimulatedHub()
+    hub.ignored = {0x0E}
+    remembered = []
+
+    async def scenario(session):
+        session.answer_callback = remembered.append
+        await asyncio.sleep(2 * socket.ANSWER_MEMORY)
+        assert hub.reads.count(0x0E) == 2
+        assert remembered == []
+
+    simulate(hub, scenario, access=ControlAccess.READ_ONLY, known=True)
+
+
+def test_a_slow_answer_right_after_a_refusal_is_waited_for():
+    hub = SimulatedHub()
+    push = hub.push
+
+    async def scenario(session):
+        hub.go_deaf()
+        await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
+        hub.deaf = False
+        hub.push = lambda kind, payload=b"": (
+            asyncio.get_running_loop().call_later(9, push, kind, payload)
+            if kind == 0x88
+            else push(kind, payload)
+        )
+        started = asyncio.get_running_loop().time()
+        await session.controls.async_start_timer(0, 5)
+        assert asyncio.get_running_loop().time() - started < 11
+
+    simulate(hub, scenario)
+
+
+def test_a_damaged_answer_right_before_a_light_change_sends_nothing():
+    hub = simulated_grill()
+
+    async def scenario(session):
+        good, hub.capabilities = hub.capabilities, hub.capabilities[:-1]
+        await refused(session.controls.async_toggle_light(), "light_not_supported")
+        assert hub.commands == []
+        hub.capabilities = good
+        await asyncio.sleep(60)
+        await session.controls.async_toggle_light()
+        assert len(hub.commands) == 1
+
+    simulate(hub, scenario, access=ControlAccess.GRILL)
+
+
+def test_a_connection_replaced_while_asking_is_not_called_unanswered():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        hub.go_deaf()
+        asyncio.get_running_loop().call_later(12, hub.frames.put_nowait, OSError("lost"))
+        await refused(session.controls.async_start_timer(0, 5), "not_connected")
+        assert hub.commands == []
+
+    simulate(hub, scenario, errors=["Weber Cloud connection failed (TimeoutError): offline"] * 2)
+
+
+def test_a_target_read_back_after_a_late_report_is_not_confirmed():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        controls = session.controls
+        changed = asyncio.create_task(controls.async_set_probe_target(0, 60))
+        hub.ignored = {0x0B}
+        while controls._unmatched is None:
+            await asyncio.sleep(0.1)
+        controls.invalidate_report()
+
+        def show_target(probes):
+            probes[0]["target_temperature_c"] = 60.0
+
+        controls.receive_targets(show_target)
+        assert controls._waiting is not None and not controls._waiting[2].done()
+        changed.cancel()
+        with suppress(asyncio.CancelledError):
+            await changed
+
+    simulate(hub, scenario)
+
+
+def test_a_refused_question_shows_that_requests_arrive():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        hub.refused = {0x0E}
+        await session.controls.async_start_timer(0, 5)
+        assert kinds(hub) == [0x02]
+
+    simulate(hub, scenario)
+
+
+@pytest.mark.parametrize("command", ["shutdown", "burner off"])
+def test_a_deaf_grill_is_still_sent_what_makes_it_safer(command):
+    hub = simulated_grill(mode=MANUAL_MODE)
+
+    async def scenario(session):
+        controls = session.controls
+        hub.go_deaf()
+        await asyncio.sleep(1)
+        reads = hub.reads.count(0x0E)
+        if command == "shutdown":
+            controls.prepare_shutdown()
+            await refused(controls.async_shut_down(), "shutdown_not_confirmed")
+        else:
+            controls.prepare_burner_level(0, 0)
+            await refused(controls.async_confirm_burner_level(), "burner_not_confirmed")
+        assert kinds(hub) == [0x0C]
+        assert hub.reads.count(0x0E) == reads
+
+    simulate(hub, scenario, access=ControlAccess.GRILL, override=True)
 
 
 def test_a_finished_target_can_be_cleared_and_plan_ids_wrap():

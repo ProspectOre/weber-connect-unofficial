@@ -20,6 +20,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from .const import (
     CLOUD_OFFLINE_RETAINED_KEYS,
     CLOUD_READING_MAX_AGE,
+    CONF_ANSWERS_REQUESTS,
     CONF_APPLIANCE_ID,
     CONF_CLOUD_PASSWORD,
     CONF_COMPANION_ID,
@@ -91,10 +92,15 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.cloud_client,
             appliance_id,
             message_version=entry.data.get(CONF_MESSAGE_VERSION),
+            known_to_answer=entry.data.get(CONF_ANSWERS_REQUESTS) is True,
         )
         self.cloud_session.controls.access = self.options.control_access
         self.cloud_session.controls.burner_override = self.options.burner_override
         self.cloud_session.partial_callback = self._async_partial_status
+        # Kept across restarts, when a hub may already have stopped taking requests.
+        self.cloud_session.answer_callback = lambda answers: hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_ANSWERS_REQUESTS: answers}
+        )
         # Entry options can change before Home Assistant finishes unloading.
         # Consult the current choice at each send, including during a reload.
         self.cloud_session.controls.options_provider = lambda: WeberOptions.from_mapping(

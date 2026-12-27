@@ -503,6 +503,9 @@
     "not_connected": {
       "message": "The Weber device is not connected, so nothing was sent. Try again when readings are updating."
     },
+    "not_taking_requests": {
+      "message": "The Weber device is sending readings but did not answer Home Assistant, so nothing was sent. Try again in a few minutes, or make the change on the device or in the Weber app."
+    },
     "not_confirmed": {
       "message": "The Weber device did not confirm the change. Check the device or the Weber app before you try again."
     },
