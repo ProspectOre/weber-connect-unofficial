@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.4.0b11 — More time for a Hub that answers late
+
+Grill and burner controls have still never been tried on a real grill. Stay beside it.
+
+**What works differently**
+
+- Before a timer, probe target, setting or light change, the device now has 25 seconds to answer
+  instead of 15, so Home Assistant can ask three times instead of twice. A real Hub often answered
+  only once the next message reached it. No change was refused wrongly on 3.4.0b10, but two came
+  close. If a device takes no commands, the message now comes after 25 seconds. The longer time has
+  been tested only in simulation.
+
 ## 3.4.0b10 — When a device stops taking commands
 
 Grill and burner controls have still never been tried on a real grill. Stay beside it.

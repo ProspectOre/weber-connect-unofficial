@@ -82,7 +82,11 @@ ALERT_REPEAT_SECONDS = 60.0
 # Beyond this many alerts in that time, the oldest are forgotten first.
 MAX_RECENT_ALERTS = 256
 # How long a hub gets to show that it takes requests, before a command is sent.
-REQUEST_CHECK_TIMEOUT = 15.0
+# A real Hub often answered only once the next message was sent to it, so leave time to repeat
+# the question twice. Repeating it sooner than ANSWER_TIMEOUT makes a slow hub lose messages.
+REQUEST_CHECK_TIMEOUT = 25.0
+# Capabilities that arrive longer than this after our last question are not an answer to it.
+ANSWER_MATCH_WINDOW = 15.0
 # A hub that reports for this long without answering is no longer expected to answer.
 ANSWER_MEMORY = 3600.0
 # One answer can be meant for the Weber app, so two of our questions in a row must be answered.
@@ -581,7 +585,7 @@ class WeberCloudSession:
 
         now = asyncio.get_running_loop().time()
         asked_at = self._unanswered.get(0x0E)
-        if asked_at is None or now - asked_at > REQUEST_CHECK_TIMEOUT:
+        if asked_at is None or now - asked_at > ANSWER_MATCH_WINDOW:
             return
         del self._unanswered[0x0E]
         self._request_answered.set()
@@ -667,10 +671,7 @@ class WeberCloudSession:
             raise
         self.sent_requests += 1
         now = asyncio.get_running_loop().time()
-        if (
-            type_value == 0x0E
-            and now - self._unanswered.get(type_value, now) > REQUEST_CHECK_TIMEOUT
-        ):
+        if type_value == 0x0E and now - self._unanswered.get(type_value, now) > ANSWER_MATCH_WINDOW:
             self._answers_needed = ANSWERS_NEEDED
         self._unanswered[type_value] = now
         if type_value == 0x05:
