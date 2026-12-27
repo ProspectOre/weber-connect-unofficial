@@ -14,8 +14,10 @@ Grill and burner controls have still never been tried on a real grill. Stay besi
   Home Assistant now acts on a report that the plan is ready, even between polls. Waiting
   for the plan no longer uses up time needed to check the running target.
 - Home Assistant asks for the first readings once when it connects. If the device stays silent,
-  it asks again at the first regular poll. A probe or timer change can now proceed when two
-  valid reports arrive together and only the device's clock has advanced.
+  it asks again at the first regular poll.
+- When two reports arrive together, a reading from another probe no longer blocks a timer
+  or target change. A running timer can count down while Home Assistant checks it before
+  cancellation. Conflicting information about the selected timer or probe still stops the change.
 - During consecutive settings and light changes, Home Assistant gives queued reads time
   to return before asking again. This leaves room for regular readings on a slow device.
 - The request check still stops at 25 seconds. A status report alone cannot pass it. The checks

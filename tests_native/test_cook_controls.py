@@ -2045,6 +2045,143 @@ def repeat_report(hub, count):
     return patch.object(hub, "report", burst)
 
 
+@pytest.mark.parametrize("slot", [0, 1])
+def test_a_probe_reading_cannot_veto_a_timer_start(slot):
+    hub = SimulatedHub()
+    report = hub.report
+
+    def two_reports():
+        report()
+        # The same burst as the refused start, with a synthetic probe change.
+        hub.probes[0]["temperature"] += 1
+        hub.uptime += 258
+        report()
+
+    async def scenario(session):
+        with patch.object(hub, "report", two_reports):
+            await session.controls.async_start_timer(slot, 7)
+        assert kinds(hub) == [2]
+        assert hub.timers[slot][0] == ACTIVE
+        assert session.controls.confirmed_changes == 1
+
+    simulate(hub, scenario, known=True)
+
+
+def test_another_timer_and_probe_can_update_during_a_target_read():
+    hub = SimulatedHub()
+    report = hub.report
+    hub.probes[1] = hub.free_probe()
+
+    def two_reports():
+        report()
+        hub.timers[0] = (ACTIVE, 300000 - hub.uptime, hub.uptime)
+        hub.probes[0]["temperature"] += 1
+        report()
+
+    async def scenario(session):
+        with patch.object(hub, "report", two_reports):
+            await session.controls.async_set_probe_target(1, 60)
+            await session.controls.async_set_probe_target(1, 62)
+            await session.controls.async_clear_probe_target(1)
+        assert kinds(hub) == [4, 1, 1, 4, 1, 1]
+        assert session.controls.confirmed_changes == 4
+        assert hub.timers[0][0] == ACTIVE
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("fault", ["temperature", "plan", "removed", "restore"])
+def test_a_conflict_at_the_selected_probe_still_vetoes_the_change(fault):
+    hub = SimulatedHub()
+    report = hub.report
+
+    def two_reports():
+        report()
+        if fault == "plan":
+            hub.probes[0]["plan"] = 7
+        elif fault == "removed":
+            hub.probes.pop(0)
+        else:
+            hub.probes[0]["temperature"] = 701
+        report()
+        if fault == "restore":
+            hub.probes[0]["temperature"] = 250
+            report()
+
+    async def scenario(session):
+        with patch.object(hub, "report", two_reports):
+            await refused(session.controls.async_set_probe_target(0, 60), "report_unclear")
+        assert not hub.commands
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    ("remaining", "elapsed", "allowed"),
+    [(299000, 1000, True), (299000, 1900, True), (300000, 0, False), (210000, 1500, False)],
+)
+def test_a_running_timer_can_tick_while_cancel_reads_it(remaining, elapsed, allowed):
+    hub = SimulatedHub()
+    hub.timers[0] = (ACTIVE, 299500, 500)
+    report = hub.report
+
+    def two_reports():
+        report()
+        if hub.timers[0][0] == ACTIVE:
+            hub.timers[0] = (ACTIVE, remaining, elapsed)
+        report()
+
+    async def scenario(session):
+        with patch.object(hub, "report", two_reports):
+            change = session.controls.async_cancel_timer(0)
+            if allowed:
+                await change
+                assert kinds(hub) == [2] and hub.timers[0][0] == IDLE
+            else:
+                await refused(change, "report_unclear")
+                assert not hub.commands
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("fault", ["id", "elapsed", "missing", "drift", "boot"])
+def test_a_different_or_uncertain_countdown_is_never_cancelled(fault):
+    hub = SimulatedHub()
+    hub.timers[0] = (ACTIVE, 291000, 9000)
+
+    async def scenario(session):
+        receive = session.controls.receive_report
+        count = 0
+
+        def change_timer(data, **kwargs):
+            nonlocal count
+            count += 1
+            timer = data["timers"][0]
+            if fault == "drift":
+                # Each pair differs by only one second, but the total loses two.
+                timer["time_remaining_s"] -= count - 1
+            elif count == 2:
+                if fault == "id":
+                    timer["timer_id"] = 2
+                elif fault == "elapsed":
+                    timer["time_elapsed_s"] -= 1
+                elif fault == "missing":
+                    timer["time_remaining_s"] = None
+                else:
+                    # Exercise this layer separately from socket session invalidation.
+                    data["boot_count"] += 1
+            receive(data, **kwargs)
+
+        with (
+            repeat_report(hub, 3),
+            patch.object(session.controls, "receive_report", change_timer),
+        ):
+            await refused(session.controls.async_cancel_timer(0), "report_unclear")
+        assert not hub.commands
+
+    simulate(hub, scenario, known=True)
+
+
 def test_matching_reports_through_a_probe_replacement_need_no_retry():
     hub = SimulatedHub()
 
@@ -2058,9 +2195,7 @@ def test_matching_reports_through_a_probe_replacement_need_no_retry():
     simulate(hub, scenario, known=True)
 
 
-@pytest.mark.parametrize(
-    "conflict", ["changed", "other slot", "restored", "late", "reboot", "same tick"]
-)
+@pytest.mark.parametrize("conflict", ["changed", "restored", "late", "reboot", "same tick"])
 def test_conflicting_or_unordered_reports_cannot_authorize_a_change(conflict):
     hub = SimulatedHub()
 
@@ -2071,8 +2206,6 @@ def test_conflicting_or_unordered_reports_cannot_authorize_a_change(conflict):
             report()
             if conflict in ("changed", "restored"):
                 hub.timers[0] = (ACTIVE, 90000, 0)
-            elif conflict == "other slot":
-                hub.probes[0]["temperature"] = 251
             elif conflict == "late":
                 hub.uptime -= 2
             elif conflict == "reboot":

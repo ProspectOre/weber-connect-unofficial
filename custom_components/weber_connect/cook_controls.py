@@ -11,9 +11,9 @@ import asyncio
 import math
 from collections.abc import AsyncIterator, Callable, Set
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from .capabilities import ReportedControls, TemperatureLimits
 from .const import CLOUD_READING_MAX_AGE
@@ -88,6 +88,7 @@ BROILER_TYPES = frozenset({13, 14})
 
 CookReport = dict[str, Any]
 Match = Callable[[CookReport], bool]
+SlotGroup = Literal["probes", "timers"]
 
 
 class Source(Enum):
@@ -103,7 +104,7 @@ class _PendingRead:
 
     source: Source
     accepts: Match
-    allow_clock_updates: bool
+    slot: _SlotRead | None
     ready: asyncio.Future[None]
     report: CookReport | None = None
 
@@ -173,6 +174,40 @@ def _out_of_range(limits: TemperatureLimits) -> CookControlError:
 
 def _row(rows: list[dict[str, Any]], slot: int) -> dict[str, Any]:
     return next((row for row in rows if row.get("slot_index") == slot), {})
+
+
+@dataclass(slots=True)
+class _SlotRead:
+    """Evidence for the requested slot while several cook reports arrive together."""
+
+    group: SlotGroup
+    number: int
+    timer_totals: set[int] = field(default_factory=set)
+
+    def agrees(self, previous: CookReport, current: CookReport) -> bool:
+        if previous["boot_count"] != current["boot_count"]:
+            return False
+        before = _row(previous[self.group], self.number)
+        after = _row(current[self.group], self.number)
+        if before == after:
+            return True
+        if self.group != "timers" or before.get("state") not in RUNNING_SESSION_STATES:
+            return False
+
+        # During cancellation the same timer may count down. Its two counters
+        # are truncated to seconds, so the totals can differ by one second
+        # across the entire read. A fresh allowance per pair would allow drift.
+        left, spent = before.get("time_remaining_s"), before.get("time_elapsed_s")
+        remaining, elapsed = after.get("time_remaining_s"), after.get("time_elapsed_s")
+        if left is None or spent is None or remaining is None or elapsed is None:
+            return False
+        self.timer_totals.update((left + spent, remaining + elapsed))
+        return (
+            remaining <= left
+            and spent <= elapsed
+            and max(self.timer_totals) - min(self.timer_totals) <= 1
+            and before | {"time_remaining_s": remaining, "time_elapsed_s": elapsed} == after
+        )
 
 
 def _timer_state(report: CookReport, slot: int) -> str | None:
@@ -342,17 +377,17 @@ class CookControls:
         previous = self._report
         valid = not readings_only and report.get("control_evidence_valid", True)
         self._clock_advanced = valid and _is_newer(report, previous)
-        # Only a probe or timer read may follow an uninterrupted run of identical
-        # states. Compare adjacent reports so a change and reversal still veto it.
+        # Follow only adjacent, ordered reports for the requested slot. A conflict
+        # breaks the chain even if the slot returns to its original state.
         read = self._next_report
         if (
             read is not None
-            and read.allow_clock_updates
+            and read.slot is not None
             and self._report_valid
             and self._clock_advanced
             and previous is not None
             and read.report is previous
-            and previous | {"time_since_boot_raw": report["time_since_boot_raw"]} == report
+            and read.slot.agrees(previous, report)
         ):
             read.report = report
         self._report_valid = valid
@@ -744,16 +779,20 @@ class CookControls:
         if self._link.target_unreadable(slot):
             raise CookControlError("target_unreadable")
 
-    async def _async_slot_report(self, *, must_answer: bool = True) -> CookReport:
-        """Read probe and timer slots, allowing only the device's uptime to advance."""
+    async def _async_slot_report(
+        self, group: SlotGroup, slot: int, *, must_answer: bool = True
+    ) -> CookReport:
+        """Read one probe or timer while other slots continue reporting."""
 
-        return await self._async_current_report(must_answer=must_answer, allow_clock_updates=True)
+        return await self._async_current_report(
+            must_answer=must_answer, slot=_SlotRead(group, slot)
+        )
 
     async def async_set_probe_target(self, slot: int, celsius: float) -> None:
         """Replace a probe's simple target with one temperature."""
 
         async with self._change_slot():
-            report = await self._async_slot_report()
+            report = await self._async_slot_report("probes", slot)
             probe = _row(report["probes"], slot)
             target_dc = round(celsius * 10) if math.isfinite(celsius) else MAX_TARGET_DC + 1
             self._validate_probe_target(probe, slot, target_dc)
@@ -761,9 +800,8 @@ class CookControls:
             if replacing:
                 try:
                     async with self._link.extra_status_reads():
-                        current = _row(
-                            (await self._async_slot_report(must_answer=False))["probes"], slot
-                        )
+                        latest = await self._async_slot_report("probes", slot, must_answer=False)
+                    current = _row(latest["probes"], slot)
                     if current.get("state") not in FREE_SESSION_STATES:
                         raise CookControlError("probe_state_unknown", number=str(slot + 1))
                     self._validate_probe_target(current, slot, target_dc)
@@ -792,14 +830,14 @@ class CookControls:
         """Remove a probe's simple target, if it has one."""
 
         async with self._change_slot():
-            report = await self._async_slot_report()
+            report = await self._async_slot_report("probes", slot)
             await self._async_remove_target(_row(report["probes"], slot), slot)
 
     async def async_start_timer(self, slot: int, minutes: int) -> None:
         """Start a timer that is idle or finished."""
 
         async with self._change_slot():
-            state = _timer_state(await self._async_slot_report(), slot)
+            state = _timer_state(await self._async_slot_report("timers", slot), slot)
             if state in ACTIVE_SESSION_STATES:
                 raise CookControlError("timer_running", number=str(slot + 1))
             if state != "COMPLETE" and state not in FREE_SESSION_STATES:
@@ -825,7 +863,7 @@ class CookControls:
             return _timer_state(report, slot) in FREE_SESSION_STATES
 
         async with self._change_slot():
-            report = await self._async_slot_report()
+            report = await self._async_slot_report("timers", slot)
             if is_free(report):
                 return
             if _timer_state(report, slot) not in OCCUPIED_SESSION_STATES:
@@ -1072,7 +1110,7 @@ class CookControls:
         offline: str = "not_connected",
         unclear: str = "report_unclear",
         must_answer: bool = False,
-        allow_clock_updates: bool = False,
+        slot: _SlotRead | None = None,
         answer_timeout: float = ANSWER_TIMEOUT,
     ) -> CookReport:
         """Ask the Hub for its state now, so a change is never based on an old one.
@@ -1097,7 +1135,7 @@ class CookControls:
             if must_answer:
                 await self._async_check_requests_arrive()
             received: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-            read = _PendingRead(source, accepts, allow_clock_updates, received)
+            read = _PendingRead(source, accepts, slot, received)
             self._next_report = read
             try:
                 async with asyncio.timeout(FRESH_REPORT_TIMEOUT):
