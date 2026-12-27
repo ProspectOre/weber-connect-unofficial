@@ -135,16 +135,26 @@ async def test_disconnect_preserves_registered_controls_and_probe_limits(hass):
             }
 
         before = registered()
-        burners = [
+        optional = [
             registry.async_get_entity_id(platform, DOMAIN, f"{ADDRESS}_{key}")
-            for platform, key in [("number", "burner_1_set_level"), ("button", "confirm_burner")]
+            for platform, key in [
+                ("number", "burner_1_set_level"),
+                ("button", "confirm_burner"),
+                ("button", "toggle_light"),
+                ("switch", "prepare_shutdown"),
+                ("button", "confirm_shutdown"),
+                ("number", "set_grill_target"),
+                ("button", "confirm_grill_target"),
+            ]
         ]
-        assert all(hass.states.get(entity).state != "unavailable" for entity in burners)
+        timer = registry.async_get_entity_id("button", DOMAIN, f"{ADDRESS}_timer_1_start")
+        assert all(hass.states.get(entity).state != "unavailable" for entity in [*optional, timer])
         assert before and controls.reported.shutdown and controls.burners_supported
         controls.connection_closed()
         entry.runtime_data.coordinator.async_update_listeners()
         assert registered() == before
-        assert all(hass.states.get(entity).state == "unavailable" for entity in burners)
+        assert all(hass.states.get(entity).state == "unavailable" for entity in optional)
+        assert hass.states.get(timer).state != "unavailable"
         assert controls.limits(0).maximum_dc == 700
         assert not controls.reported.shutdown and not controls.burners_supported
         assert await hass.config_entries.async_unload(entry.entry_id)

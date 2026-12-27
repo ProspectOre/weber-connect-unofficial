@@ -268,7 +268,7 @@ class CookControls:
         self._sent_at = 0.0
         self._sent_after: CookReport | None = None
         self.options_provider: Callable[[], WeberOptions] | None = None
-        self.confirming_probe: int | None = None
+        self._started_probe: int | None = None
         self._waiting: tuple[Source, Match, asyncio.Future[bool]] | None = None
         self._report_shows_change = True
         self._answered = asyncio.Event()
@@ -613,6 +613,17 @@ class CookControls:
             and command.target_dc > round(temperature * 10)
             and not self._link.target_unreadable(command.slot)
         )
+
+    @property
+    def confirming_probe(self) -> int | None:
+        """The probe whose new target is running and needs reading to confirm it.
+
+        A device may refuse to read a target that has not started, which would end the change.
+        """
+        if self._started_probe is None or self._report is None:
+            return None
+        probe = _row(self._report["probes"], self._started_probe)
+        return self._started_probe if probe.get("state") in RUNNING_SESSION_STATES else None
 
     def _plan_is_stored(self, command: StartProbeTarget, states: set[str]) -> bool:
         """Whether the latest report shows this plan in one of these states."""
@@ -1043,8 +1054,6 @@ class CookControls:
         finished: asyncio.Future[bool] = loop.create_future()
         self._waiting = (source, matches, finished)
         self._sent_after = None
-        last = commands[-1]
-        self.confirming_probe = last.slot if isinstance(last, StartProbeTarget) else None
         self._report_shows_change = report_shows_change
         confirmed = nothing_sent = False
         try:
@@ -1054,6 +1063,8 @@ class CookControls:
                         await self._async_wait_for_plan(command, finished)
                     if finished.done():
                         break
+                    if isinstance(command, StartProbeTarget):
+                        self._started_probe = command.slot
                     self._approved = (command, self._report, self._stops)
                     self._errors_expected_until = loop.time() + COMMAND_ERROR_WINDOW
                     try:
@@ -1077,7 +1088,7 @@ class CookControls:
         finally:
             self._waiting = None
             self._approved = None
-            self.confirming_probe = None
+            self._started_probe = None
             self.confirmed_changes += confirmed
             self.unsent_changes += nothing_sent
             self.unconfirmed_changes += not confirmed and not nothing_sent

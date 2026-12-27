@@ -138,6 +138,10 @@ class WeberGrillTemperature(WeberControlEntity, NumberEntity):
         )
 
     @property
+    def available(self) -> bool:
+        return super().available and self._controls.grill_limits() is not None
+
+    @property
     def native_value(self) -> float | None:
         """Return the temperature waiting to be confirmed. A sensor shows the reported one."""
 

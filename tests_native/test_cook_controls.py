@@ -447,6 +447,27 @@ def test_a_device_that_never_reports_a_stored_plan_is_still_started():
     simulate(hub, scenario)
 
 
+def test_a_stored_target_is_not_read_until_it_runs():
+    """A device may refuse to read a target that has not started."""
+
+    hub = SimulatedHub()
+    hub.store_delay = 2
+    send = hub.send
+
+    async def refuse_early_reads(data) -> None:
+        hub.refused = set() if hub.probes[0]["state"] == ACTIVE else {0x0B}
+        await send(data)
+
+    hub.send = refuse_early_reads
+
+    async def scenario(session):
+        await session.controls.async_set_probe_target(0, 60)
+        assert kinds(hub) == [0x04, 0x01]
+        assert hub.reads.count(0x0B) == 1
+
+    simulate(hub, scenario)
+
+
 def test_a_stored_plan_reported_as_primed_is_started_after_the_wait():
     hub = SimulatedHub()
     store = hub.store

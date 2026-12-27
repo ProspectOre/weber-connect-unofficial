@@ -125,6 +125,10 @@ class WeberToggleLightButton(WeberGrillButton):
     _attr_translation_key = "toggle_light"
     _attr_icon = "mdi:lightbulb-outline"
 
+    @property
+    def available(self) -> bool:
+        return super().available and self._controls.reported.light
+
     async def async_press(self) -> None:
         await self._async_control(self._controls.async_toggle_light())
 
@@ -144,6 +148,10 @@ class WeberConfirmGrillTemperatureButton(WeberConfirmButton):
 
     _attr_translation_key = "confirm_grill_target"
     _attr_icon = "mdi:grill"
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._controls.grill_limits() is not None
 
     async def async_press(self) -> None:
         await self._async_confirm(self._controls.async_confirm_grill_temperature())
@@ -168,6 +176,10 @@ class WeberConfirmShutdownButton(WeberConfirmButton):
 
     _attr_translation_key = "confirm_shutdown"
     _attr_icon = "mdi:power"
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._controls.reported.shutdown
 
     async def async_press(self) -> None:
         await self._async_confirm(self._controls.async_shut_down())
