@@ -56,10 +56,11 @@ the integration. The other options that were considered follow each choice.
 - While a burner that lists no levels is lit, every burner change is refused, because its level
   is unknown. *Or: allow only turning other burners off, or hide all burner controls.*
 - That burner gets no level control. *Or: show it as unavailable, or offer only "off".*
-- A Bluetooth error gives fixed advice, worded by whether an adapter can see the device. It
-  names no adapter or proxy. *Or: keep Home Assistant's text with the names removed, or use one
+- Bluetooth errors give fixed advice and name no adapter or proxy. When the device can't be
+  reached, the advice depends on whether an adapter can see it. *Or: keep Home Assistant's text with the names removed, or use one
   message for everything.*
-- A cloud error says to check Home Assistant's internet connection, with no technical name.
+- A cloud network error says to check Home Assistant's internet connection, with no technical
+  name.
   *Or: show the type of error.*
 - After a grill restarts, its optional controls are unavailable until it says what it supports.
   It is asked again with gaps that grow to five minutes. *Or: leave the controls on, or ask at
