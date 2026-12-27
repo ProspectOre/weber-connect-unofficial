@@ -431,7 +431,7 @@ def test_nothing_is_sent_to_a_hub_that_reports_but_takes_no_requests(change):
         await change(session.controls)
         assert hub.commands
 
-    simulate(hub, scenario, access=ControlAccess.GRILL)
+    simulate(hub, scenario, known=True, access=ControlAccess.GRILL)
 
 
 def test_a_hub_that_was_already_deaf_at_a_restart_is_recognized():
@@ -494,7 +494,7 @@ def test_a_device_that_stops_answering_for_good_gets_its_controls_back(cause):
         await asyncio.sleep(400)
         assert remembered == [False, True]
 
-    simulate(hub, scenario)
+    simulate(hub, scenario, known=True)
 
 
 def test_an_answer_to_the_app_does_not_show_that_requests_arrive():
@@ -509,7 +509,7 @@ def test_an_answer_to_the_app_does_not_show_that_requests_arrive():
         await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
         assert hub.commands == []
 
-    simulate(hub, scenario)
+    simulate(hub, scenario, known=True)
 
 
 def test_a_device_that_answers_only_the_app_keeps_its_controls():
@@ -532,6 +532,59 @@ def test_a_device_that_answers_only_the_app_keeps_its_controls():
     simulate(hub, scenario)
 
 
+@pytest.mark.parametrize("known", [False, True])
+def test_one_answer_to_the_app_at_the_wrong_moment_proves_nothing(known):
+    hub = SimulatedHub()
+    hub.ignored = {0x0E}
+    remembered = []
+
+    async def scenario(session):
+        session.answer_callback = remembered.append
+        send = hub.send
+
+        async def send_while_the_app_asks(data):
+            await send(data)
+            # Every third question of ours meets an answer that is meant for the app.
+            if (
+                socket.decode_routed_message(data).type_value == 0x0E
+                and hub.reads.count(0x0E) % 3 == 0
+            ):
+                hub.push(0x88, hub.capabilities)
+
+        hub.send = send_while_the_app_asks
+        await asyncio.sleep(24 * 3600)
+        assert remembered == ([False] if known else [])
+
+    simulate(hub, scenario, known=known)
+
+
+def test_a_closed_connection_is_not_asked():
+    async def scenario():
+        session = socket.WeberCloudSession(
+            FakeHass(), FakeCloudClient(), APPLIANCE_ID, known_to_answer=True
+        )
+        with pytest.raises(socket.WeberCloudSocketError):
+            await session.async_takes_requests()
+
+    asyncio.run(scenario())
+
+
+def test_a_device_that_answers_is_known_after_two_questions():
+    hub = SimulatedHub()
+    remembered = []
+
+    async def scenario(session):
+        session.answer_callback = remembered.append
+        assert not session._known_to_answer
+        await asyncio.sleep(35)
+        assert remembered == [True]
+        asked = hub.reads.count(0x0E)
+        await asyncio.sleep(3600)
+        assert hub.reads.count(0x0E) == asked
+
+    simulate(hub, scenario)
+
+
 def test_answers_to_the_app_do_not_keep_a_device_refused():
     hub = SimulatedHub()
     remembered = []
@@ -547,7 +600,7 @@ def test_answers_to_the_app_do_not_keep_a_device_refused():
             await asyncio.sleep(600)
         assert remembered == [False]
 
-    simulate(hub, scenario)
+    simulate(hub, scenario, known=True)
 
 
 def test_time_without_reports_does_not_count_as_unanswered():
@@ -567,7 +620,10 @@ def test_time_without_reports_does_not_count_as_unanswered():
         "Weber Cloud connection failed (TimeoutError): No response before the connection deadline"
     )
     simulate(
-        hub, scenario, errors=[silence] * int(2 * socket.ANSWER_MEMORY / socket.HUB_SILENCE_LIMIT)
+        hub,
+        scenario,
+        known=True,
+        errors=[silence] * int(2 * socket.ANSWER_MEMORY / socket.HUB_SILENCE_LIMIT),
     )
 
 
@@ -602,7 +658,7 @@ def test_a_slow_answer_right_after_a_refusal_is_waited_for():
         await session.controls.async_start_timer(0, 5)
         assert asyncio.get_running_loop().time() - started < 11
 
-    simulate(hub, scenario)
+    simulate(hub, scenario, known=True)
 
 
 def test_a_damaged_answer_right_before_a_light_change_sends_nothing():
@@ -617,7 +673,7 @@ def test_a_damaged_answer_right_before_a_light_change_sends_nothing():
         await session.controls.async_toggle_light()
         assert len(hub.commands) == 1
 
-    simulate(hub, scenario, access=ControlAccess.GRILL)
+    simulate(hub, scenario, known=True, access=ControlAccess.GRILL)
 
 
 def test_a_connection_replaced_while_asking_is_not_called_unanswered():
@@ -629,7 +685,12 @@ def test_a_connection_replaced_while_asking_is_not_called_unanswered():
         await refused(session.controls.async_start_timer(0, 5), "not_connected")
         assert hub.commands == []
 
-    simulate(hub, scenario, errors=["Weber Cloud connection failed (TimeoutError): offline"] * 2)
+    simulate(
+        hub,
+        scenario,
+        known=True,
+        errors=["Weber Cloud connection failed (TimeoutError): offline"] * 2,
+    )
 
 
 def test_a_target_read_back_after_a_late_report_is_not_confirmed():
