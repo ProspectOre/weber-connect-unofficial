@@ -674,6 +674,11 @@ class CookControls:
         )
 
     @property
+    def starting_plan(self) -> StartProbeTarget | None:
+        """The start awaiting confirmation, even if a late report invalidated its evidence."""
+        return self._starting_plan
+
+    @property
     def confirming_probe(self) -> int | None:
         """Read only the running plan that can confirm this start.
 

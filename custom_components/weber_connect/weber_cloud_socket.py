@@ -27,7 +27,7 @@ from .capabilities import (
     parse_reported_controls,
 )
 from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE_SLOTS
-from .cook_commands import CookCommand, encode_cook_command
+from .cook_commands import CookCommand, StartProbeTarget, encode_cook_command
 from .cook_controls import (
     ANSWER_TIMEOUT,
     PLAN_READ_INTERVAL,
@@ -293,7 +293,7 @@ class WeberCloudSession:
         self._probe_targets = ProbeTargets()
         self._program_version = MESSAGE_VERSION
         # Identify the probe whose program was requested by the waiting change.
-        self._read_for_change: int | None = None
+        self._read_for_change: StartProbeTarget | None = None
         self._target_read_due = False
         # The reason given for the last refused target read.
         self.program_read_error: str | None = None
@@ -541,7 +541,7 @@ class WeberCloudSession:
         if slot is not None:
             if self._extra_reads_left is not None:
                 self._extra_reads_left = MAX_EXTRA_READS
-            self._read_for_change = wanted
+            self._read_for_change = self.controls.starting_plan
             await self._async_send(
                 PROGRAM_REQUEST,
                 bytes([PROBE_SESSION, slot]),
@@ -996,10 +996,10 @@ class WeberCloudSession:
                 read_refused = self._probe_targets.refused(time.monotonic())
                 if read_refused:
                     self.program_read_error = parse_error_payload(message.payload)["error_type"]
-                # A read that no change asked for was sent before any waiting command.
+                # A late report can invalidate the evidence but cannot change who asked.
                 earlier_read = read_refused and (
                     self._read_for_change is None
-                    or self._read_for_change != self.controls.confirming_probe
+                    or self._read_for_change is not self.controls.starting_plan
                 )
                 if self.controls.receive_error(may_answer_read=earlier_read) or read_refused:
                     # Whoever sent the command was told. If a status read was refused

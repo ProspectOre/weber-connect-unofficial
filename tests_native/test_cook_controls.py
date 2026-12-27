@@ -2454,6 +2454,31 @@ def test_a_probe_that_cannot_be_read_does_not_stop_a_change_to_another(fault):
     simulate(hub, scenario)
 
 
+def test_a_late_report_does_not_hide_refusal_of_the_current_target_read():
+    hub = SimulatedHub()
+    hub.refused = {0x0B}
+    answer = hub.send
+    read_at = []
+
+    async def send(data):
+        if socket.decode_routed_message(data).type_value == 0x0B:
+            read_at.append(asyncio.get_running_loop().time())
+            # Invalidate the running report between the read and its refusal.
+            hub.uptime -= 2
+            hub.report()
+        await answer(data)
+
+    hub.send = send
+
+    async def scenario(session):
+        await refused(session.controls.async_set_probe_target(0, 60), "not_confirmed")
+        assert session.target_unreadable(0)
+        assert len(read_at) == 1
+        assert asyncio.get_running_loop().time() - read_at[0] < 1
+
+    simulate(hub, scenario, known=True)
+
+
 def test_a_hub_that_refuses_target_reads_is_found_out():
     hub = SimulatedHub()
     hub.refused = {0x0B}
