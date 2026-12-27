@@ -132,7 +132,7 @@ async def test_cloud_status_reads_use_the_saved_controller_version(saved, expect
     session._connection = connection
     await read_once(session)
     await read_once(session)
-    assert assert_telemetry_requests(connection) == [0x0E, 0x05, 0x07] * 2 + [0x07, 0x05]
+    assert assert_telemetry_requests(connection) == [0x05, 0x0E, 0x07, 0x07, 0x05]
     assert {socket.decode_routed_message(frame).message_version for frame in connection.sent} == {
         expected
     }
@@ -284,7 +284,7 @@ async def test_first_status_subscribes_once_and_next_status_reuses_socket() -> N
     assert first["kind"] == "cook_session_status"
     assert second["kind"] == "cook_session_status"
     types = assert_telemetry_requests(connection)
-    assert types[:initial_count] == [0x0E, 0x05, 0x07, 0x0E, 0x05, 0x07]
+    assert types[:initial_count] == [0x05, 0x0E, 0x07]
     assert types[initial_count:] == [0x07, 0x05]
     assert cloud.wake_calls == [APPLIANCE_ID]
     connect.assert_awaited_once()

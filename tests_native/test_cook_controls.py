@@ -136,10 +136,10 @@ class SimulatedHub:
     def free_probe(temperature: int | None = 250) -> dict:
         return {"state": PROBED, "temperature": temperature, "program": ZERO, "plan": 0}
 
-    def push(self, kind: int, payload: bytes = b"") -> None:
+    def push(self, kind: int, payload: bytes = b"", *, sequence: int = 7) -> None:
         self.frames.put_nowait(
             socket.encode_routed_message(
-                APPLIANCE_ID, DEVICE_ID, 7, kind, payload, message_version=self.version
+                APPLIANCE_ID, DEVICE_ID, sequence, kind, payload, message_version=self.version
             )
         )
 
@@ -672,7 +672,7 @@ def test_a_read_only_device_that_is_asked_only_once_keeps_its_answer():
     async def scenario(session):
         session.answer_callback = remembered.append
         await asyncio.sleep(2 * socket.ANSWER_MEMORY)
-        assert hub.reads.count(0x0E) == 2
+        assert hub.reads.count(0x0E) == 1
         assert remembered == []
 
     simulate(hub, scenario, access=ControlAccess.READ_ONLY, known=True)
@@ -1558,10 +1558,22 @@ class SlowHub(SimulatedHub):
         except asyncio.QueueFull:
             self.dropped.append(socket.decode_routed_message(data).type_value)
 
-    async def work(self) -> None:
+    def push_reports(self, interval: float, first: float) -> None:
+        """Send cook reports independently of queued reads."""
+
+        loop = asyncio.get_running_loop()
+
+        def push():
+            self.report()
+            loop.call_later(interval, push)
+
+        loop.call_later(first, push)
+
+    async def work(self, *, quick_status: bool = False) -> None:
         while True:
             data = await self.inbox.get()
-            await asyncio.sleep(self.delay)
+            quick = quick_status and socket.decode_routed_message(data).type_value in (0x07, 0x0E)
+            await asyncio.sleep(0.2 if quick else self.delay)
             await super().send(data)
 
 
@@ -1572,7 +1584,7 @@ def test_a_slow_hub_confirms_every_change_and_loses_no_message():
         controls = session.controls
         worker = asyncio.create_task(hub.work())
         await asyncio.sleep(60)
-        hub.dropped.clear()  # A new connection asks for everything twice.
+        assert not hub.dropped
         for name in ("Patio", "Hub"):
             await controls.async_set_display_name(name)
         for unit in ("fahrenheit", "celsius"):
@@ -1587,6 +1599,7 @@ def test_a_slow_hub_confirms_every_change_and_loses_no_message():
         reads = len(hub.reads)
         await asyncio.sleep(60)
         assert 0x07 in hub.reads[reads:]  # Normal reading goes on afterwards.
+        assert not hub.dropped
         worker.cancel()
 
     simulate(hub, scenario)
@@ -1670,14 +1683,59 @@ def test_pushes_during_target_removal_do_not_delay_the_new_plan():
 def test_slow_hub_pushing_reports_does_not_lose_reads_or_commands(
     slowdown, push_interval, first_push, delay, probe
 ):
+    check_slow_changes(slowdown, push_interval, first_push, delay, probe)
+
+
+@pytest.mark.parametrize(
+    ("slowdown", "push_interval", "first_push", "delay", "probe"),
+    [
+        ("steady", 3.9, 1, 3, False),
+        ("before check", 5, 1, 3, True),
+        ("before check", 7, 1, 4, True),
+        ("before check", 8, 1, 3, True),
+        ("before check", 5, 1, 3, False),
+        ("before check", 7, 1, 4, False),
+        ("quick status", 5, 0.6, 4.4, True),
+        ("quick status", 7, 0.6, 4.4, True),
+    ],
+)
+def test_matching_push_and_reply_do_not_refuse_the_change(
+    slowdown, push_interval, first_push, delay, probe
+):
+    # Each of these timings used to reject a valid change when a pushed report
+    # and a reply agreed on everything except the advancing device clock.
+    check_slow_changes(slowdown, push_interval, first_push, delay, probe)
+
+
+@pytest.mark.parametrize(
+    ("slowdown", "push_interval", "first_push", "delay", "probe", "start"),
+    [
+        ("steady", 0.5, 0.05, 4, True, 12),
+        ("steady", 0.5, 0.6, 4.4, False, 12),
+        ("steady", 8.63, 0.86, 3.87, False, 40.47),
+        ("steady", 0.65, 0.15, 3, True, 53),
+        ("steady", 2, 1, 4, True, 60),
+        ("steady", 0.65, 0.15, 4, True, 63),
+        ("steady", 0.5, 0.05, 5, True, 65),
+        ("quick status", 0.79, 1.58, 3.97, True, 91.67),
+    ],
+)
+def test_slow_hub_does_not_overflow_when_a_change_overlaps_polling(
+    slowdown, push_interval, first_push, delay, probe, start
+):
+    # A previous poll can answer right after the check starts. A repeated
+    # question can also get a quick answer that belongs to the first attempt.
+    check_slow_changes(slowdown, push_interval, first_push, delay, probe, start=start)
+
+
+def check_slow_changes(slowdown, push_interval, first_push, delay, probe, *, start=60):
     hub = SlowHub(delay if slowdown == "steady" else 0.2)
 
     async def scenario(session):
-        worker = asyncio.create_task(hub.work())
-        await asyncio.sleep(60)
-        # Exclude the initial subscription burst. Also try a device that slows down
-        # just as the change starts. Its unsolicited reports look like quick replies.
-        hub.dropped.clear()
+        worker = asyncio.create_task(hub.work(quick_status=slowdown == "quick status"))
+        await asyncio.sleep(start)
+        # Count losses from connection onward. Some devices slow down just
+        # as the change begins.
         loop = asyncio.get_running_loop()
         if slowdown == "after check":
             # The first question is already being processed at the original speed.
@@ -1685,11 +1743,7 @@ def test_slow_hub_pushing_reports_does_not_lose_reads_or_commands(
         else:
             hub.delay = delay
 
-        def push_report():
-            hub.report()
-            loop.call_later(push_interval, push_report)
-
-        loop.call_later(first_push, push_report)
+        hub.push_reports(push_interval, first_push)
         if probe:
             await session.controls.async_set_probe_target(0, 60)
             await session.controls.async_clear_probe_target(0)
@@ -1701,6 +1755,132 @@ def test_slow_hub_pushing_reports_does_not_lose_reads_or_commands(
         assert session.controls.confirmed_changes == 2
         assert not hub.dropped
         worker.cancel()
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    ("delay", "interval", "offset"), [(4.8, 1, 0.6), (5, 1, 0.15), (5, 5, 0.15)]
+)
+def test_a_slow_hub_has_room_for_each_step_of_a_replacement(delay, interval, offset):
+    hub = SlowHub(delay)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(60)
+        hub.push_reports(interval, offset)
+        await session.controls.async_set_probe_target(0, 60)
+        await session.controls.async_set_probe_target(0, 61)
+        assert kinds(hub) == [0x04, 0x01, 0x01, 0x04, 0x01]
+        assert session.controls.confirmed_changes == 3
+        assert not hub.dropped
+        worker.cancel()
+
+    simulate(hub, scenario, known=True)
+
+
+def repeat_report(hub, count):
+    """Deliver several cook reports before the waiting task runs again."""
+
+    report = hub.report
+
+    def burst():
+        for _ in range(count):
+            report()
+
+    return patch.object(hub, "report", burst)
+
+
+def test_matching_reports_through_a_probe_replacement_need_no_retry():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        await session.controls.async_set_probe_target(0, 60)
+        with repeat_report(hub, 3):
+            await session.controls.async_set_probe_target(0, 70)
+        assert kinds(hub) == [0x04, 0x01, 0x01, 0x04, 0x01]
+        assert session.controls.confirmed_changes == 3
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    "conflict", ["changed", "other slot", "restored", "late", "reboot", "same tick"]
+)
+def test_conflicting_or_unordered_reports_cannot_authorize_a_change(conflict):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        report = hub.report
+
+        def conflict_during_read():
+            report()
+            if conflict in ("changed", "restored"):
+                hub.timers[0] = (ACTIVE, 90000, 0)
+            elif conflict == "other slot":
+                hub.probes[0]["temperature"] = 251
+            elif conflict == "late":
+                hub.uptime -= 2
+            elif conflict == "reboot":
+                hub.boot += 1
+            else:
+                hub.uptime -= 1
+                # A different sequence avoids the exact duplicate filter.
+                with patch.object(hub, "push", partial(hub.push, sequence=8)):
+                    report()
+                return
+            report()
+            if conflict in ("restored", "late"):
+                hub.timers.clear()
+                hub.uptime += 2
+                report()
+
+        with patch.object(hub, "report", conflict_during_read):
+            reason = "not_connected" if conflict == "reboot" else "report_unclear"
+            await refused(session.controls.async_start_timer(0, 5), reason)
+        assert not hub.commands
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("invalid", [1, 2])
+def test_a_readings_only_report_breaks_a_run_of_matching_reports(invalid):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        receive = session.controls.receive_report
+        count = 0
+
+        def receive_one_for_readings_only(data, *, received_at, readings_only):
+            nonlocal count
+            count += 1
+            receive(data, received_at=received_at, readings_only=readings_only or count == invalid)
+
+        with (
+            repeat_report(hub, 3),
+            patch.object(session.controls, "receive_report", receive_one_for_readings_only),
+        ):
+            await refused(session.controls.async_start_timer(0, 5), "report_unclear")
+        assert not hub.commands
+
+    simulate(hub, scenario, known=True)
+
+
+def test_a_matching_report_after_the_timer_decision_still_vetoes_the_write():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        send = session.async_send_cook_command
+
+        async def report_before_write(command):
+            hub.report()
+            await asyncio.sleep(0.01)
+            await send(command)
+
+        with patch.object(session, "async_send_cook_command", report_before_write):
+            await refused(session.controls.async_start_timer(0, 5), "not_connected")
+        assert not hub.commands
+        assert session.controls.unsent_changes == 1
 
     simulate(hub, scenario, known=True)
 

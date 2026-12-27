@@ -210,7 +210,9 @@ async def test_run_consumes_program_and_session_changes_between_polls():
     assert statuses[2]["target_lower_temperature_c"] == 40
     assert statuses[3]["target_lower_temperature_c"] is None
     assert [socket.decode_routed_message(raw).type_value for raw in connection.sent] == [
-        *(0x0E, 0x05, 0x07) * 2,
+        0x05,
+        0x0E,
+        0x07,
         0x0B,
     ]
 

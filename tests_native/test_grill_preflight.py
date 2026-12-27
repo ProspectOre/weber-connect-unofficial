@@ -14,6 +14,7 @@ from tests_native.test_cook_controls import (
     change_burner,
     change_grill,
     refused,
+    repeat_report,
     simulate,
     simulated_grill,
 )
@@ -45,6 +46,19 @@ def test_later_appliance_state_vetoes_a_grill_change(action, state):
 
     simulate(hub, scenario, **OVERRIDE)
     assert hub.commands == []
+
+
+@pytest.mark.parametrize("action", ["temperature", "burner", "shutdown"])
+def test_even_matching_reports_still_veto_a_grill_change(action):
+    hub = simulated_grill(mode=MANUAL_MODE if action == "burner" else 1)
+
+    async def scenario(session):
+        with repeat_report(hub, 2):
+            reason = "burner_unclear" if action == "burner" else "report_unclear"
+            await refused(confirm(session, action), reason)
+
+    simulate(hub, scenario, **OVERRIDE)
+    assert not hub.commands
 
 
 @pytest.mark.parametrize("second", [(141, 170), (141, 141), (113, 113), (113, 170)])

@@ -76,7 +76,9 @@ FUEL_STATUS_TAGS = {"fuel_level": 20, "fuel_percent": 27}
 RECONNECT_DELAYS = (1.0, 2.0, 5.0, 10.0, 30.0)
 # When no socket can be opened at all, the hub cannot be overloaded by a retry.
 CONNECT_RETRY_LIMIT = 10.0
-SUBSCRIPTION_READS = (0x0E, 0x05, 0x07)
+# Lead with cook status so the first reading can arrive before the silence
+# deadline even when the first five requests draw no response.
+SUBSCRIPTION_READS = (0x05, 0x0E, 0x07)
 CAPABILITIES_RESPONSE = 0x88
 # The same alert message again within this time is a repeat, not a new alert.
 ALERT_REPEAT_SECONDS = 60.0
@@ -260,6 +262,7 @@ class WeberCloudSession:
         self._extra_read_at = math.inf
         self._extra_reads_left: int | None = None
         self._reply_delay = math.inf
+        self._pushed_reports: int
         self._reset_cook_timing()
         self._saw_late_reply = False
         self._last_cook_request = -math.inf
@@ -582,13 +585,15 @@ class WeberCloudSession:
             self._extra_read_at = math.inf
 
     def _start_read_wait(self) -> None:
-        """Give the next step its own budget and allow its first regular cook read."""
+        """Give each step its own budget for extra reads."""
 
-        # A burst can end with this step. Evidence of a slow connection lasts
-        # until a new capability or settings response gives us another sample.
+        # A burst alone can end with this step. When replies are also uneven,
+        # the last read may still be queued. Keep its deadline across steps
+        # so a replacement does not fill the Hub's inbox just after removal.
+        if not self._uneven_replies or self._pushed_reports < 2:
+            self._last_cook_request = -math.inf
         self._pushed_reports = 0
         self._extra_reads_left = MAX_EXTRA_READS
-        self._last_cook_request = -math.inf
 
     def _reset_cook_timing(self) -> None:
         self._uneven_replies = False
@@ -663,16 +668,23 @@ class WeberCloudSession:
         if connection is None:
             raise WeberCloudSocketError("The Hub is not connected.")
         self._request_answered.clear()
+        attempts = 0
         with suppress(TimeoutError):
             async with asyncio.timeout(REQUEST_CHECK_TIMEOUT):
                 while not self._request_answered.is_set():
                     # An earlier question may be lost, so don't wait for its answer first.
+                    attempts += 1
                     await self._async_write(connection, 0x0E, b"", self.message_version)
                     with suppress(TimeoutError):
                         async with asyncio.timeout(ANSWER_TIMEOUT):
                             await self._request_answered.wait()
         if self._connection is not connection:
             raise WeberCloudSocketError("The connection closed before the Hub answered.")
+        # The answer may belong to an earlier attempt. It says nothing about
+        # how quickly the Hub can process the next read.
+        if attempts > 1:
+            self._uneven_replies = True
+            self._reply_delay = math.inf
         if not self._request_answered.is_set():
             self._answers_needed = ANSWERS_NEEDED
         return self._request_answered.is_set()
@@ -691,7 +703,8 @@ class WeberCloudSession:
         del self._unanswered[0x0E]
         self._request_answered.set()
         if self._extra_reads_left is not None:
-            self._saw_late_reply = self._last_send_at > asked_at
+            # A regular poll can fall between a question and its prompt answer.
+            self._saw_late_reply = self._last_send_at > asked_at and now - asked_at > PROMPT_REPORT
             self._extra_read_at = math.inf
             self._start_read_wait()
         self._answers_needed = max(0, self._answers_needed - 1)
@@ -800,11 +813,11 @@ class WeberCloudSession:
             self._cook_activity_at = self._last_cook_request = now
         return sequence
 
-    async def _async_subscribe(self, rounds: int = 2) -> None:
+    async def _async_subscribe(self) -> None:
         """Initialize telemetry using only capability and current-status reads."""
 
         self._reads_rejected = False
-        for type_value in SUBSCRIPTION_READS * rounds:
+        for type_value in SUBSCRIPTION_READS:
             await self._async_send(type_value, message_version=self.message_version)
             if self.subscribe_delay:
                 await asyncio.sleep(self.subscribe_delay)
@@ -815,16 +828,29 @@ class WeberCloudSession:
 
         if not self._subscribed:
             self.subscription_renewals += 1
-            await self._async_subscribe(rounds=1)
+            await self._async_subscribe()
             return
         self._reads_rejected = False
-        await self._async_send(0x07, message_version=self.message_version)
-        if (
-            self.controls.access is not ControlAccess.READ_ONLY
+        now = asyncio.get_running_loop().time()
+        controls_enabled = self.controls.access is not ControlAccess.READ_ONLY
+        # A Hub that takes five seconds per request can process only two per
+        # poll. Leave room for a cook read. With controls enabled, also reserve
+        # that room until we know how fast the Hub answers.
+        slow = self._reply_delay > PROMPT_REPORT and (
+            controls_enabled or math.isfinite(self._reply_delay)
+        )
+        ask_capabilities = (
+            controls_enabled
             and (not self.capabilities_received or self._answers_needed or 0x0E in self._unanswered)
-            and (now := asyncio.get_running_loop().time()) >= self._capabilities_due_at
+            and now >= self._capabilities_due_at
+            and now - self._unanswered.get(0x0E, -math.inf) >= ANSWER_MATCH_WINDOW
+        )
+        if not slow or (
+            not ask_capabilities
+            and now - self._unanswered.get(0x07, -math.inf) >= ANSWER_MATCH_WINDOW
         ):
-            # Optional controls stay missing without this answer, so keep asking.
+            await self._async_send(0x07, message_version=self.message_version)
+        if ask_capabilities:
             self._capabilities_due_at = now + self._capabilities_retry
             self._capabilities_retry = min(2 * self._capabilities_retry, MAX_CAPABILITIES_RETRY)
             await self._async_send(0x0E, message_version=self.message_version)
@@ -946,7 +972,7 @@ class WeberCloudSession:
                     self._alternate_status_version = self.message_version
                     self.message_version = message.message_version
                     self._withdraw_approval()
-                    await self._async_subscribe(rounds=1)
+                    await self._async_subscribe()
                     # Refusals of the reads sent before this can still arrive.
                     self._reads_rejected = True
                     continue
@@ -992,7 +1018,10 @@ class WeberCloudSession:
                 )
                 continue
             if message.type_value == 0x83:
-                requested = self._unanswered.pop(0x07, None) is not None
+                # An old settings reply just after a different send can make a
+                # slow device look fast. Only time a request still last in line.
+                settings_at = self._unanswered.pop(0x07, None)
+                requested = settings_at == self._last_send_at
                 fields = parse_tlv(message.payload)
                 if -1 in fields:
                     self.ignored_messages += 1
@@ -1357,11 +1386,15 @@ class WeberCloudSession:
         await self._async_send_reads(self._async_subscribe)
         connection = await self._async_connect()
         self._start_receive_window()
-        next_read = loop.time() + STATUS_INTERVAL
+        # Let the Hub answer before retrying. Align the first poll with the
+        # initial cook read so it cannot add another one just before the retry.
+        first_poll = True
+        next_read = self._cook_activity_at + STATUS_INTERVAL
         silent_at = loop.time() + HUB_SILENCE_LIMIT
         while not self._closed:
             if self._wake.is_set():
                 self._wake.clear()
+                first_poll = False
                 next_read = self._cook_activity_at = loop.time() - STATUS_INTERVAL
             if self.controls.changing:
                 # The change asks for what it needs. A slow hub cannot answer both.
@@ -1373,7 +1406,16 @@ class WeberCloudSession:
                     # expired upgrade credential.
                     return
                 next_read = loop.time() + STATUS_INTERVAL
-                await self._async_send_reads(self._async_send_status_read)
+                if (
+                    first_poll
+                    and not self._reads_rejected
+                    and self._reporting_since is None
+                    and all(kind in self._unanswered for kind in SUBSCRIPTION_READS)
+                ):
+                    await self._async_send_reads(self._async_subscribe)
+                else:
+                    await self._async_send_reads(self._async_send_status_read)
+                first_poll = False
             # Outside a change, ask for cook reports only when one is late.
             if loop.time() >= min(self._extra_read_at, self._cook_activity_at + STATUS_INTERVAL):
                 if self._extra_reads_left and loop.time() >= self._extra_read_at:

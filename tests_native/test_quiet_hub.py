@@ -135,6 +135,7 @@ def _simulate(
     events: Sequence[float | tuple[float, Frame]] = (),
     during: Callable[[_Run], Coroutine[Any, Any, None]] | None = None,
     version: int = 10,
+    subscribe_delay: float = 0,
     publish: Callable[[_Run], None] = lambda _run: None,
     **relay_options: Any,
 ) -> _Run:
@@ -144,7 +145,11 @@ def _simulate(
         loop = asyncio.get_running_loop()
         run.relay = _Relay(events, **relay_options)
         run.session = socket.WeberCloudSession(
-            FakeHass(), run.cloud, APPLIANCE_ID, message_version=version, subscribe_delay=0
+            FakeHass(),
+            run.cloud,
+            APPLIANCE_ID,
+            message_version=version,
+            subscribe_delay=subscribe_delay,
         )
         # This harness measures cook-report cadence independently of partial updates.
         run.session.partial_callback = lambda _status: None
@@ -190,6 +195,13 @@ def _only_version(accepted: int, refusal: list[bytes]) -> Reply:
         return [routed_version(0x80, version)] if kind == 0x05 else []
 
     return reply
+
+
+def test_a_silent_socket_retries_the_three_initial_reads_at_the_first_poll() -> None:
+    run = _simulate(14, subscribe_delay=0.05)
+    assert [kind for _, kind, _ in run.relay.sent] == [0x05, 0x0E, 0x07] * 2
+    assert [at for at, _, _ in run.relay.sent] == pytest.approx([0, 0.05, 0.1, 10, 10.05, 10.1])
+    assert not run.errors
 
 
 def test_hub_that_pushes_reports_is_not_asked_for_them() -> None:
@@ -313,7 +325,7 @@ def test_unreachable_relay_is_retried_every_ten_seconds_at_most() -> None:
 
 
 def test_send_that_never_completes_replaces_the_socket() -> None:
-    run = _simulate(60, [1, 11, 21, 31, 41, 51], stall_after=6)
+    run = _simulate(60, [1, 11, 21, 31, 41, 51], stall_after=len(socket.SUBSCRIPTION_READS))
     assert run.relay.connected_at == [0, 40]
     assert run.session.last_failure_phase == "request_window_timeout"
     assert run.reports == [1, 41, 51]

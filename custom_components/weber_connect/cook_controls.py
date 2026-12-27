@@ -11,6 +11,7 @@ import asyncio
 import math
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext, suppress
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Protocol
 
@@ -90,6 +91,22 @@ class Source(Enum):
 
     COOK = "cook"
     SETTINGS = "settings"
+
+
+@dataclass(slots=True)
+class _PendingRead:
+    """A report can arrive with a push before the waiting task resumes."""
+
+    source: Source
+    accepts: Match
+    allow_clock_updates: bool
+    ready: asyncio.Future[None]
+    report: CookReport | None = None
+
+    def deliver(self, report: CookReport | None) -> None:
+        if not self.ready.done():
+            self.report = report
+            self.ready.set_result(None)
 
 
 class CookControlError(RuntimeError):
@@ -278,7 +295,7 @@ class CookControls:
         self._waiting: tuple[Source, Match, asyncio.Future[bool]] | None = None
         self._report_shows_change = True
         self._answered = asyncio.Event()
-        self._next_report: tuple[Source, Match, asyncio.Future[CookReport | None]] | None = None
+        self._next_report: _PendingRead | None = None
         self._errors_expected_until = 0.0
         self.reported_limits: tuple[TemperatureLimits, ...] = ()
         self.reported = ReportedControls()
@@ -314,8 +331,23 @@ class CookControls:
     ) -> None:
         """Keep the receipt time and clock evidence of this specific report."""
 
-        self._report_valid = not readings_only and report.get("control_evidence_valid", True)
-        self._clock_advanced = self._report_valid and _is_newer(report, self._report)
+        previous = self._report
+        valid = not readings_only and report.get("control_evidence_valid", True)
+        self._clock_advanced = valid and _is_newer(report, previous)
+        # Only a probe or timer read may follow an uninterrupted run of identical
+        # states. Compare adjacent reports so a change and reversal still veto it.
+        read = self._next_report
+        if (
+            read is not None
+            and read.allow_clock_updates
+            and self._report_valid
+            and self._clock_advanced
+            and previous is not None
+            and read.report is previous
+            and previous | {"time_since_boot_raw": report["time_since_boot_raw"]} == report
+        ):
+            read.report = report
+        self._report_valid = valid
         self._report = report
         self._report_at = asyncio.get_running_loop().time() if received_at is None else received_at
         if report.get("cook_mode_value") == 0:
@@ -347,10 +379,9 @@ class CookControls:
         self._receive(Source.SETTINGS, settings)
 
     def _receive(self, source: Source, report: CookReport) -> None:
-        if self._next_report is not None:
-            wanted, accepts, _future = self._next_report
-            if source is wanted and accepts(report):
-                self._deliver(report)
+        read = self._next_report
+        if read is not None and source is read.source and read.accepts(report):
+            read.deliver(report)
         if self._waiting is not None:
             wanted, matches, _finished = self._waiting
             if source is wanted:
@@ -413,12 +444,9 @@ class CookControls:
         self._review_until.clear()
         self.reported = ReportedControls()
         self._errors_expected_until = 0.0
-        self._deliver(None)
+        if self._next_report is not None:
+            self._next_report.deliver(None)
         self._finish(False)
-
-    def _deliver(self, report: CookReport | None) -> None:
-        if self._next_report is not None and not self._next_report[2].done():
-            self._next_report[2].set_result(report)
 
     def _finish(self, confirmed: bool) -> None:
         if self._waiting is not None and not self._waiting[2].done():
@@ -697,11 +725,16 @@ class CookControls:
         if self._link.target_unreadable(slot):
             raise CookControlError("target_unreadable")
 
+    async def _async_slot_report(self, *, must_answer: bool = True) -> CookReport:
+        """Read probe and timer slots, allowing only the device's uptime to advance."""
+
+        return await self._async_current_report(must_answer=must_answer, allow_clock_updates=True)
+
     async def async_set_probe_target(self, slot: int, celsius: float) -> None:
         """Replace a probe's simple target with one temperature."""
 
         async with self._change_slot():
-            report = await self._async_current_report(must_answer=True)
+            report = await self._async_slot_report()
             probe = _row(report["probes"], slot)
             target_dc = round(celsius * 10) if math.isfinite(celsius) else MAX_TARGET_DC + 1
             self._validate_probe_target(probe, slot, target_dc)
@@ -709,7 +742,9 @@ class CookControls:
             if replacing:
                 try:
                     async with self._link.extra_status_reads():
-                        current = _row((await self._async_current_report())["probes"], slot)
+                        current = _row(
+                            (await self._async_slot_report(must_answer=False))["probes"], slot
+                        )
                     if current.get("state") not in FREE_SESSION_STATES:
                         raise CookControlError("probe_state_unknown", number=str(slot + 1))
                     self._validate_probe_target(current, slot, target_dc)
@@ -740,14 +775,14 @@ class CookControls:
         """Remove a probe's simple target, if it has one."""
 
         async with self._change_slot():
-            report = await self._async_current_report(must_answer=True)
+            report = await self._async_slot_report()
             await self._async_remove_target(_row(report["probes"], slot), slot)
 
     async def async_start_timer(self, slot: int, minutes: int) -> None:
         """Start a timer that is idle or finished."""
 
         async with self._change_slot():
-            state = _timer_state(await self._async_current_report(must_answer=True), slot)
+            state = _timer_state(await self._async_slot_report(), slot)
             if state in ACTIVE_SESSION_STATES:
                 raise CookControlError("timer_running", number=str(slot + 1))
             if state != "COMPLETE" and state not in FREE_SESSION_STATES:
@@ -773,7 +808,7 @@ class CookControls:
             return _timer_state(report, slot) in FREE_SESSION_STATES
 
         async with self._change_slot():
-            report = await self._async_current_report(must_answer=True)
+            report = await self._async_slot_report()
             if is_free(report):
                 return
             if _timer_state(report, slot) not in OCCUPIED_SESSION_STATES:
@@ -1015,6 +1050,7 @@ class CookControls:
         offline: str = "not_connected",
         unclear: str = "report_unclear",
         must_answer: bool = False,
+        allow_clock_updates: bool = False,
     ) -> CookReport:
         """Ask the Hub for its state now, so a change is never based on an old one.
 
@@ -1037,14 +1073,15 @@ class CookControls:
         async with self._link.extra_status_reads() if must_answer else nullcontext():
             if must_answer:
                 await self._async_check_requests_arrive()
-            received: asyncio.Future[CookReport | None] = asyncio.get_running_loop().create_future()
-            self._next_report = (source, accepts, received)
+            received: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            read = _PendingRead(source, accepts, allow_clock_updates, received)
+            self._next_report = read
             try:
                 async with asyncio.timeout(FRESH_REPORT_TIMEOUT):
                     while not received.done():
                         await self._async_request(source)
                         await asyncio.wait({received}, timeout=ANSWER_TIMEOUT)
-                report = received.result()
+                report = read.report
             except Exception as exc:
                 raise CookControlError(failure) from exc
             finally:
