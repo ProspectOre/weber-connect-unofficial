@@ -30,6 +30,7 @@ from .const import CLOUD_OFFLINE_RETAINED_KEYS, CLOUD_READING_MAX_AGE, MAX_PROBE
 from .cook_commands import CookCommand, encode_cook_command
 from .cook_controls import (
     ANSWER_TIMEOUT,
+    PLAN_READ_INTERVAL,
     CommandNotSentError,
     CookControls,
 )
@@ -258,7 +259,8 @@ class WeberCloudSession:
         self._last_send_at = -math.inf
         self._extra_read_at = math.inf
         self._extra_reads_left: int | None = None
-        self._fast_reports = False
+        self._reply_delay = math.inf
+        self._reset_cook_timing()
         self._saw_late_reply = False
         self._last_cook_request = -math.inf
         self._request_answered = asyncio.Event()
@@ -585,6 +587,31 @@ class WeberCloudSession:
         self._extra_reads_left = MAX_EXTRA_READS
         self._last_cook_request = -math.inf
 
+    def _reset_cook_timing(self) -> None:
+        self._uneven_replies = False
+        self._pushed_reports = 0
+
+    def _note_cook_timing(self, received_at: float, asked_at: float | None) -> None:
+        """Use the first report after a cook read to estimate its round trip.
+
+        A steady round trip, even a long one, need not slow normal confirmation.
+        If a report takes longer than the shortest polling interval and cook and
+        settings or capability timings disagree, a push may have masked a slow read.
+        """
+
+        if self._extra_reads_left is None:
+            return
+        if asked_at is None:
+            self._pushed_reports += 1
+            return
+        delay = received_at - asked_at
+        if (
+            math.isfinite(self._reply_delay)
+            and max(self._reply_delay, delay) > PLAN_READ_INTERVAL
+            and abs(delay - self._reply_delay) > PROMPT_REPORT
+        ):
+            self._uneven_replies = True
+
     def _note_report(self, received_at: float, *, requested: bool | None = None) -> None:
         """Pace reads from report timing, separately from command authorization.
 
@@ -595,10 +622,15 @@ class WeberCloudSession:
 
         elapsed = received_at - self._last_send_at
         if requested:
-            self._fast_reports = elapsed <= PROMPT_REPORT
-            if not self._fast_reports:
+            self._reply_delay = elapsed
+            self._reset_cook_timing()
+            if elapsed > PROMPT_REPORT:
                 self._extra_read_at = math.inf
-        if not self._extra_reads_left or not self._fast_reports or not 0 < elapsed <= PROMPT_REPORT:
+        if (
+            not self._extra_reads_left
+            or self._reply_delay > PROMPT_REPORT
+            or not 0 < elapsed <= PROMPT_REPORT
+        ):
             return
         if requested is not None and self._last_send_at == self._last_cook_request:
             self._saw_late_reply = True
@@ -621,6 +653,7 @@ class WeberCloudSession:
 
         # A previous change cannot establish that the current one is backed up.
         self._saw_late_reply = False
+        self._reset_cook_timing()
         if not self._known_to_answer:
             return True
         connection = self._connection
@@ -673,7 +706,8 @@ class WeberCloudSession:
         self._unanswered.clear()
         self._extra_read_at = math.inf
         self._extra_reads_left = None
-        self._fast_reports = False
+        self._reply_delay = math.inf
+        self._reset_cook_timing()
         self._saw_late_reply = False
         self._last_send_at = -math.inf
 
@@ -713,10 +747,10 @@ class WeberCloudSession:
             # A grill precheck must not inherit a previous change's timing.
             self._saw_late_reply = False
         elif type_value == 0x05 and asked_at is None:
-            # A push can clear the outstanding read before a slow Hub processes it.
-            # Keep the usual plan and confirmation cadence for prompt replies.
-            prompt = self._cook_activity_at - self._last_cook_request <= PROMPT_REPORT
-            if not self._fast_reports or not (prompt or self._saw_late_reply):
+            # One intervening push must not delay a normal confirmation read.
+            # On a continuous stream, avoid queuing reads faster than the Hub works.
+            catching_up = self._reply_delay <= PROMPT_REPORT and self._saw_late_reply
+            if not catching_up and (self._uneven_replies or self._pushed_reports > 1):
                 asked_at = self._last_cook_request
         if asked_at is not None and now - asked_at < ANSWER_TIMEOUT:
             return
@@ -1048,7 +1082,7 @@ class WeberCloudSession:
                     await self._async_send(0x05, message_version=self.message_version)
                 continue
             if message.type_value == 0x80:
-                self._unanswered.pop(0x05, None)
+                cook_requested_at = self._unanswered.pop(0x05, None)
                 try:
                     cook_status = parse_cook_session_status_payload(message.payload, strict=True)
                 except ValueError:
@@ -1136,6 +1170,7 @@ class WeberCloudSession:
                     )
                     self._recovery_started_at = None
                 self._last_clocked_cook_report = message if clocked else None
+                self._note_cook_timing(received_at, cook_requested_at)
                 self._note_report(received_at)
                 self._cook_activity_at = received_at
                 self._count_unanswered(received_at)

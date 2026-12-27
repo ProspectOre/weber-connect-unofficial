@@ -1593,10 +1593,13 @@ def test_a_slow_hub_confirms_every_change_and_loses_no_message():
 
 
 @pytest.mark.parametrize("probe", [False, True])
-@pytest.mark.parametrize("latency", [0, 0.2])
-def test_prompt_hub_can_report_the_change_on_the_second_read(probe, latency):
+@pytest.mark.parametrize(
+    ("latency", "push"),
+    [(0, False), (0.2, False), (0.7, False), (1.0, False), (2.0, False), (0.1, True)],
+)
+def test_steady_hub_can_report_the_change_on_the_second_read(probe, latency, push):
     hub = SimulatedHub()
-    hub.store_delay = 0.5
+    hub.store_delay = 1.0
 
     async def scenario(session):
         loop = asyncio.get_running_loop()
@@ -1605,6 +1608,9 @@ def test_prompt_hub_can_report_the_change_on_the_second_read(probe, latency):
         async def send(data):
             kind = socket.decode_routed_message(data).type_value
             sent.append((kind, loop.time()))
+            if push and kind in (0x02, 0x04):
+                # A second old report arrives between the reply and the next read.
+                loop.call_later(1, hub.report)
             loop.call_later(latency, hub.process, data)
 
         hub.send = send
@@ -1615,7 +1621,7 @@ def test_prompt_hub_can_report_the_change_on_the_second_read(probe, latency):
             apply = hub.apply
 
             def apply_later(kind, payload):
-                loop.call_later(0.5, apply, kind, payload)
+                loop.call_later(1, apply, kind, payload)
 
             hub.apply = apply_later
             await session.controls.async_start_timer(0, 5)
@@ -1630,9 +1636,12 @@ def test_prompt_hub_can_report_the_change_on_the_second_read(probe, latency):
 
 
 @pytest.mark.parametrize("slowdown", ["steady", "before check", "after check"])
+@pytest.mark.parametrize("push_interval", [1.0, 1.2])
 @pytest.mark.parametrize("delay", [4.0, 4.4])
 @pytest.mark.parametrize("probe", [False, True])
-def test_slow_hub_pushing_reports_does_not_lose_reads_or_commands(slowdown, delay, probe):
+def test_slow_hub_pushing_reports_does_not_lose_reads_or_commands(
+    slowdown, push_interval, delay, probe
+):
     hub = SlowHub(delay if slowdown == "steady" else 0.2)
 
     async def scenario(session):
@@ -1650,7 +1659,7 @@ def test_slow_hub_pushing_reports_does_not_lose_reads_or_commands(slowdown, dela
 
         def push_report():
             hub.report()
-            loop.call_later(1, push_report)
+            loop.call_later(push_interval, push_report)
 
         loop.call_later(0.2, push_report)
         if probe:
