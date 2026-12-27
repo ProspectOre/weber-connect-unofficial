@@ -12,8 +12,8 @@ Grill and burner controls have still never been tried on a real grill. Stay besi
 - Grill temperature, burner and shutdown commands skip this check. As before, they still need a new
   report from the grill first, and nothing is sent without one. Read the message each time, and use
   the grill's own controls if a command was not sent or not confirmed.
-- If a device reports for an hour in total without answering, Home Assistant stops waiting for an
-  answer and sends changes again, until the device next answers.
+- If a device reports for an hour in total without answering twice in a row, Home Assistant stops
+  waiting for an answer and sends changes again, until it does.
 
 **Fixed**
 
