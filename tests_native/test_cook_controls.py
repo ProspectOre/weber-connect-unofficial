@@ -172,6 +172,9 @@ class SimulatedHub:
         self.push(0x80, payload)
 
     async def send(self, data: bytes) -> None:
+        self.process(data)
+
+    def process(self, data: bytes) -> None:
         message = socket.decode_routed_message(data)
         kind, payload = message.type_value, message.payload
         if kind not in READS:
@@ -1541,10 +1544,11 @@ def test_a_closed_socket_refuses_a_settings_read():
 
 
 class SlowHub(SimulatedHub):
-    """A Hub that takes four seconds over each message and drops what it cannot hold."""
+    """A Hub with a finite inbox and one worker, independent of pushed reports."""
 
-    def __init__(self) -> None:
+    def __init__(self, delay: float = 4.0) -> None:
         super().__init__()
+        self.delay = delay
         self.inbox: asyncio.Queue[bytes] = asyncio.Queue(maxsize=3)
         self.dropped: list[int] = []
 
@@ -1557,7 +1561,7 @@ class SlowHub(SimulatedHub):
     async def work(self) -> None:
         while True:
             data = await self.inbox.get()
-            await asyncio.sleep(4)
+            await asyncio.sleep(self.delay)
             await super().send(data)
 
 
@@ -1586,6 +1590,273 @@ def test_a_slow_hub_confirms_every_change_and_loses_no_message():
         worker.cancel()
 
     simulate(hub, scenario)
+
+
+@pytest.mark.parametrize("probe", [False, True])
+@pytest.mark.parametrize(
+    ("latency", "push"),
+    [(0, False), (0.2, False), (0.7, False), (1.0, False), (2.0, False), (0.1, True)],
+)
+def test_steady_hub_can_report_the_change_on_the_second_read(probe, latency, push):
+    hub = SimulatedHub()
+    hub.store_delay = 1.0
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        sent = []
+
+        async def send(data):
+            kind = socket.decode_routed_message(data).type_value
+            sent.append((kind, loop.time()))
+            if push and kind in (0x02, 0x04):
+                # A second old report arrives between the reply and the next read.
+                loop.call_later(1, hub.report)
+            loop.call_later(latency, hub.process, data)
+
+        hub.send = send
+        if probe:
+            await session.controls.async_set_probe_target(0, 60)
+            assert kinds(hub) == [0x04, 0x01]
+        else:
+            apply = hub.apply
+
+            def apply_later(kind, payload):
+                loop.call_later(1, apply, kind, payload)
+
+            hub.apply = apply_later
+            await session.controls.async_start_timer(0, 5)
+            assert kinds(hub) == [0x02]
+        # The first report still shows the old state. Retry on the usual cadence.
+        command = next(i for i, (kind, _) in enumerate(sent) if kind not in READS)
+        reads = [at for kind, at in sent[command:] if kind == 0x05]
+        assert reads[1] - reads[0] == pytest.approx((1 if probe else 3) + latency)
+        assert session.controls.confirmed_changes == 1
+
+    simulate(hub, scenario, known=True)
+
+
+def test_pushes_during_target_removal_do_not_delay_the_new_plan():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        await session.controls.async_set_probe_target(0, 60)
+        loop = asyncio.get_running_loop()
+        apply = hub.apply
+
+        def remove_later(kind, payload):
+            if kind == 0x01 and hub.probes[0]["state"] == ACTIVE:
+                # The old target is reported twice more before removal completes.
+                loop.call_later(0.1, hub.report)
+                loop.call_later(0.2, hub.report)
+                loop.call_later(0.3, apply, kind, payload)
+                loop.call_later(0.4, hub.report)
+                return
+            apply(kind, payload)
+
+        hub.apply = remove_later
+        hub.store_delay = 0.5
+        started = loop.time()
+        await session.controls.async_set_probe_target(0, 70)
+        assert loop.time() - started == pytest.approx(1.4)
+        assert kinds(hub) == [0x04, 0x01, 0x01, 0x04, 0x01]
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("slowdown", ["steady", "before check", "after check"])
+@pytest.mark.parametrize(("push_interval", "first_push"), [(1.0, 0.2), (1.2, 0.2), (2.5, 1.55)])
+@pytest.mark.parametrize("delay", [4.0, 4.4])
+@pytest.mark.parametrize("probe", [False, True])
+def test_slow_hub_pushing_reports_does_not_lose_reads_or_commands(
+    slowdown, push_interval, first_push, delay, probe
+):
+    hub = SlowHub(delay if slowdown == "steady" else 0.2)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(60)
+        # Exclude the initial subscription burst. Also try a device that slows down
+        # just as the change starts. Its unsolicited reports look like quick replies.
+        hub.dropped.clear()
+        loop = asyncio.get_running_loop()
+        if slowdown == "after check":
+            # The first question is already being processed at the original speed.
+            loop.call_later(0.1, setattr, hub, "delay", delay)
+        else:
+            hub.delay = delay
+
+        def push_report():
+            hub.report()
+            loop.call_later(push_interval, push_report)
+
+        loop.call_later(first_push, push_report)
+        if probe:
+            await session.controls.async_set_probe_target(0, 60)
+            await session.controls.async_clear_probe_target(0)
+            assert kinds(hub) == [0x04, 0x01, 0x01]
+        else:
+            await session.controls.async_start_timer(0, 5)
+            await session.controls.async_cancel_timer(0)
+            assert kinds(hub) == [0x02, 0x02]
+        assert session.controls.confirmed_changes == 2
+        assert not hub.dropped
+        worker.cancel()
+
+    simulate(hub, scenario, known=True)
+
+
+class HoldingHub(SimulatedHub):
+    """Model one possible cause of the recorded bursts, a fixed queue ahead of us."""
+
+    def __init__(self, behind: int) -> None:
+        super().__init__()
+        self.behind = behind
+        self.delay = 0.2
+        self.held: list[bytes] = []
+
+    async def send(self, data: bytes) -> None:
+        self.held.append(data)
+        if len(self.held) > self.behind:
+            asyncio.get_running_loop().call_later(self.delay, self.process, self.held.pop(0))
+
+    def apply(self, kind: int, payload: bytes) -> None:
+        super().apply(kind, payload)
+        self.report()  # A real Hub reports a change without being asked.
+
+
+def test_three_reports_then_three_answers_match_the_b11_burst():
+    hub = HoldingHub(3)
+
+    async def send(*kinds):
+        for kind in kinds:
+            await hub.send(socket.encode_routed_message(DEVICE_ID, APPLIANCE_ID, 1, kind, b""))
+        await asyncio.sleep(1)
+        frames = [hub.frames.get_nowait() for _ in range(hub.frames.qsize())]
+        return [socket.decode_routed_message(frame).type_value for frame in frames]
+
+    async def main():
+        assert await send(0x05, 0x05, 0x05) == []
+        for _question in range(3):
+            assert await send(0x0E) == [0x80]
+        assert await send(0x05, 0x05, 0x05) == [0x88, 0x88, 0x88]
+
+    with asyncio.Runner(loop_factory=_VirtualLoop) as runner:
+        runner.run(main())
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_b11_probe_change_behind_three_messages_is_not_refused(clear):
+    # Three lone questions at 0, 10 and 20 seconds each got a cook report. The
+    # capability answers arrived together after the 25-second check had failed.
+    hub = HoldingHub(3)
+
+    async def scenario(session):
+        await asyncio.sleep(65)
+        read = socket.encode_routed_message(DEVICE_ID, APPLIANCE_ID, 1, 0x05, b"")
+        hub.held = [read] * 3
+        # Each reply comes a little sooner, so no routine read falls due in between.
+        for after, delay in ((5, 0.15), (15, 0.1)):
+            asyncio.get_running_loop().call_later(after, setattr, hub, "delay", delay)
+        if clear:
+            hub.probes[0].update(state=ACTIVE, plan=3)
+            await session.controls.async_clear_probe_target(0)
+            assert kinds(hub) == [0x01]
+        else:
+            await session.controls.async_set_probe_target(0, 60)
+            assert kinds(hub) == [0x04, 0x01]
+        assert session.controls.confirmed_changes == 1
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("behind", range(6))
+def test_a_hub_that_holds_messages_confirms_every_change(behind):
+    hub = HoldingHub(behind)
+
+    async def scenario(session):
+        controls = session.controls
+        await asyncio.sleep(60)
+        loop = asyncio.get_running_loop()
+        check = session.async_takes_requests
+        checks = []
+
+        async def timed_check():
+            started = loop.time()
+            answer = await check()
+            checks.append(loop.time() - started)
+            return answer
+
+        session.async_takes_requests = timed_check
+        for change in (
+            partial(controls.async_start_timer, 0, 5),
+            partial(controls.async_cancel_timer, 0),
+            partial(controls.async_set_display_name, "Patio"),
+            partial(controls.async_set_probe_target, 0, 60),
+            partial(controls.async_set_probe_target, 0, 70),
+            partial(controls.async_clear_probe_target, 0),
+        ):
+            started = loop.time()
+            await change()
+            # A replacement also waits for removal, storage, start and readback.
+            assert loop.time() - started < (25 if behind <= 3 else 30)
+            await asyncio.sleep(1)
+        assert len(checks) == 6 and max(checks) < 10
+        assert (controls.unconfirmed_changes, controls.unsent_changes) == (0, 0)
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("reply", ["prompt", "late", "other", "malformed"])
+def test_extra_reads_are_bounded_and_never_authorize_a_command(reply):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        sent = []
+
+        async def send(data):
+            sent.append((loop.time() - start, socket.decode_routed_message(data).type_value))
+            if reply == "other":
+                loop.call_later(0.2, hub.push, 0x99)
+            elif reply == "malformed":
+                loop.call_later(0.2, hub.push, 0x80, b"\xff")
+            else:
+                loop.call_later(0.5 if reply == "prompt" else 0.51, hub.report)
+
+        hub.send = send
+        # Keep the regular ten-second late-report poll out of the measurement.
+        for after in (8.75, 17.75):
+            loop.call_later(after, hub.report)
+        await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
+        assert loop.time() - start == 25
+        assert [at for at, kind in sent if kind == 0x0E] == [0, 10, 20]
+        assert {kind for _, kind in sent} <= {0x05, 0x0E}
+        assert [at for at, kind in sent if kind == 0x05] == (
+            [5, 6, 7, 8, 9] if reply == "prompt" else []
+        )
+
+    simulate(hub, scenario, known=True)
+
+
+def test_cancelling_a_change_disarms_the_scheduled_read():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        hub.ignored = {0x0E}
+        before = hub.reads.count(0x05)
+        change = asyncio.create_task(session.controls.async_start_timer(0, 5))
+        await asyncio.sleep(0.2)
+        hub.report()
+        await asyncio.sleep(0.2)
+        change.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await change
+        await asyncio.sleep(6)
+        assert hub.reads.count(0x05) == before
+        assert not hub.commands
+
+    simulate(hub, scenario, known=True)
 
 
 def test_a_late_report_that_the_old_target_is_gone_does_not_lose_the_new_one():
@@ -1966,6 +2237,40 @@ async def change_grill(session, celsius):
 async def change_burner(session, index, level):
     session.controls.prepare_burner_level(index, level)
     await session.controls.async_confirm_burner_level()
+
+
+@pytest.mark.parametrize("command", ["temperature", "burner", "shutdown"])
+def test_grill_prechecks_never_poll_for_extra_reports(command):
+    hub = simulated_grill(mode=MANUAL_MODE if command == "burner" else GRILL_MODE)
+
+    async def scenario(session):
+        sent = []
+        send = hub.send
+
+        async def trace(data):
+            kind = socket.decode_routed_message(data).type_value
+            sent.append(kind)
+            if kind == 0x07 and 0x0C not in sent:
+                # A prompt, unrelated report must not trigger an extra read while
+                # we wait for the actual settings report.
+                loop = asyncio.get_running_loop()
+                loop.call_later(0.2, hub.report)
+                loop.call_later(2, hub.push, 0x83, tlv(17, hub.power))
+                return
+            await send(data)
+
+        hub.send = trace
+        if command == "temperature":
+            await change_grill(session, 150)
+        elif command == "burner":
+            await change_burner(session, 0, 6)
+        else:
+            session.controls.prepare_shutdown()
+            await session.controls.async_shut_down()
+        assert sent[:3] == [0x07, 0x05, 0x0C]
+        assert kinds(hub) == [0x0C]
+
+    simulate(hub, scenario, access=ControlAccess.GRILL, override=True)
 
 
 def test_a_lit_burner_can_be_changed_and_turned_off_once_confirmed():
