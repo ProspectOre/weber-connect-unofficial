@@ -730,6 +730,46 @@ def test_a_held_question_after_a_lost_one_is_still_answered_in_time(expired_poll
     simulate(hub, scenario, known=True)
 
 
+@pytest.mark.parametrize("previous_expired", [False, True])
+def test_only_a_separate_expired_question_restarts_capability_polls(previous_expired):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        await asyncio.sleep(45)
+        assert session._answers_needed == 0
+        loop = asyncio.get_running_loop()
+        send = hub.send
+        questions = []
+
+        async def queued(data):
+            kind = socket.decode_routed_message(data).type_value
+            if kind == 0x0E:
+                questions.append(loop.time())
+                if len(questions) == 1:
+                    return
+                # Even a small write delay puts this retry past the match window.
+                await asyncio.sleep(0.1)
+            await send(data)
+
+        hub.send = queued
+        session._reply_delay = 1.0
+        hub.ignored = {0x07}
+        if previous_expired:
+            session._unanswered[0x0E] = loop.time() - 20
+        async with session.controls._change_slot():
+            await session.async_request_settings_report()
+            assert await session.async_takes_requests()
+        assert len(questions) == 2
+        assert questions[1] - questions[0] == 15
+        assert session._answers_needed == (1 if previous_expired else 0)
+        hub.ignored.clear()
+        await asyncio.sleep(90)
+        assert len(questions) == (3 if previous_expired else 2)
+        assert session._answers_needed == 0
+
+    simulate(hub, scenario, known=True)
+
+
 def test_several_answers_to_one_check_count_once():
     hub = SimulatedHub()
     push = hub.push

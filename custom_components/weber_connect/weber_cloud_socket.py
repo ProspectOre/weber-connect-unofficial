@@ -674,7 +674,9 @@ class WeberCloudSession:
                 while not self._request_answered.is_set():
                     # An earlier question may be lost, so don't wait for its answer first.
                     attempts += 1
-                    await self._async_write(connection, 0x0E, b"", self.message_version)
+                    await self._async_write(
+                        connection, 0x0E, b"", self.message_version, repeat_question=attempts > 1
+                    )
                     # On a slow connection, earlier polls can still be ahead
                     # of this question. Give them the full answer window before
                     # repeating it. The overall check still ends at 25 seconds.
@@ -792,6 +794,7 @@ class WeberCloudSession:
         message_version: int,
         *,
         command: CookCommand | None = None,
+        repeat_question: bool = False,
     ) -> int:
         sequence = self._next_sequence()
         frame = encode_routed_message(
@@ -815,7 +818,13 @@ class WeberCloudSession:
             raise
         self.sent_requests += 1
         now = self._last_send_at = asyncio.get_running_loop().time()
-        if type_value == 0x0E and now - self._unanswered.get(type_value, now) > ANSWER_MATCH_WINDOW:
+        # A retry can finish writing just past the answer window. Only a
+        # separate unanswered question breaks a run of successful checks.
+        if (
+            type_value == 0x0E
+            and not repeat_question
+            and now - self._unanswered.get(type_value, now) > ANSWER_MATCH_WINDOW
+        ):
             self._answers_needed = ANSWERS_NEEDED
         self._unanswered[type_value] = now
         if type_value == 0x05:
