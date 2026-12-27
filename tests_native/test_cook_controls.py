@@ -1635,12 +1635,40 @@ def test_steady_hub_can_report_the_change_on_the_second_read(probe, latency, pus
     simulate(hub, scenario, known=True)
 
 
+def test_pushes_during_target_removal_do_not_delay_the_new_plan():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        await session.controls.async_set_probe_target(0, 60)
+        loop = asyncio.get_running_loop()
+        apply = hub.apply
+
+        def remove_later(kind, payload):
+            if kind == 0x01 and hub.probes[0]["state"] == ACTIVE:
+                # The old target is reported twice more before removal completes.
+                loop.call_later(0.1, hub.report)
+                loop.call_later(0.2, hub.report)
+                loop.call_later(0.3, apply, kind, payload)
+                loop.call_later(0.4, hub.report)
+                return
+            apply(kind, payload)
+
+        hub.apply = remove_later
+        hub.store_delay = 0.5
+        started = loop.time()
+        await session.controls.async_set_probe_target(0, 70)
+        assert loop.time() - started == pytest.approx(1.4)
+        assert kinds(hub) == [0x04, 0x01, 0x01, 0x04, 0x01]
+
+    simulate(hub, scenario, known=True)
+
+
 @pytest.mark.parametrize("slowdown", ["steady", "before check", "after check"])
-@pytest.mark.parametrize("push_interval", [1.0, 1.2])
+@pytest.mark.parametrize(("push_interval", "first_push"), [(1.0, 0.2), (1.2, 0.2), (2.5, 1.55)])
 @pytest.mark.parametrize("delay", [4.0, 4.4])
 @pytest.mark.parametrize("probe", [False, True])
 def test_slow_hub_pushing_reports_does_not_lose_reads_or_commands(
-    slowdown, push_interval, delay, probe
+    slowdown, push_interval, first_push, delay, probe
 ):
     hub = SlowHub(delay if slowdown == "steady" else 0.2)
 
@@ -1661,7 +1689,7 @@ def test_slow_hub_pushing_reports_does_not_lose_reads_or_commands(
             hub.report()
             loop.call_later(push_interval, push_report)
 
-        loop.call_later(0.2, push_report)
+        loop.call_later(first_push, push_report)
         if probe:
             await session.controls.async_set_probe_target(0, 60)
             await session.controls.async_clear_probe_target(0)

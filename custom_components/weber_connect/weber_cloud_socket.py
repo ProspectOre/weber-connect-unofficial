@@ -584,6 +584,9 @@ class WeberCloudSession:
     def _start_read_wait(self) -> None:
         """Give the next step its own budget and allow its first regular cook read."""
 
+        # A burst can end with this step. Evidence of a slow connection lasts
+        # until a new capability or settings response gives us another sample.
+        self._pushed_reports = 0
         self._extra_reads_left = MAX_EXTRA_READS
         self._last_cook_request = -math.inf
 
