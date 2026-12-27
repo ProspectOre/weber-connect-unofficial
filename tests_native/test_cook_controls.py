@@ -558,6 +558,40 @@ def test_one_answer_to_the_app_at_the_wrong_moment_proves_nothing(known):
     simulate(hub, scenario, known=known)
 
 
+@pytest.mark.parametrize("cause", ["restart", "reconnect"])
+def test_a_question_lost_to_a_restart_or_reconnect_counts_as_unanswered(cause):
+    hub = SimulatedHub()
+    hub.ignored = {0x0E}
+    remembered = []
+
+    async def scenario(session):
+        session.answer_callback = remembered.append
+
+        async def next_question():
+            asked = hub.reads.count(0x0E)
+            while hub.reads.count(0x0E) == asked:
+                await asyncio.sleep(1)
+
+        await next_question()
+        hub.push(0x88, hub.capabilities)
+        await next_question()
+        if cause == "restart":
+            hub.boot += 1
+            hub.uptime = 0
+            await asyncio.sleep(15)
+            await next_question()
+        else:
+            with patch.object(socket, "connect", AsyncMock(return_value=hub)):
+                hub.frames.put_nowait(ConnectionError("closed"))
+                await next_question()
+        hub.push(0x88, hub.capabilities)
+        await asyncio.sleep(1)
+        assert 0x0E not in session._unanswered
+        assert remembered == []
+
+    simulate(hub, scenario)
+
+
 def test_a_closed_connection_is_not_asked():
     async def scenario():
         session = socket.WeberCloudSession(

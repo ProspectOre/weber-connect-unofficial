@@ -437,7 +437,7 @@ class WeberCloudSession:
         self._forget_capabilities()
         self._hub_away = False
         self._hub_silent = False
-        self._unanswered.clear()
+        self._forget_questions()
         self._target_read_due = False
         self.controls.connection_closed()
         self._probe_targets.clear()
@@ -592,6 +592,13 @@ class WeberCloudSession:
         else:
             self._set_known_to_answer(True)
 
+    def _forget_questions(self) -> None:
+        """Forget open questions. A forgotten one was not answered, so the count starts again."""
+
+        if 0x0E in self._unanswered:
+            self._answers_needed = ANSWERS_NEEDED
+        self._unanswered.clear()
+
     def _set_known_to_answer(self, answers: bool) -> None:
         self._reported_unanswered = 0.0
         if answers is not self._known_to_answer:
@@ -603,7 +610,8 @@ class WeberCloudSession:
         """Stop expecting answers from a device that has long reported without any.
 
         Otherwise one that stops answering for good, such as after a firmware update,
-        would have its changes refused forever. Its next answer restores the check.
+        would have its changes refused forever. A single answer does not restart the
+        hour, because it can be meant for the app. Two in a row do, and restore the check.
         """
 
         if (
@@ -1008,7 +1016,7 @@ class WeberCloudSession:
                         self._appliance_status.clear()
                         self._partial_cook_status = None
                         self._partial_cook_at = None
-                        self._unanswered.clear()
+                        self._forget_questions()
                     self._last_cook_clock = (boot, uptime)
                     self._last_clock_received_at = evidence_at
                 if message.message_version == self.message_version:
