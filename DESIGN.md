@@ -23,6 +23,8 @@ Assistant. They may be outdoors, on a phone and near a fire. It should feel calm
   When one confirm serves several controls, start each with what it changes, such as
   "Burner 1: choose level", and name the confirm so that it sorts right after them, such as
   "Burner change: confirm".
+- **Refuse a change that depends on something unknown.** While a lit burner's level is unknown,
+  no burner can be changed, because all levels are sent together.
 - **Put what tells two controls apart first.** Home Assistant cuts long names off on a phone.
   On a control, a probe's nickname comes after its number.
 - Home Assistant sorts a device's controls by name. Choose names that put setting and
