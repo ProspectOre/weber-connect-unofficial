@@ -41,7 +41,8 @@ FAMILY_IDS = {
     "lumin_smart",
     "newer_hubs_boosters",
     "portable_probes",
-    "pulse_igrill",
+    "pulse",
+    "igrill",
     "other_non_connected_grills",
 }
 IMPLEMENTATION_STATUSES = {

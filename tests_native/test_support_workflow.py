@@ -28,7 +28,7 @@ def test_registry_and_generated_matrix_are_current() -> None:
     registry = json.loads((ROOT / "docs/support/compatibility.json").read_text())
     validate_registry(registry, ROOT)
     assert render_markdown(registry, ROOT) == (ROOT / "docs/product-compatibility.md").read_text()
-    assert len(registry["product_families"]) == 14
+    assert len(registry["product_families"]) == 15
 
 
 BETA, STABLE = "3.3.0rc18", "3.3.0"
@@ -90,7 +90,7 @@ def test_registry_distinguishes_publication_from_hardware_qualification(
     assert f"{expected}. {qualification}" in markdown
     assert f"{RELEASES_URL}/latest" in markdown
     assert markdown.count("| Passed (") == int(stable)
-    assert markdown.count("| Pending (") == 14 - int(stable)
+    assert markdown.count("| Pending (") == 15 - int(stable)
 
 
 def test_stable_release_cannot_claim_other_product_lines(registry_for) -> None:

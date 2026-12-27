@@ -120,10 +120,19 @@
       "candidate_receipt": "docs/validation/3.4.0b10-rc-physical.json"
     },
     {
-      "id": "pulse_igrill",
-      "name": "Pulse 1000/2000 and iGrill",
+      "id": "pulse",
+      "name": "Pulse 1000 and Pulse 2000",
+      "implementation_status": "qualification_required",
+      "implementation_summary": "Setup recognizes the model numbers of both grills and pairs them the same way as the Connect Hub. No one has reported trying it on a real Pulse, so discovery, pairing and readings are all unconfirmed.",
+      "implementation_evidence": ["custom_components/weber_connect/transport_family.py", "custom_components/weber_connect/products.py", "tests_native/test_transport_families.py"],
+      "candidate_status": "pending_hardware_validation",
+      "candidate_receipt": "docs/validation/3.4.0b10-rc-physical.json"
+    },
+    {
+      "id": "igrill",
+      "name": "iGrill thermometers",
       "implementation_status": "not_supported",
-      "implementation_summary": "These are tracked as separate iGrill protocol targets; a similar product name does not establish compatibility.",
+      "implementation_summary": "iGrill thermometers use their own Bluetooth protocol, which this integration does not read.",
       "implementation_evidence": ["docs/transport-families.md", "custom_components/weber_connect/transport_family.py"],
       "candidate_status": "pending_hardware_validation",
       "candidate_receipt": "docs/validation/3.4.0b10-rc-physical.json"
