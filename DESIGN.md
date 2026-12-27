@@ -14,10 +14,10 @@ Assistant. They may be outdoors, on a phone and near a fire. It should feel calm
   [entity naming](https://developers.home-assistant.io/docs/core/entity/#entity-naming) and
   [form](https://developers.home-assistant.io/docs/data_entry_flow_index) guidance. No custom
   card, color or HTML.
-- **Show only what the device reports.** Never show a requested value as if it were done. A
-  value waiting to be confirmed has its own field, and that field is empty the rest of the time.
-  A step with no value to show, such as preparing a shutdown, is a switch that is on while it
-  can be confirmed.
+- **Show only what the device reports.** Offer an optional control only while the device says it
+  supports it. Never show a requested value as if it were done. A value waiting to be confirmed
+  has its own field, empty the rest of the time. A step with no value to show, such as preparing
+  a shutdown, is a switch that is on while it can be confirmed.
 - **Two steps for anything that acts on a fire.** Give both steps the same first words and a
   number, such as "Shutdown 1: prepare" and "Shutdown 2: confirm", so that they sort in order.
   When one confirm serves several controls, start each with what it changes, such as
@@ -29,8 +29,8 @@ Assistant. They may be outdoors, on a phone and near a fire. It should feel calm
   starting before clearing and stopping, such as "Timer 1: start" and "Timer 1: stop".
 - The button on a warning says what it allows, such as "Allow grill controls".
 - Name readings as things, such as "Burner 1 level". Name controls so that the action is clear.
-- Every message says what happened, whether anything was sent, and what to do next. Give
-  temperatures in both units in a message, because it can't follow the user's setting.
+- Every message says what happened, whether anything was sent, and what to do next. It names no
+  adapter, proxy or network. It gives temperatures in both units.
 - Choosing less access always works at once. Choosing more risk shows a warning that has to
   be accepted.
 - Say plainly what has never been tested on a real grill.
