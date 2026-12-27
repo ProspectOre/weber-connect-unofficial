@@ -183,8 +183,13 @@ class _SlotRead:
     group: SlotGroup
     number: int
     timer_totals: set[int] = field(default_factory=set)
+    saw_advance: bool = False
 
-    def agrees(self, previous: CookReport, current: CookReport) -> bool:
+    def agrees(self, previous: CookReport, current: CookReport, *, advanced: bool) -> bool:
+        # An identical copy can preserve evidence from this read. It cannot
+        # establish freshness or explain any change on a frozen clock.
+        if not advanced:
+            return self.saw_advance and current == previous
         if previous["boot_count"] != current["boot_count"]:
             return False
         before = _row(previous[self.group], self.number)
@@ -380,16 +385,15 @@ class CookControls:
         # Follow only adjacent, ordered reports for the requested slot. A conflict
         # breaks the chain even if the slot returns to its original state.
         read = self._next_report
-        if (
-            read is not None
-            and read.slot is not None
-            and self._report_valid
-            and self._clock_advanced
-            and previous is not None
-            and read.report is previous
-            and read.slot.agrees(previous, report)
-        ):
-            read.report = report
+        if read is not None and read.slot is not None and valid:
+            read.slot.saw_advance |= self._clock_advanced
+            if (
+                self._report_valid
+                and previous is not None
+                and read.report is previous
+                and read.slot.agrees(previous, report, advanced=self._clock_advanced)
+            ):
+                read.report = report
         self._report_valid = valid
         self._report = report
         self._report_at = asyncio.get_running_loop().time() if received_at is None else received_at

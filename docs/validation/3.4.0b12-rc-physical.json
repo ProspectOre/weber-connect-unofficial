@@ -2,12 +2,12 @@
   "candidate": "3.4.0b12",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-27",
-  "runtime_sha256": "11bb483b2a7097285e6a9bdb6689a05be9bcfa01f7471608d2a3974766f9c50f",
+  "runtime_sha256": "28da14a725e99c0abdaf3b2073ce38fb527b436979cf4ed7f6f39cd4554a0ddc",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Retest consecutive request checks, probe replacements, timer changes and sustained traffic on this revision. Physical acceptance remains open."
+    "Retest consecutive request checks, repeated cook reports, probe replacements, timer changes and sustained traffic on this revision. Physical acceptance remains open."
   ],
   "instructions": "docs/validation/3.4.0b12-readiness.md",
   "product_matrix": "docs/product-compatibility.md"

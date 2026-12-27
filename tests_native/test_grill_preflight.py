@@ -49,11 +49,12 @@ def test_later_appliance_state_vetoes_a_grill_change(action, state):
 
 
 @pytest.mark.parametrize("action", ["temperature", "burner", "shutdown"])
-def test_even_matching_reports_still_veto_a_grill_change(action):
+@pytest.mark.parametrize("same_tick", [False, True])
+def test_even_matching_reports_still_veto_a_grill_change(action, same_tick):
     hub = simulated_grill(mode=MANUAL_MODE if action == "burner" else 1)
 
     async def scenario(session):
-        with repeat_report(hub, 2):
+        with repeat_report(hub, 2, same_tick=same_tick):
             reason = "burner_unclear" if action == "burner" else "report_unclear"
             await refused(confirm(session, action), reason)
 

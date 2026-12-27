@@ -18,6 +18,9 @@ Grill and burner controls have still never been tried on a real grill. Stay besi
 - When two reports arrive together, a reading from another probe no longer blocks a timer
   or target change. A running timer can count down while Home Assistant checks it before
   cancellation. Conflicting information about the selected timer or probe still stops the change.
+- A second copy of a fresh report could stop a probe or timer change. Home Assistant now
+  accepts the copy during the same check only if the device clock has already advanced
+  and the complete report agrees. A copy cannot make an old reading fresh.
 - During consecutive settings and light changes, Home Assistant gives queued reads time
   to return before asking again. This leaves room for regular readings on a slow device.
 - The request check still stops at 25 seconds. A status report alone cannot pass it. The checks

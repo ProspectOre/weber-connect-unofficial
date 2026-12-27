@@ -2033,14 +2033,26 @@ def test_a_slow_hub_has_room_for_each_step_of_a_replacement(delay, interval, off
     simulate(hub, scenario, known=True)
 
 
-def repeat_report(hub, count):
+def report_on_same_tick(hub, report, sequence=8):
+    """Repeat the device clock with a distinct envelope, bypassing wire deduplication."""
+
+    hub.uptime -= 1
+    with patch.object(hub, "push", partial(hub.push, sequence=sequence)):
+        report()
+
+
+def repeat_report(hub, count, *, same_tick=False):
     """Deliver several cook reports before the waiting task runs again."""
 
     report = hub.report
 
     def burst():
-        for _ in range(count):
-            report()
+        report()
+        for i in range(count - 1):
+            if same_tick:
+                report_on_same_tick(hub, report, 8 + i)
+            else:
+                report()
 
     return patch.object(hub, "report", burst)
 
@@ -2195,6 +2207,55 @@ def test_matching_reports_through_a_probe_replacement_need_no_retry():
     simulate(hub, scenario, known=True)
 
 
+@pytest.mark.parametrize(("probe", "copies"), [(True, 1), (True, 2), (False, 1)])
+def test_identical_copies_of_a_fresh_report_do_not_veto_a_slot_read(probe, copies):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        with repeat_report(hub, 1 + copies, same_tick=True):
+            if probe:
+                # A real 181 °F request was refused after two equal-clock reports.
+                await session.controls.async_set_probe_target(0, 82.8)
+                await session.controls.async_set_probe_target(0, 85)
+                await session.controls.async_clear_probe_target(0)
+                assert kinds(hub) == [4, 1, 1, 4, 1, 1]
+                assert session.controls.confirmed_changes == 4
+            else:
+                await session.controls.async_start_timer(0, 7)
+                await session.controls.async_cancel_timer(0)
+                assert kinds(hub) == [2, 2]
+                assert session.controls.confirmed_changes == 2
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("fault", ["frozen", "other slot", "selected slot", "reverted"])
+def test_equal_ticks_cannot_supply_freshness_or_hide_a_conflict(fault):
+    hub = SimulatedHub()
+    report = hub.report
+
+    def burst():
+        if fault == "frozen":
+            report_on_same_tick(hub, report, 6)
+        else:
+            report()
+            if fault == "other slot":
+                hub.timers[1] = (ACTIVE, 90000, 0)
+            else:
+                hub.probes[0]["temperature"] += 1
+        report_on_same_tick(hub, report)
+        if fault == "reverted":
+            hub.probes[0]["temperature"] -= 1
+            report_on_same_tick(hub, report, 9)
+
+    async def scenario(session):
+        with patch.object(hub, "report", burst):
+            await refused(session.controls.async_set_probe_target(0, 82.8), "report_unclear")
+        assert not hub.commands
+
+    simulate(hub, scenario, known=True)
+
+
 @pytest.mark.parametrize("conflict", ["changed", "restored", "late", "reboot", "same tick"])
 def test_conflicting_or_unordered_reports_cannot_authorize_a_change(conflict):
     hub = SimulatedHub()
@@ -2211,10 +2272,8 @@ def test_conflicting_or_unordered_reports_cannot_authorize_a_change(conflict):
             elif conflict == "reboot":
                 hub.boot += 1
             else:
-                hub.uptime -= 1
-                # A different sequence avoids the exact duplicate filter.
-                with patch.object(hub, "push", partial(hub.push, sequence=8)):
-                    report()
+                hub.timers[0] = (ACTIVE, 90000, 0)
+                report_on_same_tick(hub, report)
                 return
             report()
             if conflict in ("restored", "late"):
@@ -2231,7 +2290,8 @@ def test_conflicting_or_unordered_reports_cannot_authorize_a_change(conflict):
 
 
 @pytest.mark.parametrize("invalid", [1, 2])
-def test_a_readings_only_report_breaks_a_run_of_matching_reports(invalid):
+@pytest.mark.parametrize("same_tick", [False, True])
+def test_a_readings_only_report_breaks_a_run_of_matching_reports(invalid, same_tick):
     hub = SimulatedHub()
 
     async def scenario(session):
@@ -2244,7 +2304,7 @@ def test_a_readings_only_report_breaks_a_run_of_matching_reports(invalid):
             receive(data, received_at=received_at, readings_only=readings_only or count == invalid)
 
         with (
-            repeat_report(hub, 3),
+            repeat_report(hub, 3, same_tick=same_tick),
             patch.object(session.controls, "receive_report", receive_one_for_readings_only),
         ):
             await refused(session.controls.async_start_timer(0, 5), "report_unclear")
@@ -2253,14 +2313,18 @@ def test_a_readings_only_report_breaks_a_run_of_matching_reports(invalid):
     simulate(hub, scenario, known=True)
 
 
-def test_a_matching_report_after_the_timer_decision_still_vetoes_the_write():
+@pytest.mark.parametrize("same_tick", [True, False])
+def test_a_matching_report_after_the_timer_decision_still_vetoes_the_write(same_tick):
     hub = SimulatedHub()
 
     async def scenario(session):
         send = session.async_send_cook_command
 
         async def report_before_write(command):
-            hub.report()
+            if same_tick:
+                report_on_same_tick(hub, hub.report)
+            else:
+                hub.report()
             await asyncio.sleep(0.01)
             await send(command)
 

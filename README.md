@@ -21,9 +21,9 @@ but 3 of 10 probe targets did not start. On 3.4.0b9 timers worked and 19 of 20 p
 were confirmed, but the Hub took no commands for minutes at a time. 3.4.0b10 checks for
 that before it changes a timer, probe target, setting or light, but not before grill, burner and
 shutdown commands. The check can miss a Hub that takes no commands. On 3.4.0b10 timers worked and all
-30 probe targets were confirmed. On 3.4.0b11 the check wrongly refused 4 changes. Three unreleased
-3.4.0b12 builds stopped during Hub tests. One missed a probe replacement, the next missed
-an answer after repeated checks, and the third refused a timer start when two reports
+30 probe targets were confirmed. On 3.4.0b11 the check wrongly refused 4 changes. Four unreleased
+3.4.0b12 builds stopped during Hub tests. The first missed a probe replacement and the next
+missed an answer after repeated checks. Two more refused a timer or probe change when reports
 arrived together. The
 [latest candidate](docs/validation/3.4.0b12-readiness.md) still needs a hardware retest. See
 [all published releases](https://github.com/ProspectOre/weber-connect-unofficial/releases)
