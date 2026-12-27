@@ -9,8 +9,9 @@ Grill and burner controls have still never been tried on a real grill. Stay besi
 - A Hub can go on sending readings for minutes while it takes no commands. Home Assistant now checks
   that the device answers before it changes a timer, probe target, setting or light. If there is no
   answer within 15 seconds, it sends nothing and says so. This has been tested only in simulation.
-- Grill temperature, burner and shutdown commands are always sent, as before, and Home Assistant
-  tells you if the device did not confirm them.
+- Grill temperature, burner and shutdown commands skip this check. As before, they still need a new
+  report from the grill first, and nothing is sent without one. Read the message each time, and use
+  the grill's own controls if a command was not sent or not confirmed.
 - If a device reports for an hour in total without answering, Home Assistant stops waiting for an
   answer and sends changes again, until the device next answers.
 
