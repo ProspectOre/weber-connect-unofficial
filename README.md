@@ -17,8 +17,8 @@ phone secret, MQTT broker or packet capture is required.
 
 The release checks for 3.3.0, the control tests for 3.4.0rc1 and a pairing test for
 3.4.0b2 ran on the original Smart Grilling Hub. 3.4.0b8 ran on one too: timers worked,
-but 3 of 10 probe targets did not start. 3.4.0b9 changes that and has only been tested in
-simulation. Other models are still being tested. See
+but 3 of 10 probe targets did not start. On 3.4.0b9 timers worked and 19 of 20 probe targets
+were confirmed, but the Hub took no commands for minutes at a time. Other models are still being tested. See
 [all published releases](https://github.com/ProspectOre/weber-connect-unofficial/releases)
 and the [tested models and firmware](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/product-compatibility.md).
 

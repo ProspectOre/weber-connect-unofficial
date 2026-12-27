@@ -158,7 +158,11 @@ def test_an_answer_over_the_cloud_is_remembered_after_a_restart(hass: object) ->
     with patch.object(coordinator_module, "WeberCloudSession") as build:
         coordinator = WeberCoordinator(hass, entry)
         with patch.object(hass.config_entries, "async_update_entry") as update:
-            coordinator.cloud_session.answer_callback()
+            coordinator.cloud_session.answer_callback(False)
+            assert (
+                update.call_args.kwargs["data"][coordinator_module.CONF_ANSWERS_REQUESTS] is False
+            )
+            coordinator.cloud_session.answer_callback(True)
         saved = update.call_args.kwargs["data"]
         assert saved == {**before, coordinator_module.CONF_ANSWERS_REQUESTS: True}
         entry.data.update(saved)

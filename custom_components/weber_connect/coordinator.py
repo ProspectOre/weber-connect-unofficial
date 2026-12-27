@@ -98,8 +98,8 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.cloud_session.controls.burner_override = self.options.burner_override
         self.cloud_session.partial_callback = self._async_partial_status
         # Kept across restarts, when a hub may already have stopped taking requests.
-        self.cloud_session.answer_callback = lambda: hass.config_entries.async_update_entry(
-            entry, data={**entry.data, CONF_ANSWERS_REQUESTS: True}
+        self.cloud_session.answer_callback = lambda answers: hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_ANSWERS_REQUESTS: answers}
         )
         # Entry options can change before Home Assistant finishes unloading.
         # Consult the current choice at each send, including during a reload.

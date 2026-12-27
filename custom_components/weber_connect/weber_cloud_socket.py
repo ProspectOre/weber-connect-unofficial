@@ -83,6 +83,8 @@ ALERT_REPEAT_SECONDS = 60.0
 MAX_RECENT_ALERTS = 256
 # How long a hub gets to show that it takes requests, before a command is sent.
 REQUEST_CHECK_TIMEOUT = 15.0
+# A hub that reports for this long without answering is no longer expected to answer.
+ANSWER_MEMORY = 3600.0
 # Ask again for lost capabilities after this long, doubling up to the maximum.
 CAPABILITIES_RETRY = 2 * STATUS_INTERVAL
 MAX_CAPABILITIES_RETRY = 300.0
@@ -232,9 +234,11 @@ class WeberCloudSession:
         self._cook_activity_at = 0.0
         self._last_report_at: float | None = None
         self._reads_rejected = False
-        # Whether this device has ever answered a capability read over the cloud.
+        # Whether this device is known to answer a capability read over the cloud.
         self._known_to_answer = known_to_answer
-        self.answer_callback: Callable[[], object] | None = None
+        self.answer_callback: Callable[[bool], object] | None = None
+        # How long the hub has gone on reporting since it last answered one.
+        self._reported_unanswered = 0.0
         self._request_answered = asyncio.Event()
         self.capabilities_received: bool
         self._capabilities_due_at: float
@@ -540,12 +544,15 @@ class WeberCloudSession:
 
         A hub can go on sending its own reports while nothing sent to it arrives. Those
         reports look like answers, but it never sends its capabilities unasked. A device
-        that has never answered this question can't be judged by it.
+        that has never answered this question, or no longer does, can't be judged by it.
         """
 
         if not self._known_to_answer:
             return True
+        connection = self._connection
         self._request_answered.clear()
+        # An earlier question may be lost, so waiting for its answer could waste the time.
+        self._unanswered.pop(0x0E, None)
         with suppress(TimeoutError):
             async with asyncio.timeout(REQUEST_CHECK_TIMEOUT):
                 while not self._request_answered.is_set():
@@ -553,7 +560,35 @@ class WeberCloudSession:
                     with suppress(TimeoutError):
                         async with asyncio.timeout(ANSWER_TIMEOUT):
                             await self._request_answered.wait()
+        if self._connection is not connection:
+            raise WeberCloudSocketError("The connection closed before the Hub answered.")
         return self._request_answered.is_set()
+
+    def _set_known_to_answer(self, answers: bool) -> None:
+        self._reported_unanswered = 0.0
+        if answers is not self._known_to_answer:
+            self._known_to_answer = answers
+            if self.answer_callback is not None:
+                self.answer_callback(answers)
+
+    def _count_unanswered(self, received_at: float) -> None:
+        """Stop expecting answers from a device that has long reported without any.
+
+        Otherwise one that stops answering for good, such as after a firmware update,
+        would have its changes refused forever. Its next answer restores the check.
+        """
+
+        if (
+            0x0E in self._unanswered
+            and self._last_report_at is not None
+            and self.controls.access is not ControlAccess.READ_ONLY
+        ):
+            # Time without reports, such as while the device is off, proves nothing.
+            self._reported_unanswered += min(
+                received_at - self._last_report_at, 2 * STATUS_INTERVAL
+            )
+            if self._reported_unanswered >= ANSWER_MEMORY:
+                self._set_known_to_answer(False)
 
     async def _async_read_open_socket(self, type_value: int) -> None:
         # Asking again before the answer only makes a slow hub fall behind.
@@ -619,7 +654,7 @@ class WeberCloudSession:
         await self._async_send(0x07, message_version=self.message_version)
         if (
             self.controls.access is not ControlAccess.READ_ONLY
-            and not self.capabilities_received
+            and (not self.capabilities_received or 0x0E in self._unanswered)
             and (now := asyncio.get_running_loop().time()) >= self._capabilities_due_at
         ):
             # Optional controls stay missing without this answer, so keep asking.
@@ -776,10 +811,7 @@ class WeberCloudSession:
             if message.type_value == CAPABILITIES_RESPONSE:
                 self._unanswered.pop(0x0E, None)
                 self._request_answered.set()
-                if not self._known_to_answer:
-                    self._known_to_answer = True
-                    if self.answer_callback is not None:
-                        self.answer_callback()
+                self._set_known_to_answer(True)
                 # A damaged answer grants nothing, so ask again.
                 self.capabilities_received = -1 not in parse_tlv(message.payload)
                 limits = parse_probe_limits(message.payload)
@@ -973,6 +1005,7 @@ class WeberCloudSession:
                     self._recovery_started_at = None
                 self._last_clocked_cook_report = message if clocked else None
                 self._cook_activity_at = received_at
+                self._count_unanswered(received_at)
                 self._last_report_at = received_at
                 if self._reporting_since is None:
                     self._reporting_since = self._cook_activity_at
