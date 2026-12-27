@@ -36,6 +36,7 @@ CONF_MANUFACTURER_SCHEMA: Final = "manufacturer_schema"
 CONF_MODEL_ID: Final = "model_id"
 CONF_PAIRING_KEY_REF: Final = "pairing_key_ref"
 CONF_CAPABILITIES: Final = "device_capabilities"
+CONF_ANSWERS_REQUESTS: Final = "answers_cloud_requests"
 
 CONF_CONNECTION: Final = "connection"
 CONF_CONNECTION_MODE: Final = "connection_mode"

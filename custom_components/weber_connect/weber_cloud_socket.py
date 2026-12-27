@@ -11,6 +11,7 @@ import struct
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -80,6 +81,8 @@ CAPABILITIES_RESPONSE = 0x88
 ALERT_REPEAT_SECONDS = 60.0
 # Beyond this many alerts in that time, the oldest are forgotten first.
 MAX_RECENT_ALERTS = 256
+# How long a hub gets to show that it takes requests, before a command is sent.
+REQUEST_CHECK_TIMEOUT = 15.0
 # Ask again for lost capabilities after this long, doubling up to the maximum.
 CAPABILITIES_RETRY = 2 * STATUS_INTERVAL
 MAX_CAPABILITIES_RETRY = 300.0
@@ -175,6 +178,7 @@ class WeberCloudSession:
         appliance_id: str,
         *,
         message_version: int | None = None,
+        known_to_answer: bool = False,
         timeout: float = OPEN_TIMEOUT,
         request_timeout: float = REQUEST_TIMEOUT,
         subscribe_delay: float = 0.05,
@@ -228,6 +232,10 @@ class WeberCloudSession:
         self._cook_activity_at = 0.0
         self._last_report_at: float | None = None
         self._reads_rejected = False
+        # Whether this device has ever answered a capability read over the cloud.
+        self._known_to_answer = known_to_answer
+        self.answer_callback: Callable[[], object] | None = None
+        self._request_answered = asyncio.Event()
         self.capabilities_received: bool
         self._capabilities_due_at: float
         self._capabilities_retry: float
@@ -527,6 +535,26 @@ class WeberCloudSession:
 
         await self._async_read_open_socket(0x07)
 
+    async def async_takes_requests(self) -> bool:
+        """Whether the hub answers a question asked now.
+
+        A hub can go on sending its own reports while nothing sent to it arrives. Those
+        reports look like answers, but it never sends its capabilities unasked. A device
+        that has never answered this question can't be judged by it.
+        """
+
+        if not self._known_to_answer:
+            return True
+        self._request_answered.clear()
+        with suppress(TimeoutError):
+            async with asyncio.timeout(REQUEST_CHECK_TIMEOUT):
+                while not self._request_answered.is_set():
+                    await self._async_read_open_socket(0x0E)
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout(ANSWER_TIMEOUT):
+                            await self._request_answered.wait()
+        return self._request_answered.is_set()
+
     async def _async_read_open_socket(self, type_value: int) -> None:
         # Asking again before the answer only makes a slow hub fall behind.
         asked_at = self._unanswered.get(type_value)
@@ -686,6 +714,8 @@ class WeberCloudSession:
             self.received_cook_statuses += message.type_value == 0x80
             self._receive_window_types = [*self._receive_window_types[-19:], message.type_value]
             if message.type_value == 0x87:
+                # A refusal also shows that requests arrive.
+                self._request_answered.set()
                 read_refused = self._probe_targets.refused(time.monotonic())
                 if read_refused:
                     self.program_read_error = parse_error_payload(message.payload)["error_type"]
@@ -738,11 +768,18 @@ class WeberCloudSession:
                     message.message_version,
                     time.monotonic(),
                 )
+                self.controls.receive_targets(self._probe_targets.refresh)
                 self._publish_partial()
                 self._target_read_due = True
                 self._end_receive_window()
                 continue
             if message.type_value == CAPABILITIES_RESPONSE:
+                self._unanswered.pop(0x0E, None)
+                self._request_answered.set()
+                if not self._known_to_answer:
+                    self._known_to_answer = True
+                    if self.answer_callback is not None:
+                        self.answer_callback()
                 # A damaged answer grants nothing, so ask again.
                 self.capabilities_received = -1 not in parse_tlv(message.payload)
                 limits = parse_probe_limits(message.payload)
