@@ -698,13 +698,19 @@ def test_a_slow_answer_right_after_a_refusal_is_waited_for():
     simulate(hub, scenario, known=True)
 
 
-def test_a_held_question_after_a_lost_one_is_still_answered_in_time():
+@pytest.mark.parametrize("expired_poll", [False, True])
+def test_a_held_question_after_a_lost_one_is_still_answered_in_time(expired_poll):
     # A real Hub's answer was often held back until the next message was sent to it.
     hub = SimulatedHub()
 
     async def scenario(session):
         send = hub.send
         questions = []
+
+        if expired_poll:
+            # A missing settings reply from long ago cannot still be ahead of us.
+            session._reply_delay = 1.0
+            session._unanswered[0x07] = asyncio.get_running_loop().time() - 20
 
         async def lose_the_first_and_hold_the_second(data):
             if socket.decode_routed_message(data).type_value == 0x0E:
@@ -1603,6 +1609,61 @@ def test_a_slow_hub_confirms_every_change_and_loses_no_message():
         worker.cancel()
 
     simulate(hub, scenario)
+
+
+@pytest.mark.parametrize(
+    ("delay", "start"),
+    [(4.4, 60), (5, 17), (5, 51), (5, 56), (5, 60), (5, 65)],
+)
+def test_settings_and_lights_leave_room_for_cook_reads(delay, start):
+    # Without independent reports, regular cook reads share the inbox with
+    # the capability check, settings read, command and confirmation.
+    hub = SlowHub(delay)
+    hub.capabilities = capabilities()
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(start)
+        for name, unit in (("Patio", "fahrenheit"), ("Hub", "celsius")):
+            await session.controls.async_set_display_name(name)
+            await session.controls.async_set_temperature_unit(unit)
+            await session.controls.async_toggle_light()
+        assert session.controls.confirmed_changes == 6
+        assert [payload[0] for kind, payload in hub.commands if kind == 0x09] == [7, 6, 23] * 2
+        assert len(hub.commands) == 6
+        assert not hub.dropped
+        worker.cancel()
+
+    simulate(hub, scenario, known=True, access=ControlAccess.GRILL)
+
+
+@pytest.mark.parametrize(("delay", "start"), [(0.2, 60), (4.4, 60), (5, 53), (5, 65)])
+def test_one_lost_settings_read_still_gets_a_retry_before_the_deadline(delay, start):
+    hub = SlowHub(delay)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(start)
+        send = hub.send
+        reads = []
+
+        async def lose_first_read(data):
+            if socket.decode_routed_message(data).type_value == 0x07:
+                reads.append(asyncio.get_running_loop().time())
+                if len(reads) == 1:
+                    return
+            await send(data)
+
+        hub.send = lose_first_read
+        await session.controls.async_set_display_name("Patio")
+        assert len(reads) >= 3  # Lost read, retry and confirmation.
+        assert 10 <= reads[1] - reads[0] < 20
+        assert kinds(hub) == [0x09]
+        assert hub.settings[7] == b"Patio"
+        assert not hub.dropped
+        worker.cancel()
+
+    simulate(hub, scenario, known=True)
 
 
 @pytest.mark.parametrize("probe", [False, True])

@@ -11,6 +11,8 @@ Grill and burner controls have still never been tried on a real grill. Stay besi
 - Home Assistant asks for the first readings once when it connects. If the device stays silent,
   it asks again at the first regular poll. A probe or timer change can now proceed when two
   valid reports arrive together and only the device's clock has advanced.
+- During consecutive settings and light changes, Home Assistant gives queued reads time
+  to return before asking again. This leaves room for regular readings on a slow device.
 - The request check still stops at 25 seconds. A status report alone cannot pass it. The checks
   before changing the grill temperature or a burner, or shutting down, are unchanged. No command
   is retried.

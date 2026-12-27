@@ -62,6 +62,10 @@ CONFIRM_READ_INTERVAL = 3.0
 # A Hub can take four or five seconds over each message and lose commands when more arrive
 # than it can handle. Give each read this long to be answered before the next.
 ANSWER_TIMEOUT = 10.0
+# A settings read can queue behind a cook read. Repeating it at ten seconds
+# can put another copy in line just as the first reply arrives. Allow one
+# more confirmation interval, leaving time for a retry within the same limit.
+SETTINGS_ANSWER_TIMEOUT = ANSWER_TIMEOUT + CONFIRM_READ_INTERVAL
 FRESH_REPORT_TIMEOUT = 20.0
 # A Hub ignores a start that arrives before it has stored the plan. Wait this long for a
 # report of the stored plan, then start anyway, in case a device never reports one.
@@ -851,6 +855,7 @@ class CookControls:
                 ToggleLight(),
                 source=Source.SETTINGS,
                 report_shows_change=False,
+                answer_timeout=SETTINGS_ANSWER_TIMEOUT,
             )
 
     def _prepare(self, command: type[CookCommand], value: Any = None) -> None:
@@ -1029,10 +1034,14 @@ class CookControls:
                 lambda report: _setting_readable(report, key),
                 failure="setting_unreadable",
                 must_answer=True,
+                answer_timeout=SETTINGS_ANSWER_TIMEOUT,
             )
             if settings[key] != value:
                 await self._async_change(
-                    lambda report: report[key] == value, command, source=Source.SETTINGS
+                    lambda report: report[key] == value,
+                    command,
+                    source=Source.SETTINGS,
+                    answer_timeout=SETTINGS_ANSWER_TIMEOUT,
                 )
 
     async def _async_request(self, source: Source) -> None:
@@ -1051,6 +1060,7 @@ class CookControls:
         unclear: str = "report_unclear",
         must_answer: bool = False,
         allow_clock_updates: bool = False,
+        answer_timeout: float = ANSWER_TIMEOUT,
     ) -> CookReport:
         """Ask the Hub for its state now, so a change is never based on an old one.
 
@@ -1080,7 +1090,7 @@ class CookControls:
                 async with asyncio.timeout(FRESH_REPORT_TIMEOUT):
                     while not received.done():
                         await self._async_request(source)
-                        await asyncio.wait({received}, timeout=ANSWER_TIMEOUT)
+                        await asyncio.wait({received}, timeout=answer_timeout)
                 report = read.report
             except Exception as exc:
                 raise CookControlError(failure) from exc
@@ -1127,6 +1137,7 @@ class CookControls:
         unsent: str = "not_connected",
         source: Source = Source.COOK,
         report_shows_change: bool = True,
+        answer_timeout: float = ANSWER_TIMEOUT,
     ) -> None:
         """Send the commands once, then read reports until one shows the change."""
 
@@ -1159,7 +1170,7 @@ class CookControls:
                         self._answered.clear()
                         await self._async_request(source)
                         with suppress(TimeoutError):
-                            async with asyncio.timeout(ANSWER_TIMEOUT):
+                            async with asyncio.timeout(answer_timeout):
                                 await self._answered.wait()
                         await asyncio.wait({finished}, timeout=self._read_interval)
             confirmed = finished.result()

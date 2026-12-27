@@ -675,8 +675,17 @@ class WeberCloudSession:
                     # An earlier question may be lost, so don't wait for its answer first.
                     attempts += 1
                     await self._async_write(connection, 0x0E, b"", self.message_version)
+                    # On a slow connection, earlier polls can still be ahead
+                    # of this question. Give them the full answer window before
+                    # repeating it. The overall check still ends at 25 seconds.
+                    queued = self._reply_delay > PROMPT_REPORT and any(
+                        self._last_send_at - self._unanswered.get(kind, -math.inf)
+                        < ANSWER_MATCH_WINDOW
+                        for kind in (0x05, 0x07)
+                    )
+                    retry = ANSWER_MATCH_WINDOW if queued else ANSWER_TIMEOUT
                     with suppress(TimeoutError):
-                        async with asyncio.timeout(ANSWER_TIMEOUT):
+                        async with asyncio.timeout(retry):
                             await self._request_answered.wait()
         if self._connection is not connection:
             raise WeberCloudSocketError("The connection closed before the Hub answered.")
@@ -1108,10 +1117,13 @@ class WeberCloudSession:
                 if connections["cloud"] in ("connecting", "disconnected"):
                     self._hub_away = True
                 elif (self._hub_away or self._hub_silent) and connections["cloud"] == "connected":
-                    # The hub is back. Ask now instead of at the next read.
+                    # A delayed settings reply can look like a recovery. Don't
+                    # duplicate a recent cook read while a change is waiting.
                     self._hub_away = self._hub_silent = False
-                    self.cook_only_retries += 1
-                    await self._async_send(0x05, message_version=self.message_version)
+                    cook_at = self._unanswered.get(0x05, -math.inf)
+                    if self._extra_reads_left is None or received_at - cook_at >= ANSWER_TIMEOUT:
+                        self.cook_only_retries += 1
+                        await self._async_send(0x05, message_version=self.message_version)
                 continue
             if message.type_value == 0x80:
                 cook_requested_at = self._unanswered.pop(0x05, None)
