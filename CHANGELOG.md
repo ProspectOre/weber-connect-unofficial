@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.4.0b12 — Checking for late replies
+
+Grill and burner controls have still never been tried on a real grill. Stay beside it.
+
+- On 3.4.0b11, Home Assistant refused one probe target and three clears while a Hub was still
+  reporting. When readings arrive quickly but the expected answer is missing, Home Assistant can
+  now ask for a limited number of extra status reports. It backs off on slower devices.
+  This change has passed in simulation only.
+- The request check still stops at 25 seconds. A status report alone cannot pass it. The checks
+  before changing the grill temperature or a burner, or shutting down, are unchanged. No command
+  is retried.
+
 ## 3.4.0b11 — More time for a Hub that answers late
 
 Grill and burner controls have still never been tried on a real grill. Stay beside it.

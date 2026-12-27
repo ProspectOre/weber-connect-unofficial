@@ -10,8 +10,8 @@ import ssl
 import struct
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -91,6 +91,14 @@ ANSWER_MATCH_WINDOW = 15.0
 ANSWER_MEMORY = 3600.0
 # One answer can be meant for the Weber app, so two of our questions in a row must be answered.
 ANSWERS_NEEDED = 2
+# Reports have no request ID. A quick one is a hint, never permission to send a command.
+PROMPT_REPORT = 0.5
+# Leave a slow device time to answer a capability question before adding traffic.
+# Even a previously responsive device can slow down while still pushing readings.
+SLOW_READ_INTERVAL = 5.0
+EXTRA_READ_INTERVAL = 1.0
+# Cover the simulated backlog without polling indefinitely on unsolicited reports.
+MAX_EXTRA_READS = 5
 # Ask again for lost capabilities after this long, doubling up to the maximum.
 CAPABILITIES_RETRY = 2 * STATUS_INTERVAL
 MAX_CAPABILITIES_RETRY = 300.0
@@ -247,6 +255,12 @@ class WeberCloudSession:
         self.answer_callback: Callable[[bool], object] | None = None
         # How long the hub has gone on reporting since it last answered one.
         self._reported_unanswered = 0.0
+        self._last_send_at = -math.inf
+        self._extra_read_at = math.inf
+        self._extra_reads_left: int | None = None
+        self._fast_reports = False
+        self._saw_late_reply = False
+        self._last_cook_request = -math.inf
         self._request_answered = asyncio.Event()
         self.capabilities_received: bool
         self._capabilities_due_at: float
@@ -518,6 +532,8 @@ class WeberCloudSession:
             return
         slot = self._probe_targets.next_read(time.monotonic(), first_only=changing, slot=wanted)
         if slot is not None:
+            if self._extra_reads_left is not None:
+                self._extra_reads_left = MAX_EXTRA_READS
             self._read_for_change = wanted
             await self._async_send(
                 PROGRAM_REQUEST,
@@ -547,6 +563,53 @@ class WeberCloudSession:
 
         await self._async_read_open_socket(0x07)
 
+    @asynccontextmanager
+    async def extra_status_reads(self) -> AsyncIterator[None]:
+        """Let the socket's normal read loop help a pending change.
+
+        On a working Hub we saw cook reports after each question but no capabilities
+        until more requests went out. The change lock allows only one wait at a time.
+        Ending it removes the deadline without leaving a separate writer running.
+        """
+
+        self._start_read_wait()
+        try:
+            yield
+        finally:
+            self._extra_reads_left = None
+            self._extra_read_at = math.inf
+
+    def _start_read_wait(self) -> None:
+        """Give the next step its own budget and allow its first regular cook read."""
+
+        self._extra_reads_left = MAX_EXTRA_READS
+        self._last_cook_request = -math.inf
+
+    def _note_report(self, received_at: float, *, requested: bool | None = None) -> None:
+        """Pace reads from report timing, separately from command authorization.
+
+        Cook reports (requested=None) can be unsolicited. Only a settings or capability
+        report with a matching outstanding request updates the speed estimate. After the
+        check, require evidence that a different message followed a cook read, too.
+        """
+
+        elapsed = received_at - self._last_send_at
+        if requested:
+            self._fast_reports = elapsed <= PROMPT_REPORT
+            if not self._fast_reports:
+                self._extra_read_at = math.inf
+        if not self._extra_reads_left or not self._fast_reports or not 0 < elapsed <= PROMPT_REPORT:
+            return
+        if requested is not None and self._last_send_at == self._last_cook_request:
+            self._saw_late_reply = True
+        if 0x0E in self._unanswered or self._saw_late_reply:
+            self._extra_read_at = max(
+                self._last_send_at + EXTRA_READ_INTERVAL,
+                self._unanswered.get(0x0E, -math.inf) + SLOW_READ_INTERVAL,
+            )
+            # A settings or capability report need not return from the receive loop.
+            self._end_receive_window(by=self._extra_read_at)
+
     async def async_takes_requests(self) -> bool:
         """Whether the hub answers a question asked now.
 
@@ -556,6 +619,8 @@ class WeberCloudSession:
         judged by it.
         """
 
+        # A previous change cannot establish that the current one is backed up.
+        self._saw_late_reply = False
         if not self._known_to_answer:
             return True
         connection = self._connection
@@ -589,6 +654,10 @@ class WeberCloudSession:
             return
         del self._unanswered[0x0E]
         self._request_answered.set()
+        if self._extra_reads_left is not None:
+            self._saw_late_reply = self._last_send_at > asked_at
+            self._extra_read_at = math.inf
+            self._start_read_wait()
         self._answers_needed = max(0, self._answers_needed - 1)
         if self._answers_needed:
             # Ask again soon. The app rarely asks twice in so short a time.
@@ -602,6 +671,11 @@ class WeberCloudSession:
         if 0x0E in self._unanswered:
             self._answers_needed = ANSWERS_NEEDED
         self._unanswered.clear()
+        self._extra_read_at = math.inf
+        self._extra_reads_left = None
+        self._fast_reports = False
+        self._saw_late_reply = False
+        self._last_send_at = -math.inf
 
     def _set_known_to_answer(self, answers: bool) -> None:
         self._reported_unanswered = 0.0
@@ -633,9 +707,21 @@ class WeberCloudSession:
                 self._set_known_to_answer(False)
 
     async def _async_read_open_socket(self, type_value: int) -> None:
-        # Asking again before the answer only makes a slow hub fall behind.
+        # A precheck outside an assisted wait must not inherit a prior change's timing.
+        if self._extra_reads_left is None:
+            self._saw_late_reply = False
+        # A push can clear the outstanding read before a slow device processes it.
+        # Keep the normal retry interval unless this change showed a delayed reply.
+        now = asyncio.get_running_loop().time()
+        if (
+            self._extra_reads_left is not None
+            and not (self._fast_reports and self._saw_late_reply)
+            and type_value == 0x05
+            and now - self._last_cook_request < ANSWER_TIMEOUT
+        ):
+            return
         asked_at = self._unanswered.get(type_value)
-        if asked_at is not None and asyncio.get_running_loop().time() - asked_at < ANSWER_TIMEOUT:
+        if asked_at is not None and now - asked_at < ANSWER_TIMEOUT:
             return
         connection = self._connection
         if connection is None:
@@ -664,18 +750,20 @@ class WeberCloudSession:
             if connection is not self._connection or not self.cook_commands_ready:
                 raise CommandNotSentError("The Hub is not connected.")
             self.controls.authorize_send(command)
+        self._extra_read_at = math.inf
+        self._last_send_at = -math.inf
         try:
             await connection.send(frame)
         except Exception:
             self.last_failure_phase = "send"
             raise
         self.sent_requests += 1
-        now = asyncio.get_running_loop().time()
+        now = self._last_send_at = asyncio.get_running_loop().time()
         if type_value == 0x0E and now - self._unanswered.get(type_value, now) > ANSWER_MATCH_WINDOW:
             self._answers_needed = ANSWERS_NEEDED
         self._unanswered[type_value] = now
         if type_value == 0x05:
-            self._cook_activity_at = now
+            self._cook_activity_at = self._last_cook_request = now
         return sequence
 
     async def _async_subscribe(self, rounds: int = 2) -> None:
@@ -854,9 +942,12 @@ class WeberCloudSession:
                 self._end_receive_window()
                 continue
             if message.type_value == CAPABILITIES_RESPONSE:
+                requested = 0x0E in self._unanswered
                 self._receive_answer()
                 # A damaged answer grants nothing, so ask again.
                 self.capabilities_received = -1 not in parse_tlv(message.payload)
+                if self.capabilities_received:
+                    self._note_report(received_at, requested=requested)
                 limits = parse_probe_limits(message.payload)
                 if all(item.minimum_dc < item.maximum_dc for item in limits):
                     # A clear answer without limits ends an unclear one and keeps the last range.
@@ -867,12 +958,13 @@ class WeberCloudSession:
                 )
                 continue
             if message.type_value == 0x83:
-                self._unanswered.pop(0x07, None)
+                requested = self._unanswered.pop(0x07, None) is not None
                 fields = parse_tlv(message.payload)
                 if -1 in fields:
                     self.ignored_messages += 1
                     LOGGER.debug("Ignored a malformed appliance status")
                     continue
+                self._note_report(received_at, requested=requested)
                 appliance_status = parse_appliance_status_payload(message.payload)
                 # A partial reply can omit state. An ambiguous state cannot authorize a change.
                 states = fields.get(17, [])
@@ -1047,6 +1139,7 @@ class WeberCloudSession:
                     )
                     self._recovery_started_at = None
                 self._last_clocked_cook_report = message if clocked else None
+                self._note_report(received_at)
                 self._cook_activity_at = received_at
                 self._count_unanswered(received_at)
                 self._last_report_at = received_at
@@ -1246,10 +1339,14 @@ class WeberCloudSession:
                     return
                 next_read = loop.time() + STATUS_INTERVAL
                 await self._async_send_reads(self._async_send_status_read)
-            # Hubs that push cook reports are asked only when one is late.
-            if loop.time() >= self._cook_activity_at + STATUS_INTERVAL:
+            # Outside a change, ask for cook reports only when one is late.
+            if loop.time() >= min(self._extra_read_at, self._cook_activity_at + STATUS_INTERVAL):
+                if self._extra_reads_left and loop.time() >= self._extra_read_at:
+                    self._extra_reads_left -= 1
                 await self._async_send_reads(self._async_send_cook_read)
-            deadline = min(next_read, silent_at, self._cook_activity_at + STATUS_INTERVAL)
+            deadline = min(
+                next_read, silent_at, self._cook_activity_at + STATUS_INTERVAL, self._extra_read_at
+            )
             try:
                 status = await self._async_receive_until(connection, deadline)
             except WeberCloudRequestRejected as exc:
@@ -1284,10 +1381,12 @@ class WeberCloudSession:
         self._wake.set()
         self._end_receive_window()
 
-    def _end_receive_window(self) -> None:
+    def _end_receive_window(self, *, by: float = 0.0) -> None:
+        """Shorten a pending receive without delaying an earlier deadline."""
+
         window = self._receive_window
         if window is not None and not window.expired():
-            window.reschedule(asyncio.get_running_loop().time())
+            window.reschedule(min(window.when() or 0.0, by))
 
     async def async_close(self) -> None:
         """Close the config-entry-owned companion socket."""
