@@ -7,7 +7,11 @@ Grill and burner controls have still never been tried on a real grill. Stay besi
 - On 3.4.0b11, Home Assistant refused one probe target and three clears while a Hub was still
   reporting. When readings arrive quickly but the expected answer is missing, Home Assistant can
   now ask for a limited number of extra status reports. It backs off on slower devices.
-  This change has passed in simulation only.
+  An earlier b12 build passed all 24 request checks on a Hub.
+- That build reported a failed replacement even though the Hub started the new target.
+  Home Assistant now acts on a report that the plan is ready, even between polls. Waiting
+  for the plan no longer uses up time needed to check the running target. The revised build
+  has been tested in simulation only.
 - Home Assistant asks for the first readings once when it connects. If the device stays silent,
   it asks again at the first regular poll. A probe or timer change can now proceed when two
   valid reports arrive together and only the device's clock has advanced.

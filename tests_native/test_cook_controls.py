@@ -987,6 +987,117 @@ def test_a_target_stored_too_late_is_reported_and_can_be_set_again_or_cleared():
     simulate(hub, scenario)
 
 
+@pytest.mark.parametrize("replacing", [False, True])
+def test_a_late_probe_read_confirms_the_start_after_waiting_for_storage(replacing):
+    """A Hub can report a running plan before it reports the temperature for it."""
+
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        controls = session.controls
+        if replacing:
+            await controls.async_set_probe_target(0, 60)
+        hub.commands.clear()
+        hub.reads.clear()
+        hub.reports_stored_plan = False
+        loop = asyncio.get_running_loop()
+        change = hub.session
+        send = hub.send
+
+        def start_later(action, *args):
+            if action != 2:
+                change(action, *args)
+                return
+
+            def activate():
+                change(action, *args)
+                hub.report()
+
+            loop.call_later(22, activate)
+
+        async def read_later(data):
+            if socket.decode_routed_message(data).type_value == 0x0B:
+                loop.call_later(11, hub.process, data)
+            else:
+                await send(data)
+
+        hub.session = start_later
+        hub.send = read_later
+        started = loop.time()
+        await controls.async_set_probe_target(0, 70)
+        assert loop.time() - started == pytest.approx(15 + 22 + 11)
+        assert kinds(hub) == ([0x01] if replacing else []) + [0x04, 0x01]
+        assert hub.reads.count(0x0B) == 1
+        assert controls.confirmed_changes == (3 if replacing else 1)
+        assert controls.unconfirmed_changes == 0
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("ready_after", [0.25, 14.9, None])
+def test_plan_wait_observes_pushes_between_reads_and_stops_at_its_deadline(ready_after):
+    hub = SimulatedHub()
+    hub.reports_stored_plan = False
+    send = hub.send
+    writes = []
+
+    def push():
+        if ready_after is not None:
+            hub.reports_stored_plan = True
+            hub.store(0, *hub.plans[0])
+        hub.report()
+
+    async def send_and_report(data):
+        kind = socket.decode_routed_message(data).type_value
+        loop = asyncio.get_running_loop()
+        await send(data)
+        if kind == 0x04:
+            writes.append(loop.time())
+            loop.call_later(ready_after or 14.9, push)
+        elif kind == 0x01:
+            writes.append(loop.time())
+            hub.report()
+        elif kind == 0x05 and len(writes) == 1:
+            # Only the first request gets an answer. The next report is unsolicited.
+            hub.ignored = {0x05}
+
+    hub.send = send_and_report
+
+    async def scenario(session):
+        await session.controls.async_set_probe_target(0, 60)
+        assert writes[1] - writes[0] == pytest.approx(ready_after or 15)
+        assert kinds(hub) == [0x04, 0x01]
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_a_missing_target_value_cannot_keep_confirmation_open(ready):
+    hub = SimulatedHub()
+    hub.reports_stored_plan = ready
+    hub.ignored = {0x0B}
+    send = hub.send
+
+    async def slow_write(data):
+        if socket.decode_routed_message(data).type_value == 0x04:
+            await asyncio.sleep(2)
+        await send(data)
+
+    hub.send = slow_write
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await refused(session.controls.async_set_probe_target(0, 60), "not_confirmed")
+        # The first write still counts. Only time spent waiting for storage is separate.
+        assert loop.time() - started == pytest.approx(45 if ready else 60)
+        assert kinds(hub) == [0x04, 0x01]
+        assert hub.reads.count(0x0B) == 1
+        assert not session.controls.changing
+
+    simulate(hub, scenario, known=True)
+
+
 def test_a_device_that_never_reports_a_stored_plan_is_still_started():
     hub = SimulatedHub()
     hub.reports_stored_plan = False
@@ -1019,6 +1130,48 @@ def test_a_stored_target_is_not_read_until_it_runs():
         assert hub.reads.count(0x0B) == 1
 
     simulate(hub, scenario)
+
+
+@pytest.mark.parametrize("early", ["previous plan", "guided", "same clock"])
+def test_only_a_fresh_report_of_the_replacement_prompts_a_target_read(early):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        controls = session.controls
+        await controls.async_set_probe_target(0, 60)
+        previous = dict(hub.probes[0])
+        hub.reads.clear()
+        change = hub.session
+
+        def start(action, slot, *args):
+            change(action, slot, *args)
+            if action != 2:
+                return
+            running = hub.probes[slot]
+            if early == "previous plan":
+                hub.probes[slot] = previous
+            elif early == "guided":
+                hub.probes[slot] = dict(running, program=GUIDED)
+            else:
+                hub.uptime -= 1
+            hub.report()
+            hub.probes[slot] = running
+            # Until the new plan is visible a program read can be refused.
+            hub.ignored.add(0x05)
+            hub.refused.add(0x0B)
+            asyncio.get_running_loop().call_later(0.25, show_replacement)
+
+        def show_replacement():
+            hub.refused.clear()
+            hub.report()
+
+        hub.session = start
+        await controls.async_set_probe_target(0, 70)
+        assert hub.reads.count(0x0B) == 1
+        assert kinds(hub) == [0x04, 0x01, 0x01, 0x04, 0x01]
+        assert controls.confirmed_changes == 3
+
+    simulate(hub, scenario, known=True)
 
 
 def test_a_stored_plan_reported_as_primed_is_started_after_the_wait():

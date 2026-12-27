@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Set
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from enum import Enum
@@ -190,6 +190,10 @@ def _is_simple_target(probe: dict[str, Any]) -> bool:
     )
 
 
+def _matches_plan(probe: dict[str, Any], plan_id: int, states: Set[str]) -> bool:
+    return probe.get("state") in states and _is_simple_target(probe) and probe["plan_id"] == plan_id
+
+
 def _is_newer(report: CookReport, last: CookReport | None) -> bool:
     """Whether the device's own clock shows that it made this report after the last one."""
 
@@ -295,7 +299,7 @@ class CookControls:
         # The latest report since the command that did not show the change yet.
         self._unmatched: CookReport | None = None
         self.options_provider: Callable[[], WeberOptions] | None = None
-        self._started_probe: int | None = None
+        self._starting_plan: StartProbeTarget | None = None
         self._waiting: tuple[Source, Match, asyncio.Future[bool]] | None = None
         self._report_shows_change = True
         self._answered = asyncio.Event()
@@ -659,7 +663,7 @@ class CookControls:
                 probe.get("state") in FREE_SESSION_STATES
                 or (
                     isinstance(command, StartProbeTarget)
-                    and self._plan_is_stored(command, {"READY", "PRIMED"})
+                    and self._report_shows_plan(command, {"READY", "PRIMED"})
                 )
             )
             and limits is not None
@@ -671,25 +675,25 @@ class CookControls:
 
     @property
     def confirming_probe(self) -> int | None:
-        """The probe whose new target is running and needs reading to confirm it.
+        """Read only the running plan that can confirm this start.
 
-        A device may refuse to read a target that has not started, which would end the change.
+        An older plan in the same slot can consume the only open program read.
+        A refusal of that premature read would end the replacement.
         """
-        if self._started_probe is None or self._report is None:
-            return None
-        probe = _row(self._report["probes"], self._started_probe)
-        return self._started_probe if probe.get("state") in RUNNING_SESSION_STATES else None
+        start = self._starting_plan
+        if (
+            start is not None
+            and self._unmatched is self._report
+            and self._report_shows_plan(start, RUNNING_SESSION_STATES)
+        ):
+            return start.slot
+        return None
 
-    def _plan_is_stored(self, command: StartProbeTarget, states: set[str]) -> bool:
-        """Whether the latest report shows this plan in one of these states."""
+    def _report_shows_plan(self, command: StartProbeTarget, states: Set[str]) -> bool:
         if self._report is None or not self._report_valid:
             return False
         probe = _row(self._report["probes"], command.slot)
-        return (
-            probe.get("state") in states
-            and _is_simple_target(probe)
-            and probe["plan_id"] == command.plan_id
-        )
+        return _matches_plan(probe, command.plan_id, states)
 
     async def _async_wait_for_plan(
         self, command: StartProbeTarget, finished: asyncio.Future[bool]
@@ -701,17 +705,23 @@ class CookControls:
         """
 
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + PLAN_STORED_TIMEOUT
+        next_read = loop.time()
+        deadline = next_read + PLAN_STORED_TIMEOUT
         async with self._link.extra_status_reads():
-            while loop.time() < deadline:
-                self._answered.clear()
-                await self._async_request(Source.COOK)
-                with suppress(TimeoutError):
-                    async with asyncio.timeout_at(deadline):
-                        await self._answered.wait()
-                if finished.done() or self._plan_is_stored(command, {"READY"}):
+            while not finished.done() and not self._report_shows_plan(command, {"READY"}):
+                now = loop.time()
+                if now >= deadline:
                     return
-                await asyncio.wait({finished}, timeout=PLAN_READ_INTERVAL)
+                self._answered.clear()
+                if now >= next_read:
+                    await self._async_request(Source.COOK)
+                    next_read = deadline
+                # Wait for the first report before scheduling another read. A push
+                # during the pause can show the plan is ready without another poll.
+                with suppress(TimeoutError):
+                    async with asyncio.timeout_at(next_read):
+                        await self._answered.wait()
+                    next_read = min(next_read, loop.time() + PLAN_READ_INTERVAL)
 
     def _validate_probe_target(self, probe: dict[str, Any], slot: int, target_dc: int) -> None:
         """Validate the reported probe and its current limits before a change."""
@@ -761,9 +771,7 @@ class CookControls:
                 current = _row(report["probes"], slot)
                 target = current.get("target_temperature_c")
                 return (
-                    current.get("state") in RUNNING_SESSION_STATES
-                    and _is_simple_target(current)
-                    and current["plan_id"] == plan_id
+                    _matches_plan(current, plan_id, RUNNING_SESSION_STATES)
                     and target is not None
                     and round(target * 10) == target_dc
                 )
@@ -1149,14 +1157,20 @@ class CookControls:
         self._report_shows_change = report_shows_change
         confirmed = nothing_sent = False
         try:
-            async with asyncio.timeout(self._confirm_timeout):
+            deadline = loop.time() + self._confirm_timeout
+            async with asyncio.timeout_at(deadline) as window:
                 for number, command in enumerate(commands):
                     if isinstance(command, StartProbeTarget):
+                        # The target cannot be running while we wait for its plan.
+                        # Exclude only that bounded wait. Both command writes still count.
+                        waiting_since = loop.time()
                         await self._async_wait_for_plan(command, finished)
+                        waited = min(PLAN_STORED_TIMEOUT, loop.time() - waiting_since)
+                        window.reschedule(deadline + waited)
                     if finished.done():
                         break
                     if isinstance(command, StartProbeTarget):
-                        self._started_probe = command.slot
+                        self._starting_plan = command
                     self._approved = (command, self._report, self._stops)
                     self._errors_expected_until = loop.time() + COMMAND_ERROR_WINDOW
                     try:
@@ -1181,7 +1195,7 @@ class CookControls:
         finally:
             self._waiting = None
             self._approved = None
-            self._started_probe = None
+            self._starting_plan = None
             self.confirmed_changes += confirmed
             self.unsent_changes += nothing_sent
             self.unconfirmed_changes += not confirmed and not nothing_sent
