@@ -707,20 +707,17 @@ class WeberCloudSession:
                 self._set_known_to_answer(False)
 
     async def _async_read_open_socket(self, type_value: int) -> None:
-        # A precheck outside an assisted wait must not inherit a prior change's timing.
-        if self._extra_reads_left is None:
-            self._saw_late_reply = False
-        # A push can clear the outstanding read before a slow device processes it.
-        # Keep the normal retry interval unless this change showed a delayed reply.
         now = asyncio.get_running_loop().time()
-        if (
-            self._extra_reads_left is not None
-            and not (self._fast_reports and self._saw_late_reply)
-            and type_value == 0x05
-            and now - self._last_cook_request < ANSWER_TIMEOUT
-        ):
-            return
         asked_at = self._unanswered.get(type_value)
+        if self._extra_reads_left is None:
+            # A grill precheck must not inherit a previous change's timing.
+            self._saw_late_reply = False
+        elif type_value == 0x05 and asked_at is None:
+            # A push can clear the outstanding read before a slow Hub processes it.
+            # Keep the usual plan and confirmation cadence for prompt replies.
+            prompt = self._cook_activity_at - self._last_cook_request <= PROMPT_REPORT
+            if not self._fast_reports or not (prompt or self._saw_late_reply):
+                asked_at = self._last_cook_request
         if asked_at is not None and now - asked_at < ANSWER_TIMEOUT:
             return
         connection = self._connection

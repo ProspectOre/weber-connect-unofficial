@@ -1592,6 +1592,43 @@ def test_a_slow_hub_confirms_every_change_and_loses_no_message():
     simulate(hub, scenario)
 
 
+@pytest.mark.parametrize("probe", [False, True])
+@pytest.mark.parametrize("latency", [0, 0.2])
+def test_prompt_hub_can_report_the_change_on_the_second_read(probe, latency):
+    hub = SimulatedHub()
+    hub.store_delay = 0.5
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        sent = []
+
+        async def send(data):
+            kind = socket.decode_routed_message(data).type_value
+            sent.append((kind, loop.time()))
+            loop.call_later(latency, hub.process, data)
+
+        hub.send = send
+        if probe:
+            await session.controls.async_set_probe_target(0, 60)
+            assert kinds(hub) == [0x04, 0x01]
+        else:
+            apply = hub.apply
+
+            def apply_later(kind, payload):
+                loop.call_later(0.5, apply, kind, payload)
+
+            hub.apply = apply_later
+            await session.controls.async_start_timer(0, 5)
+            assert kinds(hub) == [0x02]
+        # The first report still shows the old state. Retry on the usual cadence.
+        command = next(i for i, (kind, _) in enumerate(sent) if kind not in READS)
+        reads = [at for kind, at in sent[command:] if kind == 0x05]
+        assert reads[1] - reads[0] == pytest.approx((1 if probe else 3) + latency)
+        assert session.controls.confirmed_changes == 1
+
+    simulate(hub, scenario, known=True)
+
+
 @pytest.mark.parametrize("slowdown", ["steady", "before check", "after check"])
 @pytest.mark.parametrize("delay", [4.0, 4.4])
 @pytest.mark.parametrize("probe", [False, True])
