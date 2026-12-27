@@ -2,6 +2,8 @@
 
 ## 3.4.0b12 — Checking for late replies
 
+**Unpublished.** The latest build has passed simulation only. It still needs a real Hub test.
+
 Grill and burner controls have still never been tried on a real grill. Stay beside it.
 
 - On 3.4.0b11, Home Assistant refused one probe target and three clears while a Hub was still
