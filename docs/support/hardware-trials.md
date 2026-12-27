@@ -89,7 +89,12 @@ for other thermometer models or controller families.
 
 ## Pulse and iGrill
 
-For a Pulse 1000, Pulse 2000 or iGrill thermometer, check the separate
-ESPHome component's supported-model list and sensor examples. Its maintainers
-record results by model. This integration's Connect Hub tests apply only to
-the Weber Connect protocol. [ESPHome iGrill and Pulse support](https://github.com/bendikwa/esphome-igrill#supported-devices)
+Setup recognizes the model numbers of the Pulse 1000 and Pulse 2000 and pairs
+them the same way as the Connect Hub, but no one has reported trying it on a
+real Pulse. If you have one, try setup and report the result, even if the grill
+isn't found. iGrill thermometers use their own Bluetooth protocol and are not
+supported.
+
+For an iGrill, or a Pulse that doesn't work here, check the separate ESPHome
+component's supported-model list and sensor examples. Its maintainers record
+results by model. [ESPHome iGrill and Pulse support](https://github.com/bendikwa/esphome-igrill#supported-devices)
