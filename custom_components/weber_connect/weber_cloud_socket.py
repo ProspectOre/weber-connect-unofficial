@@ -543,8 +543,9 @@ class WeberCloudSession:
         """Whether the hub answers a question asked now.
 
         A hub can go on sending its own reports while nothing sent to it arrives. Those
-        reports look like answers, but it never sends its capabilities unasked. A device
-        that has never answered this question, or no longer does, can't be judged by it.
+        reports look like answers, so ask for its capabilities, which it does not report by
+        itself. A device that has never answered this question, or no longer does, can't be
+        judged by it.
         """
 
         if not self._known_to_answer:
@@ -563,6 +564,22 @@ class WeberCloudSession:
         if self._connection is not connection:
             raise WeberCloudSocketError("The connection closed before the Hub answered.")
         return self._request_answered.is_set()
+
+    def _receive_answer(self) -> None:
+        """Count capabilities as an answer only soon after Home Assistant asked for them.
+
+        A hub's answers to the Weber app arrive here too, and no reply names its request. One
+        that comes just after our own question can still be mistaken for the answer to it.
+        """
+
+        asked_at = self._unanswered.get(0x0E)
+        if (
+            asked_at is not None
+            and asyncio.get_running_loop().time() - asked_at <= REQUEST_CHECK_TIMEOUT
+        ):
+            del self._unanswered[0x0E]
+            self._request_answered.set()
+            self._set_known_to_answer(True)
 
     def _set_known_to_answer(self, answers: bool) -> None:
         self._reported_unanswered = 0.0
@@ -809,9 +826,7 @@ class WeberCloudSession:
                 self._end_receive_window()
                 continue
             if message.type_value == CAPABILITIES_RESPONSE:
-                self._unanswered.pop(0x0E, None)
-                self._request_answered.set()
-                self._set_known_to_answer(True)
+                self._receive_answer()
                 # A damaged answer grants nothing, so ask again.
                 self.capabilities_received = -1 not in parse_tlv(message.payload)
                 limits = parse_probe_limits(message.payload)

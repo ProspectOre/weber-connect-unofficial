@@ -497,6 +497,59 @@ def test_a_device_that_stops_answering_for_good_gets_its_controls_back(cause):
     simulate(hub, scenario)
 
 
+def test_an_answer_to_the_app_does_not_show_that_requests_arrive():
+    # A real Hub's answers to the Weber app reached Home Assistant too.
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        hub.go_deaf()
+        await asyncio.sleep(1)
+        hub.push(0x88, hub.capabilities)
+        await asyncio.sleep(1)
+        await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
+        assert hub.commands == []
+
+    simulate(hub, scenario)
+
+
+def test_a_device_that_answers_only_the_app_keeps_its_controls():
+    hub = SimulatedHub()
+    hub.ignored = {0x0E}
+    remembered = []
+
+    async def scenario(session):
+        session.answer_callback = remembered.append
+        await asyncio.sleep(16)
+        while hub.reads.count(0x0E) < 6:
+            await asyncio.sleep(16)
+            if asyncio.get_running_loop().time() - session._unanswered[0x0E] > 15:
+                hub.push(0x88, hub.capabilities)
+        assert session.capabilities_received
+        assert remembered == []
+        await session.controls.async_start_timer(0, 5)
+        assert kinds(hub) == [0x02]
+
+    simulate(hub, scenario)
+
+
+def test_answers_to_the_app_do_not_keep_a_device_refused():
+    hub = SimulatedHub()
+    remembered = []
+
+    async def scenario(session):
+        session.answer_callback = remembered.append
+        hub.go_deaf()
+        await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
+        for _exchange in range(8):
+            while asyncio.get_running_loop().time() - session._unanswered[0x0E] <= 15:
+                await asyncio.sleep(1)
+            hub.push(0x88, hub.capabilities)
+            await asyncio.sleep(600)
+        assert remembered == [False]
+
+    simulate(hub, scenario)
+
+
 def test_time_without_reports_does_not_count_as_unanswered():
     hub = SimulatedHub()
     remembered = []
