@@ -2553,6 +2553,180 @@ def test_b11_probe_change_behind_three_messages_is_not_refused(clear):
     simulate(hub, scenario, known=True)
 
 
+@pytest.mark.parametrize(
+    ("behind", "pushes"), [(4, True), (5, True), (3, False), (4, False), (5, False), (None, True)]
+)
+def test_a_delayed_settings_report_does_not_strand_the_first_timer_check(behind, pushes):
+    # A settings report took a second. Then three questions and no other
+    # reads went out before the deadline. Model both a fixed late answer
+    # and one held behind several messages for the entire operation.
+    hub = HoldingHub(0)
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        hub.delay = 1
+        await session.async_request_settings_report()
+        await asyncio.sleep(1.4)
+        hub.delay = 0.1
+        await session.async_request_cook_report()
+        await asyncio.sleep(3.2)
+        assert session._reply_delay == 1
+
+        original = hub.send
+        start = loop.time()
+        sent = []
+        answers = []
+        push = hub.push
+
+        def record(kind, *args, **kwargs):
+            if kind == 0x88:
+                answers.append(loop.time() - start)
+            push(kind, *args, **kwargs)
+
+        hub.push = record
+        hub.behind = behind or 0
+        poll = socket.encode_routed_message(DEVICE_ID, APPLIANCE_ID, 1, 0x05, b"")
+        hub.held = [poll] * hub.behind
+
+        async def send(data):
+            kind = socket.decode_routed_message(data).type_value
+            sent.append((loop.time() - start, kind))
+            if kind not in READS:
+                assert answers
+            if behind is None:
+                if len(sent) == 1:
+                    loop.call_later(30.3, hub.process, data)
+                elif kind == 0x0E:
+                    loop.call_later(0.08, hub.report)
+                return
+            if len(sent) == 1:
+                # The first question got no prompt response.
+                hub.held.pop(0)
+                hub.held.append(data)
+                return
+            await original(data)
+
+        hub.send = send
+        loop.call_later(7.1, hub.push, 0x83, tlv(17, hub.power))
+        loop.call_later(7.16, hub.report)
+        if pushes:
+            loop.call_later(20.08, hub.push, 0x83, tlv(17, hub.power))
+            loop.call_later(17.16, hub.report)
+            loop.call_later(27.16, hub.report)
+        if behind is None:
+            await refused(session.controls.async_start_timer(0, 7), "not_taking_requests")
+            assert loop.time() - start == 25 and not answers
+            await asyncio.sleep(6)
+            assert answers and not hub.commands
+            return
+
+        await session.controls.async_start_timer(0, 7)
+        assert 0 < answers[0] < 25
+        check = [(at, kind) for at, kind in sent if at < answers[0]]
+        assert [at for at, kind in check if kind == 0x0E] == [0, 10]
+        assert [at for at, kind in check if kind == 0x05] == pytest.approx(
+            [15.5, 18.5, 21.5, 24.5][: behind - 1]
+        )
+        await session.controls.async_cancel_timer(0)
+        assert session.controls.confirmed_changes == 2
+        assert kinds(hub) == [2, 2]
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    ("delay", "lost_question", "probe"),
+    [(4, True, False), (7, True, False), (8, False, False), (11, False, True), (16, False, True)],
+)
+def test_a_prompt_push_after_each_read_does_not_overflow_a_slow_inbox(delay, lost_question, probe):
+    hub = SlowHub(delay)
+    hub.reports_stored_plan = False
+    enqueue = hub.send
+    hub.send = lambda raw: SimulatedHub.send(hub, raw)
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        session._reply_delay = 1
+        issued = []
+        processed = []
+        attempts = 0
+        finished = asyncio.Event()
+        cutoff = None
+
+        def consume(data):
+            processed.append(data)
+            SimulatedHub.process(hub, data)
+            if len(processed) == cutoff:
+                finished.set()
+
+        def settings():
+            hub.push(0x83, tlv(4, hub.cloud) + tlv(17, hub.power))
+
+        async def send(data):
+            nonlocal attempts
+            attempts += 1
+            kind = socket.decode_routed_message(data).type_value
+            if attempts == 1 and lost_question:
+                assert kind == 0x0E
+                return
+            issued.append(data)
+            await enqueue(data)
+            if kind in READS and attempts > 1:
+                loop.call_later(0.08, hub.report)
+                loop.call_later(0.08, settings)
+
+        hub.send = send
+        hub.process = consume
+        loop.call_later(7.1, settings)
+        loop.call_later(7.16, hub.report)
+        worker = asyncio.create_task(hub.work())
+        try:
+            if delay == 16:
+                await refused(session.controls.async_set_probe_target(0, 60), "not_confirmed")
+            elif probe:
+                await session.controls.async_set_probe_target(0, 60)
+                await session.controls.async_clear_probe_target(0)
+            else:
+                await session.controls.async_start_timer(0, 7)
+                await session.controls.async_cancel_timer(0)
+
+            # Keep the same reader and worker running until even the last
+            # queued request has been processed. A short inbox is not proof.
+            cutoff = len(issued)
+            assert not hub.dropped
+            if len(processed) < cutoff:
+                await asyncio.wait_for(finished.wait(), delay * 4 + 0.1)
+            assert processed[:cutoff] == issued[:cutoff]
+            assert not worker.done() and not hub.dropped
+            assert kinds(hub) == ([4, 1] if delay == 16 else [4, 1, 1] if probe else [2, 2])
+        finally:
+            worker.cancel()
+
+    simulate(hub, scenario, known=True)
+
+
+def test_a_poll_and_two_five_second_replies_can_cross_before_the_next_timer():
+    hub = SlowHub(5)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        try:
+            await asyncio.sleep(60)
+            # No spontaneous reports. The first answer to a later check
+            # can arrive at the same instant as its retry.
+            for _ in range(2):
+                await session.controls.async_start_timer(0, 5)
+                await session.controls.async_cancel_timer(0)
+            assert session.socket_connections == 1
+            assert session.controls.confirmed_changes == 4
+            assert kinds(hub) == [2] * 4
+            assert not hub.dropped
+        finally:
+            worker.cancel()
+
+    simulate(hub, scenario, known=True)
+
+
 async def clear_after_three_questions(hub, session):
     """Reproduce the successful change immediately before the b12 refusal."""
 
@@ -3166,6 +3340,28 @@ def test_grill_prechecks_never_poll_for_extra_reports(command):
         assert kinds(hub) == [0x0C]
 
     simulate(hub, scenario, access=ControlAccess.GRILL, override=True)
+
+
+def test_backoff_after_a_late_check_does_not_delay_fresh_grill_reads():
+    hub = simulated_grill(mode=GRILL_MODE)
+
+    async def scenario(session):
+        now = asyncio.get_running_loop().time()
+        session._reply_delay = 15
+        session._late_check_at = now
+        session._slow_reads_until = now + 60
+        # Even before the first explicit read, a grill check must see the
+        # ordinary cook poll deadline. No pacing survives the settings read.
+        ordinary_poll = session._cook_activity_at + socket.STATUS_INTERVAL
+        assert session._next_cook_read() > ordinary_poll
+        async with session.controls._change_slot():
+            assert session._next_cook_read() == ordinary_poll
+            await session.controls._async_new_cook_report()
+        assert hub.reads[-2:] == [0x07, 0x05]
+        assert not hub.commands
+        assert session._next_cook_read() == session._cook_activity_at + socket.STATUS_INTERVAL
+
+    simulate(hub, scenario, access=ControlAccess.GRILL)
 
 
 def test_a_lit_burner_can_be_changed_and_turned_off_once_confirmed():
