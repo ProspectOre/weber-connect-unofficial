@@ -274,6 +274,7 @@ class WeberCloudSession:
         self._check_read_interval: float | None = None
         self._late_check_at = -math.inf
         self._slow_reads_until = -math.inf
+        self._late_answer_after_pushes = False
         self._pushed_during_check = False
         self._pushed_reports: int
         self._reset_cook_timing()
@@ -601,7 +602,7 @@ class WeberCloudSession:
             self._extra_reads_left = None
             self._extra_read_at = math.inf
             if math.isfinite(self._late_check_at) and self._reply_delay >= SLOW_READ_INTERVAL:
-                # Allow up to three idle polls for queued work to drain. A new
+                # Slow auxiliary polls while queued work drains. A new
                 # check or a reconnect starts with its own timing evidence.
                 self._slow_reads_until = asyncio.get_running_loop().time() + 3 * CAPABILITIES_RETRY
             # A plan can only be awaiting storage during its own wait.
@@ -792,6 +793,7 @@ class WeberCloudSession:
         loop = asyncio.get_running_loop()
         previous_late_check = self._late_check_at
         self._late_check_at = -math.inf
+        self._late_answer_after_pushes = False
         self._pushed_during_check = False
         self._saw_late_reply = False
         # Do not carry a fast sample beyond one command confirmation window.
@@ -845,6 +847,9 @@ class WeberCloudSession:
             self._uneven_replies = True
         if not self._request_answered.is_set():
             self._answers_needed = ANSWERS_NEEDED
+            # The pending receive can still be waiting for the last question.
+            # Recalculate the idle cook deadline as soon as the check ends.
+            self._end_receive_window()
         return self._request_answered.is_set()
 
     async def _async_wait_for_answer(self, *, repeated: bool) -> None:
@@ -920,6 +925,11 @@ class WeberCloudSession:
 
         now = asyncio.get_running_loop().time()
         asked_at = self._unanswered.get(0x0E)
+        # An answer after a burst of pushes can reveal a queued read even
+        # when it arrives too late to count. Retain this for idle pacing
+        # before the report resets the timing samples.
+        if now < self._slow_reads_until and self._pushed_reports:
+            self._late_answer_after_pushes = True
         if asked_at is None or now - asked_at > ANSWER_MATCH_WINDOW:
             return
         del self._unanswered[0x0E]
@@ -1088,11 +1098,12 @@ class WeberCloudSession:
         self._reads_rejected = False
         now = asyncio.get_running_loop().time()
         controls_enabled = self.controls.access is not ControlAccess.READ_ONLY
+        # During recovery leave room for the next cook poll, even when
+        # a delayed answer made the latest round trip look short.
         if now < self._poll_after() or (
             controls_enabled
             and now < self._slow_reads_until
-            and SLOW_READ_INTERVAL <= self._reply_delay < math.inf
-            and self._next_cook_read() <= now + PROMPT_REPORT
+            and self._next_cook_read() <= now + SLOW_READ_INTERVAL
         ):
             return
         # A Hub that takes five seconds per request can process only two per
@@ -1703,7 +1714,25 @@ class WeberCloudSession:
             question = self._unanswered.get(0x0E, -math.inf)
             latest = self._cook_activity_at + HUB_SILENCE_LIMIT - PROMPT_REPORT
             due = max(due, min(question + ANSWER_MATCH_WINDOW, latest))
-        return max(self._poll_after(), min(due, self._extra_read_at))
+        after = self._poll_after()
+        if not self.controls.changing and 0x05 not in self._unanswered:
+            # A Hub that only answers reads needs its ordinary ten-second poll.
+            # A closely spaced pair of writes or pushes alongside a late
+            # answer can hide a queued read. Allow that read its usual answer
+            # window, always leaving time for a reply before the silence limit.
+            paired = 0 < self._last_send_at - self._last_cook_request <= CONFIRM_READ_INTERVAL
+            late = self._late_answer_after_pushes or (
+                self._push_can_mask_read and self._reply_delay >= ANSWER_MATCH_WINDOW
+            )
+            if paired or late:
+                after = min(
+                    after,
+                    self._last_cook_request + ANSWER_MATCH_WINDOW,
+                    self._cook_activity_at + HUB_SILENCE_LIMIT - PROMPT_REPORT,
+                )
+            else:
+                after = -math.inf
+        return max(after, min(due, self._extra_read_at))
 
     async def _async_use_socket(
         self, status_callback: StatusCallback, error_callback: ErrorCallback

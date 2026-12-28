@@ -66,6 +66,9 @@ IDLE, PROBED, READY, ACTIVE, COMPLETE = 1, 2, 4, 5, 7
 READS = {0x05, 0x07, 0x0B, 0x0E}
 GRILL_MODE, MANUAL_MODE = 1, 7
 MAIN, SEAR, BROILER = 10, 12, 14
+SILENCE_ERROR = (
+    "Weber Cloud connection failed (TimeoutError): No response before the connection deadline"
+)
 
 
 def capabilities(
@@ -653,14 +656,11 @@ def test_time_without_reports_does_not_count_as_unanswered():
         await asyncio.sleep(60)
         assert remembered == []
 
-    silence = (
-        "Weber Cloud connection failed (TimeoutError): No response before the connection deadline"
-    )
     simulate(
         hub,
         scenario,
         known=True,
-        errors=[silence] * int(2 * socket.ANSWER_MEMORY / socket.HUB_SILENCE_LIMIT),
+        errors=[SILENCE_ERROR] * int(2 * socket.ANSWER_MEMORY / socket.HUB_SILENCE_LIMIT),
     )
 
 
@@ -1704,11 +1704,7 @@ def test_nothing_is_sent_to_a_hub_that_is_off_away_or_silent(change):
             await asyncio.sleep(0.1)
         await refused(session.controls.async_start_timer(0, 5), "not_connected")
 
-    errors = (
-        ["Weber Cloud connection failed (TimeoutError): No response before the connection deadline"]
-        if change == "silent"
-        else []
-    )
+    errors = [SILENCE_ERROR] if change == "silent" else []
     simulate(hub, scenario, errors=errors)
     assert hub.commands == []
 
@@ -2789,6 +2785,94 @@ def test_unmeasured_retry_leaves_space_for_delayed_answers(delay, interval, offs
     simulate(hub, scenario, known=True)
 
 
+@pytest.mark.parametrize("answer_retry", [True, False])
+@pytest.mark.parametrize("pushes", [(), (0.09,), (0.09, 0.4)])
+def test_idle_cook_polls_keep_a_responsive_hub_connected_after_a_retry(answer_retry, pushes):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        session._reply_delay = 1
+        questions = 0
+        recovering = False
+        cook_reads = 0
+
+        async def send(data):
+            nonlocal questions, cook_reads
+            kind = socket.decode_routed_message(data).type_value
+            delay = 0.1
+            if kind == 0x0E and not recovering:
+                questions += 1
+                if questions == 1 or not answer_retry:
+                    return
+                delay = 2
+            if kind == 0x05 and recovering:
+                cook_reads += 1
+                if pushes and cook_reads % 2 == 0:
+                    delay = 4.8
+            loop.call_later(delay, hub.process, data)
+
+        hub.send = send
+        # An early burst during the check does not mean more reports will follow.
+        for offset in pushes:
+            loop.call_later(offset, hub.report)
+        if answer_retry:
+            await session.controls.async_start_timer(0, 7)
+        else:
+            await refused(session.controls.async_start_timer(0, 7), "not_taking_requests")
+        assert questions >= 2
+        assert session._slow_reads_until - loop.time() == pytest.approx(60)
+        recovering = True
+        timeouts = list(session.receive_timeouts)
+        if pushes:
+            await asyncio.sleep(60)
+            assert 4 <= cook_reads <= 6
+            assert session.receive_timeouts == timeouts
+        else:
+            # Previously the next poll went out after 20 seconds. A change
+            # between the silence deadline and that poll failed as disconnected.
+            await asyncio.sleep(16.5)
+            assert session.cook_commands_ready
+            assert session.receive_timeouts == timeouts
+            if answer_retry:
+                await session.controls.async_cancel_timer(0)
+            else:
+                await session.controls.async_start_timer(0, 7)
+            assert kinds(hub) == ([2, 2] if answer_retry else [2])
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("last_push", [None, 18.5, 20.17, 21.99])
+def test_a_late_answer_does_not_restart_fast_polls_over_a_full_inbox(last_push):
+    hub = SlowHub(16)
+    hub.send = lambda raw: SimulatedHub.send(hub, raw)
+
+    async def scenario(session):
+        session._reply_delay = math.inf
+        loop = asyncio.get_running_loop()
+
+        async def send(data):
+            await enqueue(data)
+            # A prompt push can look like a reply while the actual read waits.
+            if last_push is None:
+                loop.call_later(0.11, hub.report)
+
+        if last_push is not None:
+            # Only the first three writes get prompt reports. Move the last
+            # push across the third question while the worker catches up.
+            for offset in (0.09, 5.92, 10.11, last_push):
+                loop.call_later(offset, hub.report)
+        async with check_slow_inbox(hub, defer_first=True) as enqueue:
+            hub.send = send
+            await refused(session.controls.async_start_timer(0, 7), "not_taking_requests")
+        assert not hub.commands
+
+    # With the pushes stopped, the worker answers cook reads at 32 and
+    # 64 seconds. Preserve the real silence error as well as every message.
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] if last_push is not None else [])
+
+
 def test_consecutive_late_answers_can_pace_but_never_approve_the_next_change():
     hub = SimulatedHub()
 
@@ -3512,6 +3596,7 @@ def test_backoff_after_a_late_check_does_not_delay_fresh_grill_reads():
         session._reply_delay = 15
         session._late_check_at = now
         session._slow_reads_until = now + 60
+        session._pushed_during_check = True
         # Even before the first explicit read, a grill check must see the
         # ordinary cook poll deadline. No pacing survives the settings read.
         ordinary_poll = session._cook_activity_at + socket.STATUS_INTERVAL
