@@ -24,8 +24,9 @@ Grill and burner controls have still never been tried on a real grill. Stay besi
   for status twice more, five seconds apart. It still needs the correct temperature
   within the original deadline. On slow connections it holds back routine reads to
   leave room for the command and its reply.
-- Home Assistant asks for the first readings once when it connects. If the device stays silent,
-  it asks again at the first regular poll.
+- If the device stays silent after connection, Home Assistant retries just the cook
+  reading at the first poll. It also spaces out background requests after a slow
+  response. A missed reading can still cause a temporary connection warning.
 - When two reports arrive together, a reading from another probe no longer blocks a timer
   or target change. A running timer can count down while Home Assistant checks it before
   cancellation. Conflicting information about the selected timer or probe still stops the change.

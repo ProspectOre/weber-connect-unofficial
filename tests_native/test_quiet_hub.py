@@ -197,10 +197,11 @@ def _only_version(accepted: int, refusal: list[bytes]) -> Reply:
     return reply
 
 
-def test_a_silent_socket_retries_the_three_initial_reads_at_the_first_poll() -> None:
+def test_a_silent_socket_retries_only_cook_status_at_the_first_poll() -> None:
     run = _simulate(14, subscribe_delay=0.05)
-    assert [kind for _, kind, _ in run.relay.sent] == [0x05, 0x0E, 0x07] * 2
-    assert [at for at, _, _ in run.relay.sent] == pytest.approx([0, 0.05, 0.1, 10, 10.05, 10.1])
+    # Three unanswered requests can still occupy the worker and two inbox slots.
+    assert [kind for _, kind, _ in run.relay.sent] == [0x05, 0x0E, 0x07, 0x05]
+    assert [at for at, _, _ in run.relay.sent] == pytest.approx([0, 0.05, 0.1, 10])
     assert not run.errors
 
 
@@ -471,6 +472,16 @@ def test_other_read_version_is_tried_on_the_same_socket_after_silence() -> None:
     assert run.session.subscription_renewals == 1
     versions = Counter(version for moment, _kind, version in run.relay.sent if moment > 20.3)
     assert set(versions) == {10}
+
+
+def test_late_first_report_does_not_trigger_a_second_burst_during_version_fallback() -> None:
+    run = _simulate(29, [(16, routed_version(0x80, 11))], version=11)
+    assert run.error_times == [15]
+    assert run.reports == [16]
+    assert [at for at, _, _ in run.relay.sent] == [0, 0, 0, 10, 25]
+    assert run.relay.sent[-1][1:] == (0x05, 10)
+    # An old-version report can affect pacing but cannot grant approval.
+    assert run.session._confirmed_status_version is None
 
 
 def test_two_unanswered_read_versions_keep_alternating() -> None:

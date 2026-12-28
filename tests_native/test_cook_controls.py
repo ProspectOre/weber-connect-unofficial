@@ -1876,7 +1876,7 @@ def test_a_slow_hub_confirms_every_change_and_loses_no_message():
 
 @pytest.mark.parametrize(
     ("delay", "start"),
-    [(4.4, 60), (5, 17), (5, 51), (5, 56), (5, 60), (5, 65)],
+    [(4.4, 60), (5, 17), (5, 51), (5, 56), (5, 60), (5, 65), (5, 74), (5, 83)],
 )
 def test_settings_and_lights_leave_room_for_cook_reads(delay, start):
     # Without independent reports, regular cook reads share the inbox with
@@ -2488,8 +2488,8 @@ def test_a_matching_report_after_the_timer_decision_still_vetoes_the_write(same_
 class HoldingHub(SimulatedHub):
     """Model one possible cause of the recorded bursts, a fixed queue ahead of us."""
 
-    def __init__(self, behind: int) -> None:
-        super().__init__()
+    def __init__(self, behind: int, *, version: int = 10) -> None:
+        super().__init__(version)
         self.behind = behind
         self.delay = 0.2
         self.held: list[bytes] = []
@@ -2691,11 +2691,11 @@ def test_timer_cancel_after_a_poll_crosses_the_retry(release, prompt):
 
 
 @asynccontextmanager
-async def check_slow_inbox(hub, *, defer_first=False):
+async def check_slow_inbox(hub, *, defer_first=False, opening=()):
     """Follow every write through the worker, including work queued at timeout."""
     loop = asyncio.get_running_loop()
     started = loop.time()
-    issued = []
+    issued = list(opening)
     processed = []
     finished = asyncio.Event()
     cutoff = None
@@ -2841,6 +2841,130 @@ def test_idle_cook_polls_keep_a_responsive_hub_connected_after_a_retry(answer_re
             assert kinds(hub) == ([2, 2] if answer_retry else [2])
 
     simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("lost", [1, 2, None])
+def test_recovery_polls_when_an_idle_reply_is_missing(lost):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        session._reply_delay = 1
+        questions = 0
+        polls = []
+        settings = []
+        idle = False
+
+        async def send(data):
+            nonlocal questions
+            kind = socket.decode_routed_message(data).type_value
+            if kind == 0x0E and not idle:
+                questions += 1
+                if questions == 2:
+                    loop.call_later(2, hub.process, data)
+                return
+            if idle and kind == 0x07 and lost is None:
+                settings.append(loop.time())
+                return
+            if kind == 0x05 and idle:
+                polls.append(loop.time())
+                if lost is None:
+                    loop.call_later(4.8 if len(polls) % 2 else 0.1, hub.process, data)
+                    return
+                if len(polls) == lost:
+                    return
+            loop.call_later(0.1, hub.process, data)
+
+        hub.send = send
+        await session.controls.async_start_timer(0, 7)
+        idle = True
+        assert questions == 2
+        if lost is None:
+            # Missing settings must not suppress healthy cook reports.
+            timeouts = list(session.receive_timeouts)
+            await asyncio.sleep(300)
+            assert len(settings) >= 2
+            assert len(polls) >= 20
+            assert session.receive_timeouts == timeouts
+            return
+        await asyncio.sleep(10 * lost + 6)
+        # A missing poll is a genuine gap. Don't hide it or stretch the
+        # silence deadline. One retry should recover before readings expire.
+        assert not session.cook_commands_ready
+        await asyncio.sleep(6)
+        assert len(polls) == lost + 1
+        assert polls[-1] - polls[-2] == pytest.approx(socket.STATUS_INTERVAL)
+        assert session.cook_commands_ready
+        assert kinds(hub) == [2]
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    ("delay", "initial", "hold", "expected", "expired"),
+    [
+        (9.5, 1, False, None, 0),  # Answers before the retry but eventually falls behind.
+        (11, 1, True, None, 1),
+        (16, 0.1, False, "not_connected", 6),
+        (9.5, math.inf, True, "not_taking_requests", 0),
+    ],
+)
+def test_slow_worker_drains_idle_polls_without_pushes(delay, initial, hold, expected, expired):
+    hub = SlowHub(delay)
+    hub.send = lambda raw: SimulatedHub.send(hub, raw)
+    hub.timers[0] = (ACTIVE, 420000, 0)
+
+    async def scenario(session):
+        session._reply_delay = initial
+        async with check_slow_inbox(hub, defer_first=hold) as enqueue:
+            hub.send = enqueue
+            cancel = session.controls.async_cancel_timer(0)
+            if expected:
+                await refused(cancel, expected)
+            else:
+                await cancel
+            assert kinds(hub) == ([] if expected else [2])
+            idle_reads = set()
+
+            async def record_poll(data):
+                idle_reads.add(socket.decode_routed_message(data).type_value)
+                await enqueue(data)
+
+            hub.send = record_poll
+            # Include the time beyond the first minute of reduced polling.
+            # The context manager checks every submitted message in order.
+            await asyncio.sleep(900 if delay == 9.5 and not hold else 300)
+            assert 0x05 in idle_reads
+            assert idle_reads & {0x07, 0x0E}
+            assert idle_reads <= READS
+
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * expired)
+
+
+@pytest.mark.parametrize("access", [ControlAccess.CONTROLS, ControlAccess.READ_ONLY])
+@pytest.mark.parametrize(("delay", "expired"), [(7, 0), (9.5, 0), (10.2, 1)])
+def test_slow_start_drains_every_read_including_the_subscription(access, delay, expired):
+    hub = SlowHub(delay)
+    opening = []
+
+    async def subscribe(data):
+        opening.append(data)
+        await SlowHub.send(hub, data)
+
+    hub.send = subscribe
+
+    async def scenario(session):
+        assert len(opening) == 3
+        async with check_slow_inbox(hub, opening=opening) as enqueue:
+            hub.send = enqueue
+            await asyncio.sleep(900)
+            assert session.cook_commands_ready
+            assert hub.reads.count(0x07) > 1
+            assert not hub.commands
+
+    # With a 10.2-second worker, one real stale reading is unavoidable
+    # in this run. Do not hide it by extending the deadline.
+    simulate(hub, scenario, known=True, access=access, errors=[SILENCE_ERROR] * expired)
 
 
 @pytest.mark.parametrize("last_push", [None, 18.5, 20.17, 21.99])
@@ -3055,6 +3179,21 @@ def test_a_retried_check_cannot_flood_a_slow_receiver(speed, wait, push, offset)
     simulate(hub, scenario, known=True)
 
 
+def test_delayed_first_report_still_allows_settings_after_version_negotiation():
+    hub = HoldingHub(5, version=11)
+    hub.capabilities = capabilities()
+
+    async def scenario(session):
+        await asyncio.sleep(60)
+        assert session._reporting_since == pytest.approx(20.2)
+        assert session.receive_timeouts[0]["requests_sent_total"] == 4
+        await session.controls.async_set_display_name("Patio")
+        assert kinds(hub) == [9]
+        assert session.controls.confirmed_changes == 1
+
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR], **GRILL)
+
+
 @pytest.mark.parametrize("behind", range(6))
 def test_a_hub_that_holds_messages_confirms_every_change(behind):
     hub = HoldingHub(behind)
@@ -3062,6 +3201,13 @@ def test_a_hub_that_holds_messages_confirms_every_change(behind):
     async def scenario(session):
         controls = session.controls
         await asyncio.sleep(60)
+        # A four- or five-message hold cannot release its first report
+        # before the second poll without overflowing an equally quiet,
+        # slow inbox. Count that opening gap before timing any changes.
+        if behind >= 4:
+            assert session._reporting_since == pytest.approx(20.2)
+            assert session.receive_timeouts[0]["requests_sent_total"] == 4
+            assert session.cook_commands_ready
         loop = asyncio.get_running_loop()
         check = session.async_takes_requests
         checks = []
@@ -3089,7 +3235,7 @@ def test_a_hub_that_holds_messages_confirms_every_change(behind):
         assert len(checks) == 6 and max(checks) < 10
         assert (controls.unconfirmed_changes, controls.unsent_changes) == (0, 0)
 
-    simulate(hub, scenario, known=True)
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] if behind >= 4 else [])
 
 
 @pytest.mark.parametrize("unmeasured", [False, True])
