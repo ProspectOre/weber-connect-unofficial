@@ -13,6 +13,9 @@ Grill and burner controls have still never been tried on a real grill. Stay besi
   expired. After a missed answer, Home Assistant can ask for status at three-second intervals
   while reports keep arriving promptly. It still needs an answer within 25 seconds and leaves
   room for pending requests on slower devices.
+- An earlier build could refuse to cancel a timer after a slow start. When the last status
+  read went unanswered and the connection speed is unclear, Home Assistant now spaces
+  out those reads so one can still go out after the retry. It never repeats the command.
 - An earlier b12 build reported a failed replacement even though the Hub started the new target.
   Home Assistant now acts on a report that the plan is ready, even between polls. Waiting
   for the plan no longer uses up time needed to check the running target.

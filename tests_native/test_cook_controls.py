@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from contextlib import contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import replace
 from datetime import timedelta
 from functools import partial
@@ -2635,29 +2635,206 @@ def test_a_delayed_settings_report_does_not_strand_the_first_timer_check(behind,
 
 
 @pytest.mark.parametrize(
+    ("release", "prompt"), [(4, False), (5, False), (5, True), (6, True), (None, False)]
+)
+def test_timer_cancel_after_a_poll_crosses_the_retry(release, prompt):
+    # A previous check took three questions. The next one had no speed
+    # estimate. Two quick reads left the second unanswered at the retry.
+    # The first capability report came after the check, following two more
+    # sends. Keep that fixed delay separate from a send-dependent release.
+    hub = SimulatedHub()
+    hub.timers[0] = (ACTIVE, 420000, 0)
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        session._reply_delay = math.inf
+        start = loop.time()
+        sent = []
+        answers = []
+
+        def answer():
+            answers.append(loop.time() - start)
+            hub.push(0x88, hub.capabilities)
+
+        async def send(data):
+            kind = socket.decode_routed_message(data).type_value
+            if answers:
+                loop.call_later(0.1, hub.process, data)
+                return
+            assert kind in READS
+            sent.append((loop.time() - start, kind))
+            if len(sent) == release:
+                loop.call_later(0.11, answer)
+            elif prompt and len(sent) >= 4:
+                loop.call_later(0.11, hub.report)
+
+        hub.send = send
+        for after in (0.09, 5.92, 10.12, 20.17):
+            loop.call_later(after, hub.report)
+        if release is None:
+            loop.call_later(30.45, answer)
+
+        if release in (4, 5):
+            await session.controls.async_cancel_timer(0)
+            assert len(answers) == 1 and answers[0] < 25
+            assert kinds(hub) == [2] and hub.timers[0][0] == IDLE
+        else:
+            await refused(session.controls.async_cancel_timer(0), "not_taking_requests")
+            assert loop.time() - start == 25 and not answers
+            await asyncio.sleep(6)
+            if release is None:
+                assert answers == pytest.approx([30.45])
+            assert not hub.commands and hub.timers[0][0] == ACTIVE
+
+        expected = [(0, 0x0E), (5.5, 0x05), (10, 0x0E), (17.5, 0x05)]
+        if release != 4:
+            expected.append((22.5, 0x05) if prompt else (20, 0x0E))
+        assert [(at, kind) for at, kind in sent if at < 25] == expected
+
+    simulate(hub, scenario, known=True)
+
+
+@asynccontextmanager
+async def check_slow_inbox(hub, *, defer_first=False):
+    """Follow every write through the worker, including work queued at timeout."""
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    issued = []
+    processed = []
+    finished = asyncio.Event()
+    cutoff = None
+
+    async def enqueue(data):
+        issued.append(data)
+        await SlowHub.send(hub, data)
+
+    def consume(data):
+        processed.append(data)
+        if defer_first and len(processed) == 1:
+            assert socket.decode_routed_message(data).type_value == 0x0E
+            # The worker accepted the question. Hold its answer independently.
+            loop.call_at(started + 30.45, SimulatedHub.process, hub, data)
+        else:
+            SimulatedHub.process(hub, data)
+        if len(processed) == cutoff:
+            finished.set()
+
+    hub.process = consume
+    worker = asyncio.create_task(hub.work())
+    try:
+        yield enqueue
+        cutoff = len(issued)
+        assert cutoff and not hub.dropped
+        if len(processed) < cutoff:
+            await asyncio.wait_for(finished.wait(), hub.delay * 4 + 0.1)
+        assert processed[:cutoff] == issued[:cutoff]
+        assert not worker.done() and not hub.dropped
+    finally:
+        worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await worker
+
+
+@pytest.mark.parametrize(
+    ("delay", "interval", "offset", "settings"),
+    [
+        (4.5, 9.9, 0.63, True),  # A withheld answer arrives during the next check.
+        (5.5, 5, 4.93, False),  # It arrives just outside the prompt window.
+        (7.5, 10.1, 0.25, True),  # It arrives after the command.
+        (9, 0, 0, False),  # A slow worker answers just after the cancel deadline.
+        (16, 0, 0, False),  # A probe can time out with reads still queued.
+    ],
+)
+def test_unmeasured_retry_leaves_space_for_delayed_answers(delay, interval, offset, settings):
+    hub = SlowHub(delay)
+    hub.send = lambda raw: SimulatedHub.send(hub, raw)
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        session._reply_delay = math.inf
+        if interval:
+            hub.push_reports(interval, offset)
+
+        async def send(data):
+            await enqueue(data)
+            kind = socket.decode_routed_message(data).type_value
+            elapsed = loop.time() - start
+            if kind == 0x0E and elapsed <= 10:
+                loop.call_later(0.09 if elapsed == 0 else 0.115, hub.report)
+            elif kind == 0x05 and elapsed < 10:
+                loop.call_later(0.42, hub.report)
+            elif kind in READS and kind != 0x0E:
+                loop.call_later(0.11, hub.report)
+                if settings:
+                    loop.call_later(0.12, hub.push, 0x83, tlv(4, hub.cloud) + tlv(17, hub.power))
+
+        async with check_slow_inbox(hub, defer_first=bool(interval)) as enqueue:
+            hub.send = send
+            if delay == 16:
+                await refused(session.controls.async_set_probe_target(0, 60), "not_confirmed")
+                expected = [4, 1]
+            else:
+                await session.controls.async_start_timer(0, 7)
+                if delay == 9:
+                    check = loop.time()
+                    await refused(session.controls.async_cancel_timer(0), "not_taking_requests")
+                    assert loop.time() - check == pytest.approx(25)
+                    expected = [2]
+                else:
+                    await session.controls.async_cancel_timer(0)
+                    expected = [2, 2]
+        assert kinds(hub) == expected
+
+    simulate(hub, scenario, known=True)
+
+
+def test_consecutive_late_answers_can_pace_but_never_approve_the_next_change():
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        session._reply_delay = math.inf
+        origin = loop.time()
+        sent = []
+
+        async def send(data):
+            kind = socket.decode_routed_message(data).type_value
+            sent.append((loop.time() - origin, kind))
+            if kind != 0x0E:
+                loop.call_later(0.1, hub.process, data)
+            else:
+                loop.call_later(0.1, hub.report)
+
+        hub.send = send
+        for at in (16, 16.1):
+            loop.call_later(at, hub.push, 0x88, hub.capabilities)
+        loop.call_later(16.3, hub.report)
+        await session.controls.async_start_timer(0, 7)
+        assert session._reply_delay == math.inf
+        origin = loop.time()
+        sent.clear()
+        await refused(session.controls.async_cancel_timer(0), "not_taking_requests")
+        assert loop.time() - origin == pytest.approx(25)
+        assert [at for at, kind in sent if kind == 0x05][:2] == pytest.approx([5.5, 6.5])
+        assert kinds(hub) == [2] and hub.timers[0][0] == ACTIVE
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
     ("delay", "lost_question", "probe"),
     [(4, True, False), (7, True, False), (8, False, False), (11, False, True), (16, False, True)],
 )
 def test_a_prompt_push_after_each_read_does_not_overflow_a_slow_inbox(delay, lost_question, probe):
     hub = SlowHub(delay)
     hub.reports_stored_plan = False
-    enqueue = hub.send
     hub.send = lambda raw: SimulatedHub.send(hub, raw)
 
     async def scenario(session):
         loop = asyncio.get_running_loop()
         session._reply_delay = 1
-        issued = []
-        processed = []
         attempts = 0
-        finished = asyncio.Event()
-        cutoff = None
-
-        def consume(data):
-            processed.append(data)
-            SimulatedHub.process(hub, data)
-            if len(processed) == cutoff:
-                finished.set()
 
         def settings():
             hub.push(0x83, tlv(4, hub.cloud) + tlv(17, hub.power))
@@ -2669,18 +2846,15 @@ def test_a_prompt_push_after_each_read_does_not_overflow_a_slow_inbox(delay, los
             if attempts == 1 and lost_question:
                 assert kind == 0x0E
                 return
-            issued.append(data)
             await enqueue(data)
             if kind in READS and attempts > 1:
                 loop.call_later(0.08, hub.report)
                 loop.call_later(0.08, settings)
 
         hub.send = send
-        hub.process = consume
         loop.call_later(7.1, settings)
         loop.call_later(7.16, hub.report)
-        worker = asyncio.create_task(hub.work())
-        try:
+        async with check_slow_inbox(hub) as enqueue:
             if delay == 16:
                 await refused(session.controls.async_set_probe_target(0, 60), "not_confirmed")
             elif probe:
@@ -2690,17 +2864,7 @@ def test_a_prompt_push_after_each_read_does_not_overflow_a_slow_inbox(delay, los
                 await session.controls.async_start_timer(0, 7)
                 await session.controls.async_cancel_timer(0)
 
-            # Keep the same reader and worker running until even the last
-            # queued request has been processed. A short inbox is not proof.
-            cutoff = len(issued)
-            assert not hub.dropped
-            if len(processed) < cutoff:
-                await asyncio.wait_for(finished.wait(), delay * 4 + 0.1)
-            assert processed[:cutoff] == issued[:cutoff]
-            assert not worker.done() and not hub.dropped
-            assert kinds(hub) == ([4, 1] if delay == 16 else [4, 1, 1] if probe else [2, 2])
-        finally:
-            worker.cancel()
+        assert kinds(hub) == ([4, 1] if delay == 16 else [4, 1, 1] if probe else [2, 2])
 
     simulate(hub, scenario, known=True)
 
@@ -2871,14 +3035,12 @@ def test_extra_reads_are_bounded_and_never_authorize_a_command(reply, unmeasured
             loop.call_later(after, hub.report)
         await refused(session.controls.async_start_timer(0, 5), "not_taking_requests")
         assert loop.time() - start == 25
-        # At the ten-second boundary the last read can still be queued.
-        pending = unmeasured and reply == "prompt"
-        assert [at for at, kind in sent if kind == 0x0E] == ([0, 10] if pending else [0, 10, 20])
+        # A paced read in the retry window takes the place of a third question.
+        paced = unmeasured and reply == "prompt"
+        assert [at for at, kind in sent if kind == 0x0E] == ([0, 10] if paced else [0, 10, 20])
         assert {kind for _, kind in sent} <= {0x05, 0x0E}
-        first = 5.5 if unmeasured else 5
-        assert [at for at, kind in sent if kind == 0x05] == (
-            [first + i for i in range(5)] if reply == "prompt" else []
-        )
+        times = [5.5, 17.5, 22.5] if unmeasured else [5, 6, 7, 8, 9]
+        assert [at for at, kind in sent if kind == 0x05] == (times if reply == "prompt" else [])
 
     simulate(hub, scenario, known=True)
 

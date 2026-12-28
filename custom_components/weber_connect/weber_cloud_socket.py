@@ -37,6 +37,7 @@ from .cook_commands import (
 from .cook_controls import (
     ANSWER_TIMEOUT,
     CONFIRM_READ_INTERVAL,
+    CONFIRM_TIMEOUT,
     PLAN_READ_INTERVAL,
     CommandNotSentError,
     CookControls,
@@ -269,6 +270,7 @@ class WeberCloudSession:
         self._extra_read_at = math.inf
         self._extra_reads_left: int | None = None
         self._reply_delay = math.inf
+        self._last_prompt_answer = -math.inf
         self._check_read_interval: float | None = None
         self._late_check_at = -math.inf
         self._slow_reads_until = -math.inf
@@ -544,6 +546,10 @@ class WeberCloudSession:
         # A refusal during a change would end it, so only ask what the change needs.
         changing = self.controls.changing
         wanted = self.controls.confirming_probe
+        # A pushed report must not start an idle program read beside a
+        # deferred status poll. A later report can still request the target.
+        if not changing and asyncio.get_running_loop().time() < self._poll_after():
+            return
         if changing and wanted is None:
             return
         slot = self._probe_targets.next_read(time.monotonic(), first_only=changing, slot=wanted)
@@ -622,23 +628,23 @@ class WeberCloudSession:
 
     def _poll_after(self) -> float:
         """Leave room for pending requests after a delayed check on a slow link."""
+        if self.controls.access is ControlAccess.READ_ONLY:
+            return -math.inf
+        if not self.controls.changing:
+            # A late report may change the speed estimate without draining
+            # older work. Keep the bounded idle backoff until it expires.
+            return min(self._last_send_at + CAPABILITIES_RETRY, self._slow_reads_until)
         if (
-            self._reply_delay < ANSWER_TIMEOUT
+            self._extra_reads_left is None  # Grill prechecks never use this backoff.
+            or self._reply_delay < ANSWER_TIMEOUT
             or not math.isfinite(self._late_check_at)
-            or self.controls.access is ControlAccess.READ_ONLY
         ):
             return -math.inf
-        if self.controls.changing:
-            # Grill prechecks do not use extra reads or this backoff.
-            if self._extra_reads_left is None:
-                return -math.inf
-            # A late answer can be followed by a second one before any
-            # fresh status. Keep the first regular poll after that answer.
-            if self._saw_late_reply and self._last_send_at < self._late_check_at:
-                return self._late_check_at + STATUS_INTERVAL
-            return self._last_send_at + ANSWER_MATCH_WINDOW
-        # Queued work can remain ahead of idle polls after the change ends.
-        return min(self._last_send_at + CAPABILITIES_RETRY, self._slow_reads_until)
+        # Keep the first ordinary poll after a late answer, even if other
+        # reports stop. Subsequent sends leave room for outstanding replies.
+        if self._last_send_at < self._late_check_at:
+            return self._late_check_at + STATUS_INTERVAL
+        return self._last_send_at + ANSWER_MATCH_WINDOW
 
     def _reset_cook_timing(self) -> None:
         self._uneven_replies = False
@@ -724,6 +730,14 @@ class WeberCloudSession:
         elapsed = received_at - self._last_send_at
         if sent_at is not None:
             self._reply_delay = received_at - sent_at
+            # The subscription sends several requests together. Only keep a
+            # speed hint from a later question or settings poll.
+            if (
+                self._reporting_since is not None
+                and sent_at > self._reporting_since
+                and self._reply_delay <= PROMPT_REPORT
+            ):
+                self._last_prompt_answer = received_at
             self._reset_cook_timing()
             if self._reply_delay > PROMPT_REPORT:
                 self._extra_read_at = math.inf
@@ -750,6 +764,13 @@ class WeberCloudSession:
             grace = SLOW_READ_INTERVAL + (
                 PROMPT_REPORT if self._check_read_interval is not None else 0
             )
+            if (
+                self._check_read_interval == SLOW_READ_INTERVAL
+                and self._extra_reads_left < MAX_EXTRA_READS
+            ):
+                # One read has already gone out without a speed estimate.
+                # Leave half the retry's answer window free before adding more.
+                grace = ANSWER_MATCH_WINDOW / 2
             self._extra_read_at = max(
                 self._last_send_at + (self._check_read_interval or EXTRA_READ_INTERVAL),
                 self._unanswered.get(0x0E, -math.inf) + grace,
@@ -766,10 +787,16 @@ class WeberCloudSession:
         judged by it.
         """
 
-        # A previous change cannot establish that the current one is backed up.
-        self._late_check_at = self._slow_reads_until = -math.inf
+        # A fresh question always gets its own answer window. A reply still
+        # queued from the previous check can affect pacing, never approval.
+        loop = asyncio.get_running_loop()
+        previous_late_check = self._late_check_at
+        self._late_check_at = -math.inf
         self._pushed_during_check = False
         self._saw_late_reply = False
+        # Do not carry a fast sample beyond one command confirmation window.
+        if loop.time() - self._last_prompt_answer > CONFIRM_TIMEOUT:
+            self._last_prompt_answer = -math.inf
         self._reset_cook_timing()
         if not self._known_to_answer:
             return True
@@ -789,7 +816,6 @@ class WeberCloudSession:
         ):
             self._reply_delay = math.inf
         self._request_answered.clear()
-        loop = asyncio.get_running_loop()
         started = loop.time()
         previous_delay = self._reply_delay
         attempts = 0
@@ -804,8 +830,19 @@ class WeberCloudSession:
                     await self._async_wait_for_answer(repeated=attempts > 1)
         if self._connection is not connection:
             raise WeberCloudSocketError("The connection closed before the Hub answered.")
+        self._slow_reads_until = -math.inf
         if attempts > 1:
             self._note_retried_check(started, previous_delay)
+        elif (
+            started - previous_late_check < REQUEST_CHECK_TIMEOUT
+            and ANSWER_TIMEOUT <= previous_delay < math.inf
+            and self._reply_delay < SLOW_READ_INTERVAL
+        ):
+            # One fast answer could belong to the preceding retry. Preserve
+            # the old backoff without extending its original timestamp.
+            self._reply_delay = previous_delay
+            self._late_check_at = previous_late_check
+            self._uneven_replies = True
         if not self._request_answered.is_set():
             self._answers_needed = ANSWERS_NEEDED
         return self._request_answered.is_set()
@@ -825,7 +862,14 @@ class WeberCloudSession:
         # Don't send alongside a queued poll or a known slow worker.
         if not queued:
             if math.isinf(self._reply_delay):
-                self._check_read_interval = EXTRA_READ_INTERVAL
+                # A missed cook read invalidates the previous fast sample.
+                # At five-second spacing the first extra read cannot put a
+                # second one in the queue just before the ten-second retry.
+                self._check_read_interval = (
+                    EXTRA_READ_INTERVAL
+                    if math.isfinite(self._last_prompt_answer)
+                    else SLOW_READ_INTERVAL
+                )
             elif repeated and PROMPT_REPORT < self._reply_delay < SLOW_READ_INTERVAL:
                 self._check_read_interval = CONFIRM_READ_INTERVAL
         retry = ANSWER_MATCH_WINDOW if queued else ANSWER_TIMEOUT
@@ -835,8 +879,10 @@ class WeberCloudSession:
         except TimeoutError:
             # Don't displace a paced read with a third question.
             # The second is still within its 15-second match window.
-            if self._check_read_interval == CONFIRM_READ_INTERVAL and math.isfinite(
-                self._extra_read_at
+            if (
+                repeated
+                and self._check_read_interval in (SLOW_READ_INTERVAL, CONFIRM_READ_INTERVAL)
+                and math.isfinite(self._extra_read_at)
             ):
                 await self._request_answered.wait()
         finally:
@@ -850,7 +896,7 @@ class WeberCloudSession:
         # question can finish one polling interval apart. A push there
         # is not enough to postpone a fresh read after a prompt retry.
         steady_slow = SLOW_READ_INTERVAL <= previous_delay < ANSWER_TIMEOUT
-        if PROMPT_REPORT < previous_delay < math.inf and (
+        if PROMPT_REPORT < previous_delay and (
             not self._request_answered.is_set()
             or self._saw_late_reply
             or (self._pushed_during_check and not steady_slow)
@@ -858,6 +904,10 @@ class WeberCloudSession:
         ):
             self._late_check_at = asyncio.get_running_loop().time()
             self._reply_delay = self._late_check_at - started
+            if math.isinf(previous_delay):
+                # Without a baseline, a second answer after a command is
+                # insufficient evidence to accelerate confirmation reads.
+                self._saw_late_reply = False
         else:
             self._reply_delay = math.inf
 
@@ -900,6 +950,7 @@ class WeberCloudSession:
         self._reset_cook_timing()
         self._saw_late_reply = False
         self._last_send_at = -math.inf
+        self._last_prompt_answer = -math.inf
 
     def _set_known_to_answer(self, answers: bool) -> None:
         self._reported_unanswered = 0.0
@@ -1008,9 +1059,13 @@ class WeberCloudSession:
             and now - self._unanswered.get(type_value, now) > ANSWER_MATCH_WINDOW
         ):
             self._answers_needed = ANSWERS_NEEDED
-        self._unanswered[type_value] = now
         if type_value == 0x05:
+            if type_value in self._unanswered:
+                # Replacing an unanswered status read invalidates the old
+                # fast sample, even if the replacement gets a quick push.
+                self._last_prompt_answer = -math.inf
             self._cook_activity_at = self._last_cook_request = now
+        self._unanswered[type_value] = now
         return sequence
 
     async def _async_subscribe(self) -> None:
@@ -1226,8 +1281,14 @@ class WeberCloudSession:
                 # answer. Without a speed sample, time the actual question until
                 # successive extra reads have each elicited a prompt report.
                 question = self._unanswered.get(0x0E)
+                # During recovery, time the question itself. A status read
+                # just before an answer can make a slow link look fast.
+                draining = (
+                    received_at < self._slow_reads_until
+                    and SLOW_READ_INTERVAL <= self._reply_delay < math.inf
+                )
                 if question is not None and (
-                    self._check_read_interval is None
+                    (self._check_read_interval is None and not draining)
                     or (
                         self._check_read_interval == EXTRA_READ_INTERVAL
                         and self._extra_reads_left is not None
@@ -1251,6 +1312,16 @@ class WeberCloudSession:
                     ):
                         question = self._last_send_at
                     self._note_report(received_at, sent_at=question)
+                    if (
+                        self._extra_reads_left is not None
+                        and question is None
+                        and 0 < received_at - self._late_check_at <= PROMPT_REPORT
+                    ):
+                        # Two answers close together suggest a released queue.
+                        # Neither tells us how long a single question took.
+                        self._last_prompt_answer = received_at
+                        self._late_check_at = self._slow_reads_until = -math.inf
+                        self._reply_delay = math.inf
                 limits = parse_probe_limits(message.payload)
                 if all(item.minimum_dc < item.maximum_dc for item in limits):
                     # A clear answer without limits ends an unclear one and keeps the last range.
