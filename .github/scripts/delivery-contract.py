@@ -13,7 +13,9 @@ group name shared by every deploy workflow, never cancelling a running deploy).
 GitHub keeps one pending run per group, so a newer run replaces an older waiting
 one; each deploy ships the newest main.
 hosted:false requires each visible runs-on list to contain self-hosted and rejects
-reusable-workflow jobs whose runner cannot be proven. A ci job may instead use exactly
+reusable-workflow jobs whose runner cannot be proven; a dispatch workflow may call a
+dispatch file in the same repository that only workflow_call starts, since its runners
+are checked here too. A ci job may instead use exactly
 SWITCHABLE_RUNS_ON: GitHub-hosted ubuntu-24.04-arm while the repository is public (free,
 and it keeps fork heads off the pool), the pool's Linux labels while it is private.
 It does so only when the allowlist above SWITCHABLE_GUARD holds (switchable_refusals):
@@ -33,6 +35,7 @@ from pathlib import Path
 KINDS = {"ci", "deploy", "dispatch", "nightly"}
 DEPLOY_EVENTS = {"push", "schedule", "workflow_dispatch"}
 DEPLOY_GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+LOCAL_CALL = re.compile(r"\s*uses:\s+\./\.github/workflows/([A-Za-z0-9._-]+\.ya?ml)\s*")
 DISPATCH_EVENTS = {"workflow_dispatch", "workflow_call", "repository_dispatch"}
 KEY = re.compile(r"""^\s*(?:-\s*)?(['"]?)([A-Za-z_]+)\1\s*(?::.*)?$""")
 RUNS_ON = re.compile(r"""^(\s*)(['"]?)runs-on\2\s*:\s*(.*)$""")
@@ -427,8 +430,13 @@ def without_inline_comment(value):
 
 
 def flow_items(value):
-    """Return the items of a one-line flow list `[a, 'b']` (None if not one)."""
+    """Return the items of a one-line flow list `[a, 'b']` (None if not one).
+
+    An anchored, aliased or tagged item is not the text it shows, so the list is refused.
+    """
     if not (value.startswith("[") and value.endswith("]")):
+        return None
+    if any(re.match(r"\s*[&*!]", item) for item in value[1:-1].split(",")):
         return None
     items = [t.strip().strip("'\"") for t in value[1:-1].split(",")]
     return [t for t in items if t]
@@ -451,9 +459,10 @@ def block_items(lines, start, indent):
             break
         if width > list_indent:
             return None
-        m = re.match(r"^\s*-\s*(['\"]?)([^#'\"]*?)\1\s*(#.*)?$", nxt)
+        m = re.match(r"^\s*-(?!\s*[&*!])\s*(['\"]?)([^#'\"]*?)\1\s*(#.*)?$", nxt)
         if not m:
-            if items:
+            # A mapping key ends the list; an item it cannot read must not vanish.
+            if items and not nxt.lstrip().startswith("-"):
                 break
             return None
         items.append(m.group(2).strip())
@@ -813,9 +822,12 @@ def runs_on_violations(text, ci_runner=False, switchable=False, gate_job=False, 
             flag(line.strip())
             continue
         value = without_inline_comment(m.group(3)).strip()
-        if retired_only:
+        gate = JOB_PROPERTY.match(lines[job_start]) if job_start is not None else None
+        gate = gate_job and bool(gate) and next(v for v in gate.groups() if v is not None) == "ci"
+        if retired_only or gate_only:
             # Any runs-on form (scalar, expression, flow list, block list, group mapping)
             # names a label as a whole word somewhere in its value lines.
+            names = RETIRED_RUNNER_LABELS if retired_only else () if gate else {GATE_LABEL}
             key_width = len(m.group(1))
             body = [value]
             for nxt in lines[i + 1:]:
@@ -824,13 +836,7 @@ def runs_on_violations(text, ci_runner=False, switchable=False, gate_job=False, 
                     break
                 body.append(without_inline_comment(nxt))
             if any(re.search(rf"(?<![\w-]){re.escape(label)}(?![\w-])", "\n".join(body))
-                   for label in RETIRED_RUNNER_LABELS):
-                bad.append(value or "<block>")
-            continue
-        gate = JOB_PROPERTY.match(lines[job_start]) if job_start is not None else None
-        gate = gate_job and bool(gate) and next(v for v in gate.groups() if v is not None) == "ci"
-        if gate_only:
-            if not gate and GATE_LABEL in (value or " ".join(block_items(lines, i + 1, len(m.group(1))) or [])):
+                   for label in names):
                 bad.append(value or "<block>")
             continue
         if switchable and (value == SWITCHABLE_RUNS_ON or (gate and value == SWITCHABLE_GATE_RUNS_ON)):
@@ -964,8 +970,11 @@ def ci_jobs_violations(text):
     return []
 
 
-def job_level_uses_violations(text):
-    """Find reusable-workflow jobs; step-level action uses are not job keys."""
+def job_level_uses_violations(text, proven=()):
+    """Find reusable-workflow jobs; step-level action uses are not job keys.
+
+    A job may call a file named in `proven`: this check reads that file's runners itself.
+    """
     lines = uncommented(text).splitlines()
     jobs_line = next((i for i, line in enumerate(lines) if re.match(r"^(?:jobs|'jobs'|\"jobs\")\s*:", line)), None)
     if jobs_line is None:
@@ -1005,7 +1014,9 @@ def job_level_uses_violations(text):
             if "\\" in current_property:
                 bad.append(line.strip())
             if current_property == "uses":
-                bad.append(line.strip())
+                called = LOCAL_CALL.fullmatch(line)
+                if not called or called.group(1) not in proven:
+                    bad.append(line.strip())
     return bad
 
 
@@ -1261,7 +1272,10 @@ def check(root):
     generated = None
     if "evidence" in contract or (gh / "scripts/evidence.py").exists():
         import runpy
-        module = runpy.run_path(str(Path(__file__).with_name("evidence.py")))
+        validator = Path(__file__).with_name("evidence.py")
+        if not validator.exists():
+            return [*errors, ".github/scripts/evidence.py: missing, but the contract sets evidence"]
+        module = runpy.run_path(str(validator))
         errors.extend(module["validate_contract"](root, contract))
         if not errors:
             generated = module["gate"](contract["evidence"])
@@ -1276,6 +1290,12 @@ def check(root):
     errors.extend(f"{n}: not in delivery-contract.json" for n in unlisted)
     missing = [n for n in allowed if n not in present]
     errors.extend(f"{n}: listed but missing" for n in missing)
+    # A dispatch workflow may split its jobs into a file only it can start.
+    callable_files = {
+        name for name in present
+        if allowed.get(name) == "dispatch"
+        and triggers((gh / "workflows" / name).read_text()) == {"workflow_call"}
+    }
     nightly = 0
     deploy_groups = {}
     for name in present:
@@ -1316,7 +1336,7 @@ def check(root):
             errors.append(f"{name}: runs-on must be a list containing self-hosted")
         if hosted and runs_on_violations(text, gate_job=kind == "ci", gate_only=True):
             errors.append(f"{name}: only the job named ci of a ci workflow may use {GATE_LABEL}")
-        if not hosted and job_level_uses_violations(text):
+        if not hosted and job_level_uses_violations(text, callable_files if kind == "dispatch" else ()):
             errors.append(f"{name}: job-level uses cannot prove a self-hosted runner")
         if kind == "ci":
             errors.extend(f"{name}: {message}" for message in ci_jobs_violations(text))
