@@ -23,9 +23,7 @@ async def test_program_and_settings_publish_without_another_cook_report():
             message(0x83, tlv(6, b"\x01")),
         ]
     )
-    session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
-    )
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
     session._connection = connection
     cooks, partials, errors = [], [], []
     done = asyncio.Event()

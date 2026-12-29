@@ -54,13 +54,16 @@ Home Assistant retains no credential after the flow is discarded.
 
 - Keep one authenticated companion WebSocket open and listen on it all the time.
   This leaves the hub's Bluetooth connection available to the official app. A new
-  socket asks for capabilities, cook status and appliance status. After that, ask
+  socket asks for cook status, capabilities and appliance status. After that, ask
   for appliance status every 10 seconds, and for cook status only when no cook
   report has arrived for 10 seconds, because some hubs push reports and others
   only answer.
-- A real hub has taken four to five seconds over each message and lost commands when
-  more arrived. While a control runs, stop asking for appliance status. Repeat a
-  control's read only once it is answered, or after 10 seconds.
+- A real hub can fall behind: it takes a command at once, but its answers come only after
+  later messages. While a control runs, stop asking for appliance status. If an answer
+  comes promptly after a later message, ask for cook status up to five more times per
+  step, at least a second apart. Otherwise repeat a control's read only once it is
+  answered, or after 10 seconds, in case the device is slow and drops messages. Leave a
+  quarter of a second between reads and before the command that follows one.
 - Replace the socket only when it fails, when a request cannot be sent, or when
   the bearer token is about to expire. A silent hub is not a failed socket: its
   pings detect a dead connection, and the hub can still push a report through it.

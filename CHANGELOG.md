@@ -1,43 +1,31 @@
 # Changelog
 
-## 3.4.0b12 — Checking for late replies
+## 3.4.0b12 — Changes the Hub makes but reports late
 
 **Unpublished.** The latest build has passed simulation only. It still needs a real Hub test.
 
 Grill and burner controls have still never been tried on a real grill. Stay beside it.
 
-- On 3.4.0b11, Home Assistant refused one probe target and three clears while a Hub was still
-  reporting. When readings arrive quickly but the expected answer is missing, Home Assistant can
-  now ask for a limited number of extra status reports. It backs off on slower devices.
-- A single slow settings report could prevent further status reads until the request check
-  expired. After a missed answer, Home Assistant can ask for status at three-second intervals
-  while reports keep arriving promptly. It still needs an answer within 25 seconds and leaves
-  room for pending requests on slower devices.
-- An earlier build could refuse to cancel a timer after a slow start. When the last status
-  read went unanswered and the connection speed is unclear, Home Assistant now spaces
-  out those reads so one can still go out after the retry. It never repeats the command.
-- An earlier b12 build reported a failed replacement even though the Hub started the new target.
-  Home Assistant now acts on a report that the plan is ready, even between polls. Waiting
-  for the plan no longer uses up time needed to check the running target.
-- A target could start on the Hub while Home Assistant was still waiting to read its
-  temperature. If reports keep arriving promptly after a retry, Home Assistant can ask
-  for status twice more, five seconds apart. It still needs the correct temperature
-  within the original deadline. On slow connections it holds back routine reads to
-  leave room for the command and its reply.
-- If the device stays silent after connection, Home Assistant retries just the cook
-  reading at the first poll. It also spaces out background requests after a slow
-  response. A missed reading can still cause a temporary connection warning.
-- When two reports arrive together, a reading from another probe no longer blocks a timer
-  or target change. A running timer can count down while Home Assistant checks it before
-  cancellation. Conflicting information about the selected timer or probe still stops the change.
-- A second copy of a fresh report could stop a probe or timer change. Home Assistant now
-  accepts the copy during the same check only if the device clock has already advanced
-  and the complete report agrees. A copy cannot make an old reading fresh.
-- During consecutive settings and light changes, Home Assistant gives queued reads time
-  to return before asking again. This leaves room for regular readings on a slow device.
-- The request check still stops at 25 seconds. A status report alone cannot pass it. The checks
-  before changing the grill temperature or a burner, or shutting down, are unchanged. No command
-  is retried.
+**Fixed**
+
+- On 3.4.0b11, Home Assistant refused one probe target and three clears while the Hub was still
+  sending readings. A Hub can hold back its answers until it gets another message. When that
+  happens, Home Assistant now asks for its status a few more times, about a second apart.
+- Replacing a probe target could work on the Hub while Home Assistant said it had failed. It now
+  keeps asking until the new target shows up or the time runs out. Waiting for the Hub to store the
+  target no longer uses up the time for checking it.
+- A reading from another probe or timer, or a second copy of the same reading, no longer stops a
+  timer or probe change. Conflicting information about the one you are changing still does.
+
+**What works differently**
+
+- Home Assistant leaves a quarter of a second between messages, because two sent together could
+  leave the Hub further behind. It also asks for everything once on connecting, instead of twice.
+- Before a setting or light change, the device has 13 seconds to answer before Home Assistant asks
+  again, instead of 10.
+
+The device still has 25 seconds to show that it takes commands. No command is sent twice. The checks
+before changing the grill temperature or a burner, or shutting down, are unchanged.
 
 ## 3.4.0b11 — More time for a Hub that answers late
 

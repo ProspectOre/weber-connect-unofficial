@@ -50,7 +50,7 @@ async def test_recent_fuel_survives_a_replaced_socket(hass):
         [routed(0x80), routed(0x83, tlv(20, b"\x05") + tlv(27, b"\x12")), routed(0x80)]
     )
     session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1, subscribe_delay=0
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1, send_spacing=0
     )
     coordinator, _ = _coordinator(hass, cloud=True)
     session.partial_callback = coordinator._async_partial_status
@@ -91,7 +91,7 @@ async def test_missing_partial_or_invalid_fuel_does_not_change_cached_reading(in
         ]
     )
     session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1, subscribe_delay=0
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1, send_spacing=0
     )
     with (
         patch.object(socket, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock.now)),
@@ -117,7 +117,7 @@ async def test_long_reconnect_does_not_restore_old_fuel_or_cloud_status():
     second = FakeConnection([routed(0x80)])
     client = FakeCloudClient()
     session = socket.WeberCloudSession(
-        FakeHass(), client, APPLIANCE_ID, timeout=0.1, subscribe_delay=0
+        FakeHass(), client, APPLIANCE_ID, timeout=0.1, send_spacing=0
     )
     with (
         patch.object(socket, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock.now)),
@@ -137,7 +137,7 @@ async def test_fuel_expires_while_socket_stays_closed():
     first = FakeConnection([routed(0x83, tlv(20, b"\x01")), routed(0x80)])
     second = FakeConnection([routed(0x80)])
     session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1, subscribe_delay=0
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1, send_spacing=0
     )
     with (
         patch.object(socket, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock.now)),
@@ -158,7 +158,7 @@ async def test_carried_fuel_expires_after_reconnect_if_not_reported_again():
     first = FakeConnection([routed(0x83, tlv(20, b"\x01")), routed(0x80)])
     second = FakeConnection([routed(0x80), routed(0x80)])
     session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1, subscribe_delay=0
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1, send_spacing=0
     )
     with (
         patch.object(socket, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock.now)),
@@ -191,7 +191,7 @@ async def test_fuel_fields_are_retained_until_reported_change_or_socket_loss():
         ]
     )
     session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1, subscribe_delay=0
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1, send_spacing=0
     )
     with (
         patch.object(socket, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock.now)),

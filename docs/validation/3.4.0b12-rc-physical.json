@@ -1,13 +1,13 @@
 {
   "candidate": "3.4.0b12",
   "release_channel": "prerelease",
-  "evidence_date": "2026-12-27",
-  "runtime_sha256": "b95149f41d9d9a804672cf2e68a5712925ff3f4d13f03f197a307d2821171d49",
+  "evidence_date": "2026-12-29",
+  "runtime_sha256": "fdaaad080919e77a56227d523ace7dd4147cbdd395152290ce20f5ed9a14c732",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Retest the first timer start and cancellation, repeated request checks, simultaneous cook reports and probe replacements on this build. Verify each running target value and measure whether the backlog grows through a complete workload."
+    "Retest timer starts and cancellations, repeated request checks and probe replacements on this build. Verify each running target value and measure whether the backlog grows through a complete workload."
   ],
   "instructions": "docs/validation/3.4.0b12-readiness.md",
   "product_matrix": "docs/product-compatibility.md"

@@ -59,8 +59,8 @@ RUNNING_SESSION_STATES = frozenset({"ACTIVE", "ACTIVE_FIXED"})
 # A real Hub has taken 18 seconds to report a change.
 CONFIRM_TIMEOUT = 45.0
 CONFIRM_READ_INTERVAL = 3.0
-# A Hub can take four or five seconds over each message and lose commands when more arrive
-# than it can handle. Give each read this long to be answered before the next.
+# Give each read this long to be answered before the next. A Hub that takes seconds over each
+# message would lose commands if more arrived than it can hold.
 ANSWER_TIMEOUT = 10.0
 # A settings read can queue behind a cook read. Repeating it at ten seconds
 # can put another copy in line just as the first reply arrives. Allow one
@@ -140,6 +140,8 @@ class CookCommandLink(Protocol):
     def target_unreadable(self, slot: int) -> bool: ...
 
     def extra_status_reads(self) -> AbstractAsyncContextManager[None]: ...
+
+    async def async_space_sends(self) -> None: ...
 
     async def async_takes_requests(self) -> bool: ...
 
@@ -1146,6 +1148,10 @@ class CookControls:
                     while not received.done():
                         await self._async_request(source)
                         await asyncio.wait({received}, timeout=answer_timeout)
+                    if slot is not None or (must_answer and source is Source.SETTINGS):
+                        # The command follows at once, and this read still follows new reports.
+                        # Others would refuse a second report, or act on a short-lived grill state.
+                        await self._link.async_space_sends()
                 report = read.report
             except Exception as exc:
                 raise CookControlError(failure) from exc
@@ -1212,6 +1218,7 @@ class CookControls:
                         # Exclude only that bounded wait. Both command writes still count.
                         waiting_since = loop.time()
                         await self._async_wait_for_plan(command, finished)
+                        await self._link.async_space_sends()
                         waited = min(PLAN_STORED_TIMEOUT, loop.time() - waiting_since)
                         window.reschedule(deadline + waited)
                     if finished.done():

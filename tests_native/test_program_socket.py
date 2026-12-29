@@ -190,9 +190,7 @@ async def test_run_consumes_program_and_session_changes_between_polls():
             message(0x80, active_probe(state=0)),
         ]
     )
-    session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
-    )
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
     session._connection = connection
     statuses, errors, partials = [], [], []
     session.partial_callback = partials.append
@@ -240,9 +238,7 @@ async def test_telemetry_error_between_polls_is_reported():
 async def test_between_poll_transport_failure_has_one_fast_recovery(failure):
     connection = FakeConnection([message(0x80, active_probe()), failure])
     replacement = FakeConnection([message(0x80, active_probe())])
-    session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
-    )
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
     session._connection = connection
     statuses, errors = [], []
 
@@ -280,9 +276,7 @@ async def test_between_poll_failed_fast_recovery_reports_failure():
 async def test_between_poll_repeated_failure_uses_normal_error_path():
     connection = FakeConnection([message(0x80, active_probe()), OSError("first close")])
     replacement = FakeConnection([message(0x80, active_probe()), OSError("second close")])
-    session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
-    )
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
     session._connection = connection
     errors = []
 
@@ -302,9 +296,7 @@ async def test_between_poll_repeated_failure_uses_normal_error_path():
 
 async def test_status_callback_failure_is_reported_and_updates_resume():
     connection = FakeConnection([message(0x80, active_probe())] * 2)
-    session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
-    )
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
     session._connection = connection
     statuses, errors = [], []
 
