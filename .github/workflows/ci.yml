@@ -16,11 +16,8 @@ env:
   RECHECK: ${{ github.event.action == 'edited' && !github.event.changes.base }}
 
 concurrency:
-  group: >-
-    ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{
-    github.event.action == 'edited' && !github.event.changes.base
-    && github.run_id || 'code' }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.event.action == 'edited' && !github.event.changes.base && github.run_id || 'code' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   attribution:
@@ -129,10 +126,32 @@ jobs:
         with:
           category: integration
 
+  codeql:
+    name: Analyze (python)
+    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: 'false'
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934
+        with:
+          languages: python
+      # A fork's token is read-only, so its results stay in the job.
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934
+        with:
+          category: /language:python
+          upload: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
   ci:
     name: ci
     if: always()
-    needs: [attribution, matrix, validate, hassfest, hacs]
+    needs: [attribution, matrix, validate, hassfest, hacs, codeql]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -147,6 +166,7 @@ jobs:
           VALIDATE: ${{ needs.validate.result }}
           HASSFEST: ${{ needs.hassfest.result }}
           HACS: ${{ needs.hacs.result }}
+          CODEQL: ${{ needs.codeql.result }}
           EVENT: ${{ github.event_name }}
         run: |
           echo "attribution: $ATTRIBUTION"
@@ -154,11 +174,13 @@ jobs:
           echo "native integration matrix: $VALIDATE"
           echo "hassfest: $HASSFEST"
           echo "hacs: $HACS"
+          echo "codeql: $CODEQL"
           if [ "$EVENT" = pull_request ]; then test "$ATTRIBUTION" = success; fi
           test "$MATRIX" = success
           test "$VALIDATE" = success
           test "$HASSFEST" = success
           test "$HACS" = success
+          test "$CODEQL" = success
       - if: ${{ fromJSON(env.RECHECK) }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

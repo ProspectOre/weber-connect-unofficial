@@ -16,8 +16,8 @@ hardware results with their exact setup and source as they arrive. See the
 
 CI runs the full suite at 100% statement and branch coverage on the oldest
 supported and the newest released Home Assistant, plus lint and type checks, security and
-dependency checks, release and support validation, HACS, and Hassfest. The PR
-also needs CodeQL and shared review. See the [contributor checks](CONTRIBUTING.md#development-setup).
+dependency checks, release and support validation, HACS, Hassfest and CodeQL. The PR
+also needs shared review. See the [contributor checks](CONTRIBUTING.md#development-setup).
 
 ## Stable
 

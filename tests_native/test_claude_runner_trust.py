@@ -49,7 +49,7 @@ def test_ci_runs_every_pull_request_on_safe_runners() -> None:
     assert "draft" not in workflow
     # An edit changes no code: only the heavy lanes skip, and the required
     # check reports the last code run for the head instead of passing.
-    for name in ("matrix", "hassfest", "hacs"):
+    for name in ("matrix", "hassfest", "hacs", "codeql"):
         assert jobs[name]["if"] == f"${{{{ !({EDIT_ONLY}) }}}}"
     assert jobs["attribution"]["if"] == "github.event_name == 'pull_request'"
     assert jobs["ci"]["if"] == "always()"
@@ -59,6 +59,7 @@ def test_ci_runs_every_pull_request_on_safe_runners() -> None:
         "validate",
         "hassfest",
         "hacs",
+        "codeql",
     }
     assert ".github/scripts/last-code-run.sh ci" in workflow
 
@@ -70,16 +71,23 @@ def test_retired_review_gate_is_not_restored() -> None:
 
 
 def test_codeql_admits_fork_analysis_without_fork_result_upload() -> None:
-    workflow = _workflow("codeql-analysis.yml")
+    workflow = yaml.safe_load(_workflow("ci.yml"))
+    jobs = workflow["jobs"]
 
-    assert _pull_request_events(workflow) == {"opened", "synchronize", "reopened"}
-    assert _author_gates(workflow) == []
-    assert re.findall(r"^\s+runs-on: (.+)$", workflow, re.MULTILINE) == ["ubuntu-latest"]
-    assert "self-hosted" not in workflow
-    assert "upload: ${{ github.event_name != 'pull_request'" in workflow
-    assert "github.event.pull_request.head.repo.full_name == github.repository }}" in workflow
-    assert "contents: read" in workflow
-    assert "security-events: write" in workflow
+    assert jobs["codeql"]["permissions"] == {
+        "actions": "read",
+        "contents": "read",
+        "security-events": "write",
+    }
+    assert jobs["codeql"]["steps"][-1]["with"]["upload"] == (
+        "${{ github.event_name != 'pull_request'"
+        " || github.event.pull_request.head.repo.full_name == github.repository }}"
+    )
+    # Only the scan may write results; every other job stays read-only.
+    assert workflow["permissions"] == {"contents": "read"}
+    for name, job in jobs.items():
+        if name != "codeql":
+            assert "write" not in job.get("permissions", {}).values()
 
 
 def _runner_violations(path: Path) -> list[str]:

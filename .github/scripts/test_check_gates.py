@@ -64,6 +64,14 @@ STEPS = {
     ),
     "hassfest": ("- uses: home-assistant/actions/hassfest@PIN",),
     "hacs": ("- uses: hacs/action@PIN\n        with:\n          category: integration",),
+    "codeql": (
+        "- uses: github/codeql-action/init@PIN\n        with:\n          languages: python",
+        "- uses: github/codeql-action/analyze@PIN\n"
+        "        with:\n"
+        "          category: /language:python\n"
+        "          upload: ${{ github.event_name != 'pull_request'"
+        " || github.event.pull_request.head.repo.full_name == github.repository }}",
+    ),
 }
 # The steps that decide the required check, whole, so an early exit is a change.
 STEPS["ci"] = (
@@ -76,6 +84,7 @@ STEPS["ci"] = (
           VALIDATE: ${{ needs.validate.result }}
           HASSFEST: ${{ needs.hassfest.result }}
           HACS: ${{ needs.hacs.result }}
+          CODEQL: ${{ needs.codeql.result }}
           EVENT: ${{ github.event_name }}
         run: |
           echo "attribution: $ATTRIBUTION"
@@ -83,11 +92,13 @@ STEPS["ci"] = (
           echo "native integration matrix: $VALIDATE"
           echo "hassfest: $HASSFEST"
           echo "hacs: $HACS"
+          echo "codeql: $CODEQL"
           if [ "$EVENT" = pull_request ]; then test "$ATTRIBUTION" = success; fi
           test "$MATRIX" = success
           test "$VALIDATE" = success
           test "$HASSFEST" = success
-          test "$HACS" = success""",
+          test "$HACS" = success
+          test "$CODEQL" = success""",
     """\
 - name: Require attribution and the last code run for this head
         if: ${{ fromJSON(env.RECHECK) }}
@@ -166,6 +177,7 @@ class CheckGatesTest(unittest.TestCase):
             ("  validate:\n", "  validate:\n    if: false\n"),
             ('          test "$MATRIX"', '          exit 0\n          test "$MATRIX"'),
             ('          test "$HACS" = success', ""),
+            ('          test "$CODEQL" = success', ""),
         ]
         for step in (step for steps in STEPS.values() for step in steps):
             first, _, rest = step.partition("\n")
