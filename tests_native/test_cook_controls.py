@@ -4555,3 +4555,21 @@ def test_recovered_receiver_keeps_readings_fresh_after_a_stall(delay):
         worker.cancel()
 
     simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * 5)
+
+
+def test_idle_target_reads_resume_after_a_late_check():
+    hub = SlowHub(1)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(30)
+        session._pacing.draining = session._pacing.checking_recovery = True
+        session._pacing.congested = True
+        session._pacing.interval = 12
+        hub.probes[0].update(state=ACTIVE, plan=1)
+        await asyncio.sleep(120)
+        assert 0x0B in [socket.decode_routed_message(data).type_value for data in hub.processed]
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, known=True)

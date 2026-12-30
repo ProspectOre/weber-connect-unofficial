@@ -648,7 +648,7 @@ class WeberCloudSession:
             # its replies are fast enough to justify additional reads.
             if (
                 not self.controls.changing
-                and self._pacing.interval > STATUS_INTERVAL
+                and (self._pacing.interval > STATUS_INTERVAL or self._pacing.draining)
                 and self._last_report_at is not None
                 and 0 < self._last_report_at - self._last_cook_request <= SLOW_READ_INTERVAL
                 and 0x05 not in self._unanswered
@@ -656,6 +656,10 @@ class WeberCloudSession:
                 and sent == self._last_send_at
                 and received_at - sent <= SLOW_READ_INTERVAL
             ):
+                # Allow target discovery after both polls caught up. Keep
+                # sharing idle turns until replies are prompt again.
+                self._pacing.late_cook |= self._pacing.draining
+                self._pacing.draining = False
                 self._pacing.fallback_interval = self._pacing.interval
                 self._pacing.interval = STATUS_INTERVAL
             self._pacing.late_answer = (
@@ -1776,7 +1780,7 @@ class WeberCloudSession:
                 silent_at = loop.time() + HUB_SILENCE_LIMIT
 
     def async_wake(self) -> None:
-        """Request an immediate read, or an immediate retry between sockets."""
+        """Request a read subject to receiver pacing, or retry immediately between sockets."""
 
         self._wake.set()
         self._end_receive_window()
