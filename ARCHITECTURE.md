@@ -55,23 +55,28 @@ Home Assistant retains no credential after the flow is discarded.
 - Keep one authenticated companion WebSocket open and listen on it all the time.
   This leaves the hub's Bluetooth connection available to the official app. A new
   socket asks for cook status, capabilities and appliance status. After that, ask
-  for appliance status every 10 seconds, and for cook status only when no cook
+  for appliance status normally every 10 seconds, and for cook status only when no cook
   report has arrived for 10 seconds, because some hubs push reports and others
   only answer.
-- A real hub can fall behind: it takes a command at once, but its answers come only after
-  later messages. While a control runs, stop asking for appliance status. If an answer
-  comes promptly after a later message, ask for cook status up to five more times per
-  step, at least a second apart. Otherwise repeat a control's read only once it is
-  answered, or after 10 seconds, in case the device is slow and drops messages. Leave a
-  quarter of a second between reads and before the command that follows one.
+- On a slow connection, cook, settings and capability polls share one schedule.
+  Alternate cook reads with settings or a due capability retry. Never skip two
+  consecutive settings turns for capability retries. An unanswered poll can
+  delay another read while it is fresh. A later cook send cannot renew its age.
+  After a stall, allow 10 to 20 seconds per turn while measuring the response.
+- Older answers sometimes arrive just after a later message. A pushed report
+  alone cannot establish how quickly the hub processes requests. With only the
+  subscription answers, allow one extra read during a check. With more evidence
+  allow up to five per step, at least a second apart. Suppress extra reads on
+  signs of congestion. No timing inference grants permission to send a command.
 - Replace the socket only when it fails, when a request cannot be sent, or when
   the bearer token is about to expire. A silent hub is not a failed socket: its
   pings detect a dead connection, and the hub can still push a report through it.
 - After 15 seconds without a cook report, record the silence for diagnostics and
-  keep reading at the normal rate on the same socket. Report an error when the
+  keep reading on the same socket. Report an error when the
   last reading reaches the 30-second limit, or after 15 seconds when no reading
   has ever arrived, and repeat it every 15 seconds until a report arrives. When
-  the hub says it is connected again, ask for cook status at once.
+  the hub says it is connected again, ask for cook status at once unless slow
+  polls are already sharing the connection.
 - A device that refuses a message version names the one it wants in the refusal. Use
   that version and repeat the initial requests at once on the same socket. While no
   cook report has confirmed the read version, silence, or a refusal that names no

@@ -1862,8 +1862,9 @@ class SlowHub(SimulatedHub):
 
 
 @pytest.mark.parametrize("access", [ControlAccess.CONTROLS, ControlAccess.READ_ONLY])
-def test_slow_subscription_drains_during_idle_polling(access):
-    hub = SlowHub(7)
+@pytest.mark.parametrize(("speed", "expired"), [(7, 0), (9.5, 0), (9.6, 0), (10.2, 1)])
+def test_slow_subscription_drains_during_idle_polling(access, speed, expired):
+    hub = SlowHub(speed)
 
     async def scenario(session):
         worker = asyncio.create_task(hub.work())
@@ -1874,7 +1875,7 @@ def test_slow_subscription_drains_during_idle_polling(access):
         await hub.verify_delivery()
         worker.cancel()
 
-    simulate(hub, scenario, known=True, access=access)
+    simulate(hub, scenario, known=True, access=access, errors=[SILENCE_ERROR] * expired)
 
 
 def test_a_slow_hub_confirms_every_change_and_loses_no_message():
@@ -2520,7 +2521,8 @@ def test_a_delayed_settings_report_does_not_strand_the_first_timer_check(behind,
 @pytest.mark.parametrize(
     ("release", "prompt"), [(4, False), (5, False), (5, True), (6, True), (None, False)]
 )
-def test_timer_cancel_after_a_poll_crosses_the_retry(release, prompt):
+@pytest.mark.parametrize("established", [False, True])
+def test_timer_cancel_after_a_poll_crosses_the_retry(release, prompt, established):
     # A previous check took three questions. The next one had no speed
     # estimate. Two quick reads left the second unanswered at the retry.
     # The first capability report came after the check, following two more
@@ -2529,6 +2531,8 @@ def test_timer_cancel_after_a_poll_crosses_the_retry(release, prompt):
     hub.timers[0] = (ACTIVE, 420000, 0)
 
     async def scenario(session):
+        if established:
+            await asyncio.sleep(12)  # Include an answered poll after subscription.
         loop = asyncio.get_running_loop()
         start = loop.time()
         sent = []
@@ -2556,6 +2560,13 @@ def test_timer_cancel_after_a_poll_crosses_the_retry(release, prompt):
         if release is None:
             loop.call_later(30.45, answer)
 
+        # Without post-subscription evidence, five or six writes could overrun
+        # a slow receiver which is still working on the first question.
+        if not established and prompt:
+            await refused(session.controls.async_cancel_timer(0), "not_taking_requests")
+            assert not hub.commands and len(sent) <= 4
+            assert loop.time() - start == 25
+            return
         if release is not None:
             await session.controls.async_cancel_timer(0)
             assert len(answers) == 1 and answers[0] < 25
@@ -2682,12 +2693,12 @@ def test_delayed_first_report_still_allows_settings_after_version_negotiation():
 
     async def scenario(session):
         await asyncio.sleep(60)
-        assert session._reporting_since < 11
+        assert session._reporting_since < 22
         await session.controls.async_set_display_name("Patio")
         assert kinds(hub) == [9]
         assert session.controls.confirmed_changes == 1
 
-    simulate(hub, scenario, known=True, **GRILL)
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR], **GRILL)
 
 
 @pytest.mark.parametrize("behind", range(6))
@@ -2697,7 +2708,7 @@ def test_a_hub_that_holds_messages_confirms_every_change(behind):
     async def scenario(session):
         controls = session.controls
         await asyncio.sleep(60)
-        assert session._reporting_since < 11
+        assert session._reporting_since < 11 + 10 * max(0, behind - 3)
         loop = asyncio.get_running_loop()
         check = session.async_takes_requests
         checks = []
@@ -2725,15 +2736,17 @@ def test_a_hub_that_holds_messages_confirms_every_change(behind):
         assert len(checks) == 6 and max(checks) < 10
         assert (controls.unconfirmed_changes, controls.unsent_changes) == (0, 0)
 
-    simulate(hub, scenario, known=True)
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * max(0, behind - 3))
 
 
-@pytest.mark.parametrize("unmeasured", [False, True])
+@pytest.mark.parametrize("history", ["none", "startup", "established"])
 @pytest.mark.parametrize("reply", ["prompt", "late", "other", "malformed"])
-def test_extra_reads_are_bounded_and_never_authorize_a_command(reply, unmeasured):
+def test_extra_reads_are_bounded_and_never_authorize_a_command(reply, history):
     hub = SimulatedHub()
 
     async def scenario(session):
+        if history == "established":
+            await asyncio.sleep(10)
         loop = asyncio.get_running_loop()
         start = loop.time()
         sent = []
@@ -2748,7 +2761,7 @@ def test_extra_reads_are_bounded_and_never_authorize_a_command(reply, unmeasured
                 loop.call_later(0.5 if reply == "prompt" else 0.51, hub.report)
 
         hub.send = send
-        if unmeasured:
+        if history == "none":
             session._answer_delays.clear()
         # Keep the regular ten-second late-report poll out of the measurement.
         for after in (8.75, 17.75):
@@ -2758,7 +2771,11 @@ def test_extra_reads_are_bounded_and_never_authorize_a_command(reply, unmeasured
         assert [at for at, kind in sent if kind == 0x0E] == [0, 10, 20]
         assert {kind for _, kind in sent} <= {0x05, 0x0E}
         # Without an answer to judge by, only the ordinary questions go out.
-        times = [5, 6, 7, 8, 9] if reply == "prompt" and not unmeasured else []
+        times = (
+            {"none": [], "startup": [5], "established": [5, 6, 7, 8, 9]}[history]
+            if reply == "prompt"
+            else []
+        )
         assert [at for at, kind in sent if kind == 0x05] == times
 
     simulate(hub, scenario, known=True)
@@ -4401,3 +4418,109 @@ def test_a_late_answer_near_another_read_cannot_fill_a_slow_inbox(delay, interva
             worker.cancel()
 
     simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    ("speed", "expired"),
+    [(3, 0), (4.4, 0), (7, 0), (8, 0), (9, 0), (9.5, 0), (9.6, 0), (10.2, 1), (11, 1), (16, 21)],
+)
+def test_a_lost_settings_poll_cannot_be_starved_by_cook_reads(speed, expired):
+    hub = SlowHub(speed)
+    sent = []
+    send = hub.send
+
+    async def drop_one(data):
+        if socket.decode_routed_message(data).type_value == 0x07:
+            sent.append(asyncio.get_running_loop().time())
+            if len(sent) == 4:
+                return
+        await send(data)
+
+    hub.send = drop_one
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(600)
+        assert len(sent) >= 6
+        # Even with a capability retry, one settings request every four turns.
+        assert (
+            max(b - a for a, b in pairwise(sent[2:]))
+            <= 4 * max(speed + 0.5, socket.STATUS_INTERVAL) + 0.1
+        )
+        assert hub.reads.count(0x07) >= len(sent) - 4
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * expired)
+
+
+@pytest.mark.parametrize(
+    ("delay", "lost_question", "probe"),
+    [(4, True, False), (7, True, False), (8, False, False), (11, False, True), (16, False, True)],
+)
+@pytest.mark.parametrize("settle", [0, 60])
+def test_a_prompt_push_after_each_read_does_not_overflow_a_slow_inbox(
+    delay, lost_question, probe, settle
+):
+    hub = SlowHub(delay)
+    hub.reports_stored_plan = False
+    hub.send = lambda raw: SimulatedHub.send(hub, raw)
+
+    async def scenario(session):
+        await asyncio.sleep(settle)
+        loop = asyncio.get_running_loop()
+        attempts = 0
+
+        def settings():
+            hub.push(0x83, tlv(4, hub.cloud) + tlv(17, hub.power))
+
+        async def send(data):
+            nonlocal attempts
+            attempts += 1
+            kind = socket.decode_routed_message(data).type_value
+            if attempts == 1 and lost_question:
+                assert kind == 0x0E
+                return
+            await SlowHub.send(hub, data)
+            if kind in READS and attempts > 1:
+                loop.call_later(0.08, hub.report)
+                loop.call_later(0.08, settings)
+
+        hub.send = send
+        loop.call_later(7.1, settings)
+        loop.call_later(7.16, hub.report)
+        worker = asyncio.create_task(hub.work())
+        try:
+            if delay == 16:
+                await refused(session.controls.async_set_probe_target(0, 60), "not_confirmed")
+            elif probe:
+                await session.controls.async_set_probe_target(0, 60)
+                await session.controls.async_clear_probe_target(0)
+            else:
+                await session.controls.async_start_timer(0, 7)
+                await session.controls.async_cancel_timer(0)
+
+            await hub.verify_delivery()
+        finally:
+            worker.cancel()
+        assert kinds(hub) == ([4, 1] if delay == 16 else [4, 1, 1] if probe else [2, 2])
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("speed", [9, 10, 10.2, 16])
+def test_idle_polls_share_capacity_when_a_fast_receiver_slows_down(speed):
+    hub = SlowHub(0.1)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(60)
+        before = len(hub.reads)
+        hub.delay = speed
+        await asyncio.sleep(600)
+        assert hub.reads[before:].count(0x07) >= 6
+        assert hub.reads[before:].count(0x05) >= 6
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * (19 if speed == 16 else 0))

@@ -196,6 +196,32 @@ def encode_routed_message(
     return routing + transport + appliance
 
 
+@dataclass(slots=True)
+class _ReadPacing:
+    """Traffic history for one connection. Never used to authorize a command."""
+
+    interval: float
+    paired_push: bool = False
+    measuring: bool = False
+    received_at_send: int = 0
+    subscribed_at: float = -math.inf
+    last_poll: int = 0x07
+    last_auxiliary: int = 0x07
+    late_cook: bool = False
+    late_answer: bool = False
+    ambiguous_start: bool = False
+    congested: bool = False
+    draining: bool = False
+    checking_recovery: bool = False
+
+    def resume(self) -> None:
+        """Release backpressure after a timely reply to a fresh question."""
+        self.measuring = False
+        self.interval = STATUS_INTERVAL
+        self.late_cook = self.late_answer = self.ambiguous_start = False
+        self.congested = self.draining = self.checking_recovery = False
+
+
 class WeberCloudSession:
     """Own one asynchronous companion WebSocket for a config entry."""
 
@@ -258,6 +284,7 @@ class WeberCloudSession:
         self.sent_requests = 0
         # When a cook report last arrived or was last asked for.
         self._cook_activity_at = 0.0
+        self._pacing = _ReadPacing(STATUS_INTERVAL)
         self._last_report_at: float | None = None
         self._reads_rejected = False
         # Whether this device is known to answer a capability read over the cloud.
@@ -546,6 +573,12 @@ class WeberCloudSession:
         # A refusal during a change would end it, so only ask what the change needs.
         changing = self.controls.changing
         wanted = self.controls.confirming_probe
+        if (
+            not changing
+            and self._pacing.draining
+            and asyncio.get_running_loop().time() - self._last_send_at < ANSWER_MATCH_WINDOW
+        ):
+            return
         if changing and wanted is None:
             return
         slot = self._probe_targets.next_read(time.monotonic(), first_only=changing, slot=wanted)
@@ -608,7 +641,18 @@ class WeberCloudSession:
     def _note_answer(self, kind: int, received_at: float) -> None:
         """Remember how long after our last message an answer we were waiting for came."""
 
-        if self._unanswered.pop(kind, None) is not None:
+        if (sent := self._unanswered.pop(kind, None)) is not None:
+            self._pacing.late_answer = (
+                not self.controls.changing
+                and received_at - sent > ANSWER_TIMEOUT
+                and received_at - self._last_send_at > PROMPT_REPORT
+            )
+            if (
+                received_at - sent <= PROMPT_REPORT
+                and self._answers_promptly
+                and not self.controls.changing
+            ):
+                self._pacing.resume()
             self._answer_delays.append(received_at - self._last_send_at)
             self._uneven_replies = False
             self._pushed_reports = 0
@@ -629,9 +673,17 @@ class WeberCloudSession:
         )
 
     @property
+    def _startup_samples_only(self) -> bool:
+        # The subscription itself can supply two answers before the first
+        # regular poll. Cook pushes alone cannot establish a service rate.
+        return len(self._answer_delays) <= 2
+
+    @property
     def _slow_receiver(self) -> bool:
-        return sum(delay > PROMPT_REPORT for delay in self._answer_delays) >= 2 or (
-            self._pushed_reports > 1 and not self._answers_promptly
+        return (
+            self._pacing.congested
+            or sum(delay > PROMPT_REPORT for delay in self._answer_delays) >= 2
+            or (self._pushed_reports > 1 and not self._answers_promptly)
         )
 
     @property
@@ -645,6 +697,28 @@ class WeberCloudSession:
             return ANSWER_TIMEOUT
         return 0.0
 
+    def _note_settings_timing(self, received_at: float) -> None:
+        """A cook report and settings together can be pushes after a single read."""
+
+        question = self._unanswered.get(0x0E)
+        prompt = 0 < received_at - self._last_send_at <= PROMPT_REPORT
+        paired = (
+            prompt
+            and self._last_report_at is not None
+            and self._last_report_at > self._last_send_at
+        )
+        unsolicited = self._extra_reads_left is not None and 0x07 not in self._unanswered
+        ambiguous = paired and (self._pacing.paired_push or self._last_send_at == question)
+        if unsolicited and (
+            not self._answers_promptly
+            or (question is not None and prompt and (self._startup_samples_only or ambiguous))
+        ):
+            self._pacing.congested = True
+            self._extra_read_at = math.inf
+        if paired:
+            self._pacing.paired_push = True
+        self._note_answer(0x07, received_at)
+
     def _note_cook_timing(self, received_at: float, asked_at: float | None) -> None:
         """Look for signs that reports the Hub sends by itself hide how slow it is.
 
@@ -652,6 +726,34 @@ class WeberCloudSession:
         takes long and disagrees with the latest awaited answer, a push may have hidden a slow read.
         """
 
+        if (
+            self._pacing.checking_recovery
+            and not self._pacing.paired_push
+            and asked_at is not None
+            and received_at - asked_at <= PROMPT_REPORT
+            and self._pacing.last_poll == 0x05
+            and self._answers_promptly
+        ):
+            self._pacing.resume()
+        if asked_at is not None and not self.controls.changing:
+            if self._pacing.measuring:
+                if received_at - asked_at <= PROMPT_REPORT:
+                    self._pacing.resume()
+                self._pacing.measuring = False
+                self._pacing.interval = min(
+                    2 * STATUS_INTERVAL, max(STATUS_INTERVAL, received_at - asked_at)
+                )
+            start = self._pacing.subscribed_at if self._reporting_since is None else asked_at
+            if (
+                (self._reporting_since is None or not self._answers_promptly)
+                and received_at - start > SLOW_READ_INTERVAL
+                and not 0 < received_at - self._last_send_at <= PROMPT_REPORT
+            ):
+                self._pacing.late_cook = True
+                if self._reporting_since is None:
+                    self._pacing.interval = min(
+                        2 * STATUS_INTERVAL, max(STATUS_INTERVAL, received_at - start)
+                    )
         if self._extra_reads_left is None:
             return
         if asked_at is None:
@@ -676,7 +778,13 @@ class WeberCloudSession:
         """Ask again soon if the Hub is behind and just reacted to our last message."""
 
         if (
-            not self._extra_reads_left
+            (
+                self._startup_samples_only
+                and self._extra_reads_left != MAX_EXTRA_READS
+                and 0x0E in self._unanswered
+            )
+            or self._pacing.congested
+            or not self._extra_reads_left
             or not self._answers_promptly
             or not 0 < received_at - self._last_send_at <= PROMPT_REPORT
         ):
@@ -706,6 +814,7 @@ class WeberCloudSession:
         connection = self._connection
         if connection is None:
             raise WeberCloudSocketError("The Hub is not connected.")
+        self._pacing.paired_push = False
         self._request_answered.clear()
         repeat = False
         with suppress(TimeoutError):
@@ -721,6 +830,14 @@ class WeberCloudSession:
                     )
                     if not repeat:
                         self._first_asked_at = self._last_send_at
+                        # Coalesce an imminent idle poll with this check. A later
+                        # regular poll can still bring out a held reply.
+                        if (
+                            self._extra_reads_left is not None
+                            and self._cook_activity_at + STATUS_INTERVAL
+                            <= self._last_send_at + EXTRA_READ_INTERVAL
+                        ):
+                            self._cook_activity_at = max(self._cook_activity_at, self._last_send_at)
                     repeat = True
                     # Leave room for a pending settings poll or a slow receiver.
                     # The outer request deadline and grill checks stay unchanged.
@@ -738,6 +855,17 @@ class WeberCloudSession:
         if self._connection is not connection:
             raise WeberCloudSocketError("The connection closed before the Hub answered.")
         if not self._request_answered.is_set():
+            if (
+                self._extra_reads_left is not None
+                and self._startup_samples_only
+                and self._pushed_reports
+            ):
+                self._pacing.late_cook = True
+                self._pacing.checking_recovery = (
+                    self._last_report_at is None
+                    or self._last_report_at < self._unanswered.get(0x0E, -math.inf)
+                )
+                self._pacing.interval = 2 * STATUS_INTERVAL
             self._answers_needed = ANSWERS_NEEDED
         return self._request_answered.is_set()
 
@@ -752,6 +880,26 @@ class WeberCloudSession:
         asked_at = self._unanswered.get(0x0E)
         if asked_at is None or now - asked_at > ANSWER_MATCH_WINDOW:
             return
+        if self._extra_reads_left is not None:
+            # A late answer after another send can leave work queued across
+            # command steps. Pace the reads without changing the check deadline.
+            if self._extra_reads_left < MAX_EXTRA_READS and now - self._last_send_at > LATE_ANSWER:
+                self._pacing.congested = True
+            self._pacing.draining = (
+                now - self._first_asked_at >= ANSWER_TIMEOUT
+                and now - self._last_send_at > PROMPT_REPORT
+                and (self._pacing.congested or self._startup_samples_only)
+            )
+            if self._pacing.draining:
+                self._pacing.checking_recovery = True
+                self._pacing.interval = min(2 * STATUS_INTERVAL, now - self._first_asked_at)
+                self._pacing.congested = True
+            elif (
+                self._last_send_at == self._first_asked_at
+                and not self._pushed_reports
+                and now - asked_at > PROMPT_REPORT
+            ):
+                self._pacing.congested = False
         self._note_answer(0x0E, now)
         self._request_answered.set()
         if self._extra_reads_left is not None:
@@ -777,6 +925,7 @@ class WeberCloudSession:
         self._extra_read_at = math.inf
         self._extra_reads_left = None
         self._answer_delays.clear()
+        self._pacing = _ReadPacing(STATUS_INTERVAL)
         self._hub_behind = self._uneven_replies = False
         self._last_send_at = -math.inf
 
@@ -813,6 +962,13 @@ class WeberCloudSession:
         now = asyncio.get_running_loop().time()
         asked_at = self._unanswered.get(type_value)
         waiting = self._extra_reads_left is not None
+        if (
+            waiting
+            and type_value == 0x05
+            and self._pacing.draining
+            and now - self._last_send_at < ANSWER_MATCH_WINDOW
+        ):
+            return
         if waiting and type_value == 0x05 and asked_at is None:
             # A report that came by itself doesn't show that a slow Hub is ready for more.
             if (
@@ -885,6 +1041,7 @@ class WeberCloudSession:
             and now - self._unanswered.get(type_value, now) > ANSWER_MATCH_WINDOW
         ):
             self._answers_needed = ANSWERS_NEEDED
+        self._pacing.received_at_send = self.received_messages
         self._unanswered[type_value] = now
         if type_value == 0x05:
             self._cook_activity_at = self._last_cook_request = now
@@ -896,7 +1053,20 @@ class WeberCloudSession:
         self._reads_rejected = False
         for type_value in SUBSCRIPTION_READS:
             await self._async_send(type_value, message_version=self.message_version)
+        if self._pacing.subscribed_at == -math.inf:
+            self._pacing.subscribed_at = self._last_send_at
         self._subscribed = True
+
+    @property
+    def _idle_backoff(self) -> bool:
+        return (
+            self._pacing.late_cook
+            or self._pacing.late_answer
+            or self._pacing.draining
+            or (not self._answer_delays and self._reporting_since is None)
+            or self._pacing.interval > STATUS_INTERVAL
+            or (self._slow_receiver and self._pacing.last_poll == 0x05)
+        )
 
     async def _async_send_status_read(self) -> None:
         """Ask for hub status, repeating the subscription after a version change."""
@@ -906,28 +1076,51 @@ class WeberCloudSession:
             await self._async_subscribe()
             return
         self._reads_rejected = False
-        # A late first cook report can precede both other subscription replies.
+        now = asyncio.get_running_loop().time()
+        # A missed cook poll may be the first sign of a sudden slowdown.
+        # Reserve one turn for all reads before a retry can erase its age.
         if (
-            self._last_report_at is not None
-            and self._last_report_at == self._reporting_since
-            and self._last_report_at - self._last_send_at > LATE_ANSWER
-            and not self._answer_delays
-            and asyncio.get_running_loop().time() - self._unanswered.get(0x07, -math.inf)
-            < ANSWER_MATCH_WINDOW
+            not self._idle_backoff
+            and self._reporting_since is not None
+            and self._answers_promptly
+            and not self._startup_samples_only
+            and self.received_messages == self._pacing.received_at_send
+            and now - self._unanswered.get(0x05, now) > SLOW_READ_INTERVAL
         ):
-            return
-        if (
-            self._slow_receiver
-            and (0x07 in self._unanswered or 0x05 in self._unanswered)
-            and self._last_send_at + ANSWER_TIMEOUT > asyncio.get_running_loop().time()
-        ):
-            return
-        await self._async_send(0x07, message_version=self.message_version)
-        if (
+            self._pacing.late_cook = True
+            self._pacing.measuring = True
+            self._pacing.interval = 2 * STATUS_INTERVAL
+        capabilities_due = (
             self.controls.access is not ControlAccess.READ_ONLY
             and (not self.capabilities_received or self._answers_needed or 0x0E in self._unanswered)
-            and (now := asyncio.get_running_loop().time()) >= self._capabilities_due_at
-        ):
+            and now >= self._capabilities_due_at
+        )
+        # Share a single send opportunity. Alternate cook and auxiliary reads,
+        # rotating settings and capability requests so neither can starve.
+        if self._idle_backoff:
+            if (
+                now < self._last_send_at + self._pacing.interval
+                and self._last_report_at is not None
+                and not (self._pacing.checking_recovery and self._pacing.last_poll != 0x05)
+            ):
+                return
+            if self._pacing.last_poll != 0x05:
+                self._pacing.last_poll = 0x05
+                await self._async_send_cook_read()
+                return
+            if not capabilities_due or self._pacing.last_auxiliary != 0x07:
+                self._pacing.last_poll = self._pacing.last_auxiliary = 0x07
+                await self._async_send(0x07, message_version=self.message_version)
+                return
+            self._pacing.last_poll = self._pacing.last_auxiliary = 0x0E
+        else:
+            pending_since = max(
+                self._unanswered.get(0x07, -math.inf), self._unanswered.get(0x05, -math.inf)
+            )
+            if self._slow_receiver and now - pending_since < ANSWER_TIMEOUT:
+                return
+            await self._async_send(0x07, message_version=self.message_version)
+        if capabilities_due:
             # Optional controls stay missing without this answer, so keep asking.
             self._capabilities_due_at = now + self._capabilities_retry
             self._capabilities_retry = min(2 * self._capabilities_retry, MAX_CAPABILITIES_RETRY)
@@ -1080,6 +1273,14 @@ class WeberCloudSession:
                 self._end_receive_window()
                 continue
             if message.type_value == CAPABILITIES_RESPONSE:
+                if (
+                    self._pacing.ambiguous_start
+                    and 0 < received_at - self._last_send_at <= PROMPT_REPORT
+                    and self._reporting_since is not None
+                    and self._last_send_at > self._reporting_since
+                ):
+                    self._pacing.late_cook = self._pacing.ambiguous_start = False
+                    self._pacing.interval = STATUS_INTERVAL
                 self._receive_answer()
                 # A damaged answer grants nothing, so ask again.
                 self.capabilities_received = -1 not in parse_tlv(message.payload)
@@ -1095,7 +1296,7 @@ class WeberCloudSession:
                 )
                 continue
             if message.type_value == 0x83:
-                self._note_answer(0x07, received_at)
+                self._note_settings_timing(received_at)
                 fields = parse_tlv(message.payload)
                 if -1 in fields:
                     self.ignored_messages += 1
@@ -1184,6 +1385,8 @@ class WeberCloudSession:
                 elif (self._hub_away or self._hub_silent) and connections["cloud"] == "connected":
                     # The hub is back. Ask now instead of at the next read.
                     self._hub_away = self._hub_silent = False
+                    if self._pacing.late_cook or self._pacing.interval > STATUS_INTERVAL:
+                        continue
                     self.cook_only_retries += 1
                     await self._async_send(0x05, message_version=self.message_version)
                 continue
@@ -1477,6 +1680,9 @@ class WeberCloudSession:
                     return
                 next_read = loop.time() + STATUS_INTERVAL
                 await self._async_send_reads(self._async_send_status_read)
+                if self._idle_backoff:
+                    next_read = max(next_read, self._last_send_at + self._pacing.interval)
+            shared_poll = not self.controls.changing and self._idle_backoff
             # Outside a change, ask for cook reports only when one is late.
             if (
                 self._extra_reads_left is not None
@@ -1484,12 +1690,24 @@ class WeberCloudSession:
                 and (0x0E in self._unanswered or self._pushed_reports)
             ):
                 self._cook_activity_at = max(self._cook_activity_at, self._last_send_at)
-            if loop.time() >= min(self._extra_read_at, self._cook_activity_at + STATUS_INTERVAL):
+            if self._pacing.draining and (
+                not self.controls.changing or self._extra_reads_left is not None
+            ):
+                self._cook_activity_at = max(
+                    self._cook_activity_at,
+                    self._last_send_at + ANSWER_MATCH_WINDOW - STATUS_INTERVAL,
+                )
+            if not shared_poll and loop.time() >= min(
+                self._extra_read_at, self._cook_activity_at + STATUS_INTERVAL
+            ):
                 if self._extra_reads_left and loop.time() >= self._extra_read_at:
                     self._extra_reads_left -= 1
                 await self._async_send_reads(self._async_send_cook_read)
             deadline = min(
-                next_read, silent_at, self._cook_activity_at + STATUS_INTERVAL, self._extra_read_at
+                next_read,
+                silent_at,
+                math.inf if shared_poll else self._cook_activity_at + STATUS_INTERVAL,
+                self._extra_read_at,
             )
             try:
                 status = await self._async_receive_until(connection, deadline)
@@ -1497,6 +1715,23 @@ class WeberCloudSession:
                 self._report_failure(exc, error_callback)
                 continue
             if status is not None:
+                # A first reply just after a retry could belong to the original
+                # subscription. Offset the next poll to break that coincidence.
+                if (
+                    self._last_report_at == self._reporting_since
+                    and STATUS_INTERVAL
+                    <= self._last_send_at - self._pacing.subscribed_at
+                    < 2 * STATUS_INTERVAL
+                    and not self._pacing.late_cook
+                ):
+                    self._pacing.late_cook = self._pacing.ambiguous_start = True
+                    next_read = loop.time() + STATUS_INTERVAL + EXTRA_READ_INTERVAL
+                elif (
+                    self._last_report_at == self._reporting_since
+                    and not self._idle_backoff
+                    and self._last_send_at - self._pacing.subscribed_at >= STATUS_INTERVAL
+                ):
+                    next_read = loop.time()
                 silent_at = loop.time() + HUB_SILENCE_LIMIT
                 self.error_kind = "connection"
                 try:

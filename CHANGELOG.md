@@ -11,6 +11,8 @@ Grill and burner controls have still never been tried on a real grill. Stay besi
 - On 3.4.0b11, Home Assistant refused one probe target and three clears while the Hub was still
   sending readings. A Hub can hold back its answers until it gets another message. When that
   happens, Home Assistant now asks for its status a few more times, about a second apart.
+- On a slow Hub, cook reads could crowd out settings polls. Home Assistant now shares
+  the available read time between them so a missed settings update gets another turn.
 - Replacing a probe target could work on the Hub while Home Assistant said it had failed. It now
   keeps asking until the new target shows up or the time runs out. Waiting for the Hub to store the
   target no longer uses up the time for checking it.
@@ -21,6 +23,9 @@ Grill and burner controls have still never been tried on a real grill. Stay besi
 
 - Home Assistant leaves a quarter of a second between messages, because two sent together could
   leave the Hub further behind. It also asks for everything once on connecting, instead of twice.
+- The first reading may take longer on a Hub that starts several replies behind.
+  A change requested immediately after connection can still be refused while Home
+  Assistant learns how quickly the Hub answers.
 - Before a setting or light change, the device has 13 seconds to answer before Home Assistant asks
   again, instead of 10.
 
