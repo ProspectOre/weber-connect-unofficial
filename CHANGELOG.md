@@ -26,8 +26,8 @@ Grill and burner controls have still never been tried on a real grill. Stay besi
 - The first reading may take longer on a Hub that starts several replies behind.
   A change requested immediately after connection can still be refused while Home
   Assistant learns how quickly the Hub answers.
-- Before a setting or light change, the device has 13 seconds to answer before Home Assistant asks
-  again, instead of 10.
+- Home Assistant waits 13 seconds before repeating a settings read before a setting change or
+  after a setting or light change. The cook check before a light change still uses 10 seconds.
 
 The device still has 25 seconds to show that it takes commands. No command is sent twice. The checks
 before changing the grill temperature or a burner, or shutting down, are unchanged.
