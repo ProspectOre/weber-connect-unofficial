@@ -201,6 +201,7 @@ class _ReadPacing:
     """Traffic history for one connection. Never used to authorize a command."""
 
     interval: float
+    fallback_interval: float = 0.0
     paired_push: bool = False
     measuring: bool = False
     received_at_send: int = 0
@@ -218,6 +219,7 @@ class _ReadPacing:
         """Release backpressure after a timely reply to a fresh question."""
         self.measuring = False
         self.interval = STATUS_INTERVAL
+        self.fallback_interval = 0.0
         self.late_cook = self.late_answer = self.ambiguous_start = False
         self.congested = self.draining = self.checking_recovery = False
 
@@ -642,6 +644,20 @@ class WeberCloudSession:
         """Remember how long after our last message an answer we were waiting for came."""
 
         if (sent := self._unanswered.pop(kind, None)) is not None:
+            # A receiver can sustain the normal shared schedule long before
+            # its replies are fast enough to justify additional reads.
+            if (
+                not self.controls.changing
+                and self._pacing.interval > STATUS_INTERVAL
+                and self._last_report_at is not None
+                and 0 < self._last_report_at - self._last_cook_request <= SLOW_READ_INTERVAL
+                and 0x05 not in self._unanswered
+                and 0x07 not in self._unanswered
+                and sent == self._last_send_at
+                and received_at - sent <= SLOW_READ_INTERVAL
+            ):
+                self._pacing.fallback_interval = self._pacing.interval
+                self._pacing.interval = STATUS_INTERVAL
             self._pacing.late_answer = (
                 not self.controls.changing
                 and received_at - sent > ANSWER_TIMEOUT
@@ -1098,6 +1114,11 @@ class WeberCloudSession:
         # Share a single send opportunity. Alternate cook and auxiliary reads,
         # rotating settings and capability requests so neither can starve.
         if self._idle_backoff:
+            # A delayed pair can look prompt by coincidence. Keep the prior
+            # interval available if the receiver misses a turn.
+            if self._pacing.fallback_interval and self._pacing.last_poll in self._unanswered:
+                self._pacing.interval = self._pacing.fallback_interval
+                self._pacing.fallback_interval = 0.0
             if (
                 now < self._last_send_at + self._pacing.interval
                 and self._last_report_at is not None
@@ -1681,7 +1702,7 @@ class WeberCloudSession:
                 next_read = loop.time() + STATUS_INTERVAL
                 await self._async_send_reads(self._async_send_status_read)
                 if self._idle_backoff:
-                    next_read = max(next_read, self._last_send_at + self._pacing.interval)
+                    next_read = self._last_send_at + self._pacing.interval
             shared_poll = not self.controls.changing and self._idle_backoff
             # Outside a change, ask for cook reports only when one is late.
             if (

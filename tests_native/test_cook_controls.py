@@ -1862,7 +1862,7 @@ class SlowHub(SimulatedHub):
 
 
 @pytest.mark.parametrize("access", [ControlAccess.CONTROLS, ControlAccess.READ_ONLY])
-@pytest.mark.parametrize(("speed", "expired"), [(7, 0), (9.5, 0), (9.6, 0), (10.2, 1)])
+@pytest.mark.parametrize(("speed", "expired"), [(7, 0), (9.5, 0), (9.6, 0), (10.2, 1), (12, 1)])
 def test_slow_subscription_drains_during_idle_polling(access, speed, expired):
     hub = SlowHub(speed)
 
@@ -4524,3 +4524,34 @@ def test_idle_polls_share_capacity_when_a_fast_receiver_slows_down(speed):
         worker.cancel()
 
     simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * (19 if speed == 16 else 0))
+
+
+@pytest.mark.parametrize("delay", [0.8, 1, 2, 4])
+def test_recovered_receiver_keeps_readings_fresh_after_a_stall(delay):
+    hub = SlowHub(19.5)
+    answered = []
+    process = hub.process
+
+    def record(data):
+        process(data)
+        if socket.decode_routed_message(data).type_value == 0x05:
+            answered.append(asyncio.get_running_loop().time())
+
+    hub.process = record
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(120)
+        hub.delay = delay
+        # Let queued work finish. Check freshness independently of warnings
+        # already emitted while the device really was stalled.
+        await asyncio.sleep(70)
+        answered.clear()
+        await asyncio.sleep(240)
+        assert len(answered) >= 10
+        assert max(b - a for a, b in pairwise(answered)) < socket.CLOUD_READING_MAX_AGE
+        assert session.cook_commands_ready
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * 5)
