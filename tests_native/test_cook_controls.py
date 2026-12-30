@@ -1824,9 +1824,12 @@ class SlowHub(SimulatedHub):
         self.delay = delay
         self.inbox: asyncio.Queue[bytes] = asyncio.Queue(maxsize=3)
         self.dropped: list[int] = []
+        self.issued: list[bytes] = []
+        self.processed: list[bytes] = []
 
     async def send(self, data: bytes) -> None:
         try:
+            self.issued.append(data)
             self.inbox.put_nowait(data)
         except asyncio.QueueFull:
             self.dropped.append(socket.decode_routed_message(data).type_value)
@@ -1848,6 +1851,30 @@ class SlowHub(SimulatedHub):
             quick = quick_status and socket.decode_routed_message(data).type_value in (0x07, 0x0E)
             await asyncio.sleep(0.2 if quick else self.delay)
             await super().send(data)
+            self.processed.append(data)
+
+    async def verify_delivery(self):
+        """Allow one in-flight message and a full inbox to finish, including trailing reads."""
+        sent = self.issued.copy()
+        await asyncio.sleep((1 + self.inbox.maxsize) * self.delay + 0.1)
+        assert sent and self.processed[: len(sent)] == sent
+        assert not self.dropped
+
+
+@pytest.mark.parametrize("access", [ControlAccess.CONTROLS, ControlAccess.READ_ONLY])
+def test_slow_subscription_drains_during_idle_polling(access):
+    hub = SlowHub(7)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(900)
+        assert session.cook_commands_ready
+        assert hub.reads.count(0x07) > 1
+        assert not hub.commands
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, known=True, access=access)
 
 
 def test_a_slow_hub_confirms_every_change_and_loses_no_message():
@@ -1872,7 +1899,7 @@ def test_a_slow_hub_confirms_every_change_and_loses_no_message():
         reads = len(hub.reads)
         await asyncio.sleep(60)
         assert 0x07 in hub.reads[reads:]  # Normal reading goes on afterwards.
-        assert not hub.dropped
+        await hub.verify_delivery()
         worker.cancel()
 
     simulate(hub, scenario)
@@ -1907,7 +1934,7 @@ def test_one_lost_settings_read_still_gets_a_retry_before_the_deadline(delay, st
         assert 10 <= reads[1] - reads[0] < 20
         assert kinds(hub) == [0x09]
         assert hub.settings[7] == b"Patio"
-        assert not hub.dropped
+        await hub.verify_delivery()
         worker.cancel()
 
     simulate(hub, scenario, known=True)
@@ -2041,7 +2068,7 @@ def check_slow_changes(slowdown, push_interval, first_push, delay, probe, *, sta
             await session.controls.async_cancel_timer(0)
             assert kinds(hub) == [0x02, 0x02]
         assert session.controls.confirmed_changes == 2
-        assert not hub.dropped
+        await hub.verify_delivery()
         worker.cancel()
 
     simulate(hub, scenario, known=True)
@@ -4264,5 +4291,113 @@ def test_a_lost_question_does_not_strand_a_replacement_behind_held_messages(behi
         assert hub.probes[0]["state"] == ACTIVE
         assert session.controls.confirmed_changes == 3
         assert session.controls.unconfirmed_changes == 0
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    ("slowdown", "push_interval", "first_push", "delay", "probe", "start"),
+    [
+        ("steady", 0.5, 0.05, 4, True, 12),
+        ("steady", 0.5, 0.6, 4.4, False, 12),
+        ("steady", 8.63, 0.86, 3.87, False, 40.47),
+        ("steady", 0.65, 0.15, 3, True, 53),
+        ("steady", 2, 1, 4, True, 60),
+        ("steady", 0.65, 0.15, 4, True, 63),
+        ("steady", 0.5, 0.05, 5, True, 65),
+        ("quick status", 0.79, 1.58, 3.97, True, 91.67),
+    ],
+)
+def test_slow_hub_does_not_overflow_when_a_change_overlaps_polling(
+    slowdown, push_interval, first_push, delay, probe, start
+):
+    # A previous poll can answer right after the check starts. A repeated
+    # question can also get a quick answer that belongs to the first attempt.
+    check_slow_changes(slowdown, push_interval, first_push, delay, probe, start=start)
+
+
+@pytest.mark.parametrize(
+    ("delay", "interval", "offset"), [(4.8, 1, 0.6), (5, 1, 0.15), (5, 5, 0.15)]
+)
+def test_a_slow_hub_has_room_for_each_step_of_a_replacement(delay, interval, offset):
+    hub = SlowHub(delay)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(60)
+        hub.push_reports(interval, offset)
+        await session.controls.async_set_probe_target(0, 60)
+        await session.controls.async_set_probe_target(0, 61)
+        assert kinds(hub) == [0x04, 0x01, 0x01, 0x04, 0x01]
+        assert session.controls.confirmed_changes == 3
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    ("speed", "wait", "push", "offset"),
+    [
+        (5, 0, 0.5, 0.08),  # Continuous unsolicited reports.
+        (4, 11, 0.5, 0.08),  # A regular poll still ahead of the question.
+        (4.424, 6.114, 11.53, 0.32),  # A slow answer just after an unrelated poll.
+        (6, 0, 9.9, 0.07),  # A slow answer just after an extra read.
+        (7, 11, 0.5, 0.07),  # A push can hide a queued read across command steps.
+    ],
+)
+def test_a_retried_check_cannot_flood_a_slow_receiver(speed, wait, push, offset):
+    hub = SlowHub(0.1)
+    hub.probes[0].update(state=ACTIVE, plan=3)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(60)
+        await clear_after_three_questions(hub, session)
+        hub.delay = speed
+        hub.push_reports(push, offset)
+        await asyncio.sleep(wait)
+        await session.controls.async_set_probe_target(0, 82.8)
+        await session.controls.async_clear_probe_target(0)
+        assert session.controls.confirmed_changes == 3
+        assert kinds(hub) == [0x01, 0x04, 0x01, 0x01]
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    ("delay", "interval", "offset", "start"),
+    [
+        (4.2, 5, 2.7, 7.6),  # A push while a settings poll is queued.
+        (3.8, 11.8, 1.6, 4.9),  # An answer near a routine poll.
+        (6.8, 2.8, 0.4, 3.1),  # Independent pushes around a paced read.
+        (7.9, 2.8, 3, 2.9),  # An apparently quick second reply.
+        (8.5, 11.2, 2.1, 25.3),  # Several polls before the command.
+    ],
+)
+def test_a_late_answer_near_another_read_cannot_fill_a_slow_inbox(delay, interval, offset, start):
+    # The Hub slows down after connection. Pushes continue while it works
+    # through settings, capabilities and a plan that is never reported ready.
+    hub = SlowHub(delay)
+    hub.reports_stored_plan = False
+    queued_send = hub.send
+    hub.send = lambda data: SimulatedHub.send(hub, data)
+
+    async def scenario(session):
+        await asyncio.sleep(25)
+        hub.send = queued_send
+        hub.push_reports(interval, offset)
+        worker = asyncio.create_task(hub.work())
+        try:
+            await asyncio.sleep(start)
+            await session.controls.async_set_probe_target(0, 60.6)
+            await session.controls.async_clear_probe_target(0)
+            assert session.controls.confirmed_changes == 2
+            assert kinds(hub) == [0x04, 0x01, 0x01]
+            await hub.verify_delivery()
+        finally:
+            worker.cancel()
 
     simulate(hub, scenario, known=True)

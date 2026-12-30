@@ -278,6 +278,7 @@ class WeberCloudSession:
         # Whether this change's check was answered only after a later message.
         self._hub_behind = False
         self._last_cook_request = -math.inf
+        self._independent_reports = 0
         self._request_answered = asyncio.Event()
         self.capabilities_received: bool
         self._capabilities_due_at: float
@@ -597,11 +598,12 @@ class WeberCloudSession:
             self._extra_read_at = math.inf
 
     def _start_read_wait(self) -> None:
-        """Give the next step its own budget and allow its first regular cook read."""
+        """Renew the step budget without forgetting a potentially queued read."""
 
+        if not self._slow_receiver and not self._uneven_replies:
+            self._last_cook_request = -math.inf
         self._pushed_reports = 0
         self._extra_reads_left = MAX_EXTRA_READS
-        self._last_cook_request = -math.inf
 
     def _note_answer(self, kind: int, received_at: float) -> None:
         """Remember how long after our last message an answer we were waiting for came."""
@@ -623,7 +625,13 @@ class WeberCloudSession:
         return (
             bool(delays)
             and statistics.median(delays) <= PROMPT_REPORT
-            and (self._hub_behind or delays[-1] <= LATE_ANSWER)
+            and max(delays) <= LATE_ANSWER
+        )
+
+    @property
+    def _slow_receiver(self) -> bool:
+        return sum(delay > PROMPT_REPORT for delay in self._answer_delays) >= 2 or (
+            self._pushed_reports > 1 and not self._answers_promptly
         )
 
     @property
@@ -631,7 +639,9 @@ class WeberCloudSession:
         """How long to leave a Hub that may be slow before the next cook read."""
 
         catching_up = self._hub_behind and self._answers_promptly
-        if not catching_up and (self._uneven_replies or self._pushed_reports > 1):
+        if not catching_up and (
+            self._slow_receiver or self._uneven_replies or self._pushed_reports > 1
+        ):
             return ANSWER_TIMEOUT
         return 0.0
 
@@ -646,10 +656,18 @@ class WeberCloudSession:
             return
         if asked_at is None:
             self._pushed_reports += 1
+            if received_at - self._last_send_at > PROMPT_REPORT:
+                self._independent_reports += 1
+                if self._independent_reports >= 2:
+                    self._extra_read_at = math.inf
         elif self._answer_delays:
             delay, answer_delay = received_at - asked_at, self._answer_delays[-1]
+            if delay > LATE_ANSWER:
+                self._hub_behind = False
+                self._uneven_replies = True
             if (
-                max(delay, answer_delay) > PLAN_READ_INTERVAL
+                PROMPT_REPORT < delay
+                and max(delay, answer_delay) > PLAN_READ_INTERVAL
                 and abs(delay - answer_delay) > PROMPT_REPORT
             ):
                 self._uneven_replies = True
@@ -682,6 +700,7 @@ class WeberCloudSession:
 
         # A previous change cannot establish that the Hub is behind now.
         self._hub_behind = self._uneven_replies = False
+        self._last_cook_request = -math.inf
         if not self._known_to_answer:
             return True
         connection = self._connection
@@ -703,8 +722,18 @@ class WeberCloudSession:
                     if not repeat:
                         self._first_asked_at = self._last_send_at
                     repeat = True
+                    # Leave room for a pending settings poll or a slow receiver.
+                    # The outer request deadline and grill checks stay unchanged.
+                    retry_after = ANSWER_TIMEOUT
+                    settings_age = self._last_send_at - self._unanswered.get(0x07, -math.inf)
+                    if (
+                        self._extra_reads_left is not None
+                        and self._answer_delays
+                        and (self._slow_receiver or settings_age < ANSWER_TIMEOUT)
+                    ):
+                        retry_after = ANSWER_MATCH_WINDOW
                     with suppress(TimeoutError):
-                        async with asyncio.timeout(ANSWER_TIMEOUT):
+                        async with asyncio.timeout(retry_after):
                             await self._request_answered.wait()
         if self._connection is not connection:
             raise WeberCloudSocketError("The connection closed before the Hub answered.")
@@ -786,6 +815,12 @@ class WeberCloudSession:
         waiting = self._extra_reads_left is not None
         if waiting and type_value == 0x05 and asked_at is None:
             # A report that came by itself doesn't show that a slow Hub is ready for more.
+            if (
+                self._slow_receiver
+                and now - self._last_send_at < ANSWER_TIMEOUT
+                and (self._pushed_reports or self._last_send_at > self._first_asked_at)
+            ):
+                return
             if now - self._last_cook_request < self._cook_read_interval:
                 return
         if asked_at is not None and now - asked_at < ANSWER_TIMEOUT:
@@ -833,6 +868,7 @@ class WeberCloudSession:
                 raise CommandNotSentError("The Hub is not connected.")
             self.controls.authorize_send(command)
         self._extra_read_at = math.inf
+        self._independent_reports = 0
         self._last_send_at = asyncio.get_running_loop().time()
         try:
             await connection.send(frame)
@@ -870,6 +906,22 @@ class WeberCloudSession:
             await self._async_subscribe()
             return
         self._reads_rejected = False
+        # A late first cook report can precede both other subscription replies.
+        if (
+            self._last_report_at is not None
+            and self._last_report_at == self._reporting_since
+            and self._last_report_at - self._last_send_at > LATE_ANSWER
+            and not self._answer_delays
+            and asyncio.get_running_loop().time() - self._unanswered.get(0x07, -math.inf)
+            < ANSWER_MATCH_WINDOW
+        ):
+            return
+        if (
+            self._slow_receiver
+            and (0x07 in self._unanswered or 0x05 in self._unanswered)
+            and self._last_send_at + ANSWER_TIMEOUT > asyncio.get_running_loop().time()
+        ):
+            return
         await self._async_send(0x07, message_version=self.message_version)
         if (
             self.controls.access is not ControlAccess.READ_ONLY
@@ -1426,6 +1478,12 @@ class WeberCloudSession:
                 next_read = loop.time() + STATUS_INTERVAL
                 await self._async_send_reads(self._async_send_status_read)
             # Outside a change, ask for cook reports only when one is late.
+            if (
+                self._extra_reads_left is not None
+                and self._slow_receiver
+                and (0x0E in self._unanswered or self._pushed_reports)
+            ):
+                self._cook_activity_at = max(self._cook_activity_at, self._last_send_at)
             if loop.time() >= min(self._extra_read_at, self._cook_activity_at + STATUS_INTERVAL):
                 if self._extra_reads_left and loop.time() >= self._extra_read_at:
                     self._extra_reads_left -= 1
