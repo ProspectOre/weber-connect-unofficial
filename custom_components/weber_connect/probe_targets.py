@@ -67,6 +67,12 @@ class ProbeTargets:
             0,
         )
 
+    @property
+    def has_sessions(self) -> bool:
+        """Whether the Hub reported a session whose target we can read."""
+
+        return bool(self._records)
+
     def clear(self) -> None:
         """Forget everything, because sessions may have changed unseen."""
 

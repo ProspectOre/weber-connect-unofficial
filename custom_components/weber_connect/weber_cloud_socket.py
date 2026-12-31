@@ -97,7 +97,7 @@ ANSWERS_NEEDED = 2
 # Two messages sent almost together often left a real Hub one more reply behind. Space reads,
 # and the probe, timer and setting commands that follow them, by this much.
 SEND_SPACING = 0.25
-# A Hub that is behind answers this soon after we send something else. A slow one doesn't.
+# A quick report after a send is consistent with an older reply being released.
 # Reports have no request ID, so this only paces reads. It never permits a command.
 PROMPT_REPORT = 0.5
 # Judge that by the median of this many recent answers. One can come late or by chance.
@@ -107,7 +107,7 @@ ANSWERS_REMEMBERED = 5
 LATE_ANSWER = 2.5
 # Leave a slow device time to answer a capability question before adding traffic.
 SLOW_READ_INTERVAL = 5.0
-# Each message to a Hub that is behind releases one older reply, so send reads this far apart.
+# Space extra reads in case each send releases an older reply.
 EXTRA_READ_INTERVAL = 1.0
 # Per step of a change. Recordings show a Hub up to about this many messages behind.
 MAX_EXTRA_READS = 5
@@ -210,6 +210,7 @@ class _ReadPacing:
     subscribed_at: float = -math.inf
     last_poll: int = 0x07
     last_auxiliary: int = 0x07
+    prefer_target: bool = False
     late_cook: bool = False
     late_answer: bool = False
     ambiguous_start: bool = False
@@ -578,13 +579,9 @@ class WeberCloudSession:
         changing = self.controls.changing
         wanted = self.controls.confirming_probe
         if not changing and not idle_turn:
-            # A push right after a settings retry says nothing about the
-            # original subscription. Measure from that subscription.
-            still_starting = (
-                not self._answer_delays
-                and 0x07 in self._unanswered
-                and asyncio.get_running_loop().time() - self._pacing.subscribed_at > PROMPT_REPORT
-            )
+            # An early push cannot prove that even one of the three
+            # subscription reads has left the queue.
+            still_starting = not self._answer_delays and 0x07 in self._unanswered
             if self._idle_backoff or still_starting:
                 return False
         if changing and wanted is None:
@@ -652,6 +649,17 @@ class WeberCloudSession:
         """Remember how long after our last message an answer we were waiting for came."""
 
         if (sent := self._unanswered.pop(kind, None)) is not None:
+            # A slow settings reply during a check is evidence of queued
+            # work even if the next capability reply appears prompt.
+            if (
+                kind == 0x07
+                and self._extra_reads_left is not None
+                and 0x0E in self._unanswered
+                and received_at - sent > LATE_ANSWER
+                and received_at - self._last_send_at > PROMPT_REPORT
+            ):
+                self._pacing.congested = True
+                self._extra_read_at = math.inf
             # A receiver can sustain the normal shared schedule long before
             # its replies are fast enough to justify additional reads.
             if (
@@ -687,6 +695,10 @@ class WeberCloudSession:
                 and not self.controls.changing
             ):
                 self._pacing.resume()
+            if not self._answer_delays and self._probe_targets.has_sessions:
+                # Revisit any probe reported before the first subscription answer.
+                self._target_read_due = True
+                self._end_receive_window()
             self._answer_delays.append(received_at - self._last_send_at)
             self._uneven_replies = False
             self._pushed_reports = 0
@@ -803,15 +815,17 @@ class WeberCloudSession:
                     self._extra_read_at = math.inf
         elif self._answer_delays:
             delay, answer_delay = received_at - asked_at, self._answer_delays[-1]
-            if delay > LATE_ANSWER:
-                self._hub_behind = False
-                self._uneven_replies = True
-            if (
+            # A quick capability answer does not imply that the Hub can
+            # service cook reads at the same rate. Stop following a burst
+            # when later cook replies contradict that timing.
+            if delay > LATE_ANSWER or (
                 PROMPT_REPORT < delay
-                and max(delay, answer_delay) > PLAN_READ_INTERVAL
+                and (not self._hub_behind or max(delay, answer_delay) > PLAN_READ_INTERVAL)
                 and abs(delay - answer_delay) > PROMPT_REPORT
             ):
                 self._uneven_replies = True
+                self._hub_behind = False
+                self._extra_read_at = math.inf
 
     def _plan_extra_read(self, received_at: float) -> None:
         """Ask again soon if the Hub is behind and just reacted to our last message."""
@@ -1011,7 +1025,14 @@ class WeberCloudSession:
         if waiting and type_value == 0x05 and asked_at is None:
             # A report that came by itself doesn't show that a slow Hub is ready for more.
             if (
-                self._slow_receiver
+                self._pushed_reports
+                and (self._pushed_reports > 1 or self._uneven_replies or self._slow_receiver)
+                and not self._hub_behind
+                and now - self._cook_activity_at < SLOW_READ_INTERVAL
+            ):
+                return
+            if (
+                (self._slow_receiver or self._uneven_replies)
                 and now - self._last_send_at < ANSWER_TIMEOUT
                 and (self._pushed_reports or self._last_send_at > self._first_asked_at)
             ):
@@ -1115,25 +1136,23 @@ class WeberCloudSession:
 
         if self._last_report_at is None or now - self._unanswered.get(0x07, now) < STATUS_INTERVAL:
             return
-        # The first cook report can be a push while both other subscription
-        # reads are queued. A prompt reply after a write can also be a held
-        # report, so don't infer a slow subscription from that alone.
-        uncertain_start = (
-            not self._answer_delays and self._last_report_at - self._last_send_at > PROMPT_REPORT
-        )
-        if (
-            not self._answer_delays
-            and not self._known_to_answer
-            and not capabilities_due
-            and now - self._pacing.subscribed_at < 2 * STATUS_INTERVAL
-        ):
-            # Allow the first settings retry on its own. Don't immediately
-            # stack another cook poll on it, or suppress an explicit wake.
-            if uncertain_start and now < self._cook_activity_at + STATUS_INTERVAL:
-                self._cook_activity_at = now
-            return
+        # A quick cook report on subscription may be an unrelated push.
+        # Keep one turn for the first retry without inferring a slow link.
+        startup = not self._answer_delays
+        prompt = self._last_report_at - self._last_send_at <= PROMPT_REPORT
+        if startup and now - self._pacing.subscribed_at < 2 * STATUS_INTERVAL:
+            if prompt and not self._idle_backoff:
+                self._pacing.late_cook = True
+                return
+            if not self._known_to_answer and not capabilities_due:
+                # Don't stack a cook poll on the settings retry. An
+                # explicit wake still asks for its already due cook read.
+                if now < self._cook_activity_at + STATUS_INTERVAL:
+                    self._cook_activity_at = now
+                return
         if now - self._pacing.pushed_at <= CLOUD_READING_MAX_AGE or (
-            uncertain_start
+            startup
+            and not prompt
             and (not self._idle_backoff or self._reporting_since != self._last_report_at)
         ):
             self._pacing.late_cook = True
@@ -1190,15 +1209,17 @@ class WeberCloudSession:
             # probes and repeated capability requests.
             if (
                 self._pacing.last_auxiliary == 0x07
-                and not capabilities_due
+                and (not capabilities_due or self._pacing.prefer_target)
                 and await self._async_read_next_target(idle_turn=True)
             ):
+                self._pacing.prefer_target = False
                 self._pacing.last_poll = self._pacing.last_auxiliary = PROGRAM_REQUEST
                 return
             if not capabilities_due or self._pacing.last_auxiliary != 0x07:
                 self._pacing.last_poll = self._pacing.last_auxiliary = 0x07
                 await self._async_send(0x07, message_version=self.message_version)
                 return
+            self._pacing.prefer_target = True
             self._pacing.last_poll = self._pacing.last_auxiliary = 0x0E
         else:
             pending_since = max(
@@ -1778,6 +1799,19 @@ class WeberCloudSession:
                 and (0x0E in self._unanswered or self._pushed_reports)
             ):
                 self._cook_activity_at = max(self._cook_activity_at, self._last_send_at)
+            # Leave room for pending settings and capability reads. Anchor
+            # the deferral to a real report so retries cannot keep moving it.
+            if (
+                self._extra_reads_left is not None
+                and (
+                    self._unanswered.get(0x07) == self._last_send_at
+                    or (self._slow_receiver and 0x0E in self._unanswered)
+                )
+                and self._last_report_at is not None
+            ):
+                self._cook_activity_at = max(
+                    self._cook_activity_at, self._last_report_at + SLOW_READ_INTERVAL
+                )
             if self._pacing.draining and (
                 not self.controls.changing or self._extra_reads_left is not None
             ):

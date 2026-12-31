@@ -2049,6 +2049,9 @@ def check_slow_changes(slowdown, push_interval, first_push, delay, probe, *, sta
 
     async def scenario(session):
         worker = asyncio.create_task(hub.work(quick_status=slowdown == "quick status"))
+        if slowdown == "during poll":
+            # The last settings read starts half a second before the change.
+            asyncio.get_running_loop().call_later(start - 0.6, setattr, hub, "delay", delay)
         await asyncio.sleep(start)
         # Count losses from connection onward. Some devices slow down just
         # as the change begins.
@@ -4457,6 +4460,53 @@ def test_cook_pushes_cannot_hide_a_stalled_settings_poll(delay, push, offset, sl
 @pytest.mark.parametrize(
     ("delay", "push", "access"),
     [
+        (7, (1, 0.05), ControlAccess.CONTROLS),
+        (16, (10, 0.5), ControlAccess.CONTROLS),
+        (10, (10, 0.55), ControlAccess.READ_ONLY),
+    ],
+)
+def test_probe_report_during_subscription_does_not_overfill_the_inbox(delay, push, access):
+    hub = SlowHub(delay)
+    hub.probes[0].update(state=ACTIVE, plan=1)
+    send = hub.send
+
+    async def subscribe(data):
+        if not hub.issued:
+            # The first push arrives before the worker even starts.
+            hub.push_reports(*push)
+        await send(data)
+
+    hub.send = subscribe
+
+    async def scenario(session):
+        assert not hub.dropped
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(300)
+        assert 0x0B in hub.reads
+        assert hub.reads.count(0x07) >= 3
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, access=access, known=access is ControlAccess.CONTROLS)
+
+
+def test_prompt_subscription_answer_releases_a_deferred_probe_read():
+    hub = SlowHub(0.1)
+    hub.probes[0].update(state=ACTIVE, plan=1)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(2)
+        assert hub.reads == [0x05, 0x0E, 0x07, 0x0B]
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    ("delay", "push", "access"),
+    [
         (10, None, ControlAccess.CONTROLS),
         (12, (10, 1), ControlAccess.CONTROLS),
         (16, (10, 1), ControlAccess.CONTROLS),
@@ -4565,10 +4615,16 @@ def test_a_lost_question_does_not_strand_a_replacement_behind_held_messages(behi
         ("steady", 0.5, 0.6, 4.4, False, 12),
         ("steady", 8.63, 0.86, 3.87, False, 40.47),
         ("steady", 0.65, 0.15, 3, True, 53),
+        ("steady", 1.303, 0.863, 8.43, True, 35.838),
+        ("quick status", 0.649, 0.089, 7.34, True, 79.181),
         ("steady", 2, 1, 4, True, 60),
         ("steady", 0.65, 0.15, 4, True, 63),
         ("steady", 0.5, 0.05, 5, True, 65),
         ("quick status", 0.79, 1.58, 3.97, True, 91.67),
+        ("quick status", 1.2, 0.6, 3, True, 60),
+        ("quick status", 1.2, 0.78, 4.4, True, 60),
+        ("during poll", 2, 1.55, 3, True, 60),
+        ("during poll", 2.4, 1.55, 3, False, 60),
     ],
 )
 def test_slow_hub_does_not_overflow_when_a_change_overlaps_polling(
@@ -4577,6 +4633,33 @@ def test_slow_hub_does_not_overflow_when_a_change_overlaps_polling(
     # A previous poll can answer right after the check starts. A repeated
     # question can also get a quick answer that belongs to the first attempt.
     check_slow_changes(slowdown, push_interval, first_push, delay, probe, start=start)
+
+
+@pytest.mark.parametrize(
+    ("delay", "interval", "offset", "start", "slowdown"),
+    [
+        (7.98, 12.256, 0.352, 68.928, False),
+        (7.906, 10.229, 0.473, 71.954, False),
+        (6.615, 10.557, 1.186, 61.667, True),
+    ],
+)
+def test_settings_and_cook_polls_fit_around_two_changes(delay, interval, offset, start, slowdown):
+    hub = SlowHub(0.2 if slowdown else delay)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        if slowdown:
+            asyncio.get_running_loop().call_later(start - 1, setattr, hub, "delay", delay)
+        await asyncio.sleep(start)
+        hub.push_reports(interval, offset)
+        await session.controls.async_set_display_name("Patio")
+        await session.controls.async_set_display_name("Hub")
+        assert kinds(hub) == [0x09, 0x09]
+        assert session.controls.confirmed_changes == 2
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, known=True)
 
 
 @pytest.mark.parametrize(

@@ -335,13 +335,15 @@ def test_send_that_never_completes_replaces_the_socket() -> None:
     assert run.reports == [1, 41, 51]
 
 
-def test_wake_reads_at_once_on_the_same_socket() -> None:
+@pytest.mark.parametrize("when", [4, 10])
+def test_wake_reads_at_once_on_the_same_socket(when: int) -> None:
     async def wake(run: _Run) -> None:
-        await asyncio.sleep(4)
+        await asyncio.sleep(when)
         run.session.async_wake()
 
-    run = _simulate(5, [1], during=wake)
-    assert run.reads(0x07) == [4]
+    run = _simulate(when + 1, [1], during=wake)
+    assert run.reads(0x07) == [when]
+    assert run.reads(0x05) == [when]
     assert run.relay.connected_at == [0]
 
 

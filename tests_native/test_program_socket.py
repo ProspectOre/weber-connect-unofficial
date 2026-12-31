@@ -183,6 +183,7 @@ async def test_observed_manual_target_response_has_independent_controller_sequen
 async def test_run_consumes_program_and_session_changes_between_polls():
     connection = FakeConnection(
         [
+            message(0x88),  # An answered subscription makes room for a program read.
             message(0x80, active_probe()),
             message(0x86, program_frame(), sequence=869),
             message(0x80, active_probe()),

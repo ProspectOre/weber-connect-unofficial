@@ -18,6 +18,7 @@ from tests_native.test_program_socket import active_probe, message
 async def test_program_and_settings_publish_without_another_cook_report():
     connection = FakeConnection(
         [
+            message(0x88),  # Answer the subscription before the program request.
             message(0x80, active_probe()),
             message(0x86, program_frame()),
             message(0x83, tlv(6, b"\x01")),

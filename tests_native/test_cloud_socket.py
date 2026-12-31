@@ -1110,3 +1110,27 @@ async def test_subscription_pacing_and_unrecognized_frame_before_status() -> Non
     assert_telemetry_requests(connection)
     assert space.await_count == len(connection.sent)
     await session.async_close()
+
+
+@pytest.mark.asyncio
+async def test_two_pushed_reports_cannot_shorten_the_interval_between_cook_reads() -> None:
+    connection = FakeConnection([routed(0x80) for _ in range(3)])
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
+    session._connection = connection
+    session._answer_delays.extend([0.2] * 3)
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    async with session.extra_status_reads():
+        with patch.object(loop, "time", return_value=now) as clock:
+            await session.async_request_cook_report()
+            # First the expected answer, then two independent reports. By
+            # second eight even the last push is more than five seconds old.
+            for offset in (0.2, 1, 2):
+                clock.return_value = now + offset
+                await session._async_receive_status(connection)
+            clock.return_value = now + 8
+            await session.async_request_cook_report()
+            assert len(connection.sent) == 1
+            clock.return_value = now + 10
+            await session.async_request_cook_report()
+            assert len(connection.sent) == 2
