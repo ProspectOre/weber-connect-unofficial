@@ -82,8 +82,10 @@ From 3.4.0b5 an **Alert** event fires when the device reports that a probe is
 disconnected, a cook or timer is finished, the grill has reached its temperature or there
 is a device error. An error comes as a number, because the device sends no explanation.
 Devices that use a message version before 10 send alerts in a form Home Assistant doesn't
-read, so the event never fires for them. Don't rely on it for safety: alerts have not
-been seen from a real device yet, and one sent while the connection is down is missed.
+read, so the event never fires for them. In the [3.4.0b14 Hub trial](docs/validation/3.4.0b14-hub-tests.md),
+a one-minute timer produced one `timer_finished` event after 60.77 seconds. Other
+alert types still need testing on hardware. Don't rely on alerts for safety.
+Home Assistant misses any alert sent while the connection is down.
 
 Also from 3.4.0b5, a device that reports them gets **Heating status**, **Cleaning time
 remaining**, **Hardware problem** and **Firmware update**. They have never been tested on a
