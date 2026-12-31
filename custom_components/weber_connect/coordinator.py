@@ -13,7 +13,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HassJob, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
@@ -30,6 +29,7 @@ from .const import (
     MAX_PROBE_SLOTS,
     PROBE_TARGET_FIELDS,
 )
+from .issues import async_clear_credential_repair, async_raise_credential_repair
 from .options import WeberOptions
 from .state import normalize_state
 from .support import SupportEvent, SupportJournal
@@ -132,13 +132,6 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if self._transport_task is not None:
             return
-        # Versions before 3.0.1 raised a repair after routine cloud outages.
-        # A powered-off hub is normal. Clear every retired issue at startup,
-        # including one orphaned when an earlier config entry was removed.
-        registry = ir.async_get(self.hass)
-        for domain, issue_id in tuple(registry.issues):
-            if domain == DOMAIN and issue_id.startswith("connection_lost_"):
-                ir.async_delete_issue(self.hass, domain, issue_id)
         self._transport_task = self.entry.async_create_background_task(
             self.hass,
             self._transport.async_run(self._async_status, self._async_error),
@@ -171,11 +164,7 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._reading_expiry = async_call_later(
                 self.hass, CLOUD_READING_MAX_AGE - age, self._reading_expiry_job
             )
-        ir.async_delete_issue(
-            self.hass,
-            DOMAIN,
-            f"credentials_rejected_{self.entry.entry_id}",
-        )
+        async_clear_credential_repair(self.hass, self.entry.entry_id)
         normalized = normalize_state(
             status,
             source=self.source,
@@ -264,16 +253,8 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.async_set_updated_data(pending)
         if self.source == "cloud" and self.cloud_session is not None:
             if self.cloud_session.error_kind == "credentials":
-                ir.async_create_issue(
-                    self.hass,
-                    DOMAIN,
-                    f"credentials_rejected_{self.entry.entry_id}",
-                    data={"entry_id": self.entry.entry_id},
-                    is_fixable=True,
-                    is_persistent=True,
-                    severity=ir.IssueSeverity.ERROR,
-                    translation_key="credentials_rejected",
-                    translation_placeholders={"name": self.entry.title},
+                async_raise_credential_repair(
+                    self.hass, self.entry.entry_id, {"name": self.entry.title}
                 )
                 return
 

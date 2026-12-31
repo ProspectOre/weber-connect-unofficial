@@ -103,7 +103,6 @@ async def test_start_uses_only_cloud_transport_even_with_stored_pairing_keys(has
     coordinator, transport, cloud_client = _coordinator(hass, entry)
     with (
         patch("custom_components.weber_connect.bluetooth.async_reconnect_silabs") as reconnect,
-        patch.object(coordinator_module.ir, "async_get", return_value=SimpleNamespace(issues={})),
     ):
         coordinator.async_start()
         await asyncio.wait_for(transport.started.wait(), timeout=1)

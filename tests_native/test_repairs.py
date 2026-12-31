@@ -6,8 +6,10 @@ from unittest.mock import patch
 
 import pytest
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import issue_registry as ir
 
 from custom_components.weber_connect.const import DOMAIN
+from custom_components.weber_connect.issues import async_clean_up_saved_issues
 from custom_components.weber_connect.repairs import async_create_fix_flow
 from tests_native.ha_testing import MockConfigEntry
 
@@ -58,3 +60,24 @@ async def test_credential_repair_finishes_if_entry_was_removed(hass: object) -> 
         result = await flow.async_step_confirm({})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     start.assert_not_called()
+
+
+async def test_setup_clears_retired_repairs_and_keeps_current_ones(hass) -> None:
+    for issue_id in (
+        "connection_lost_a",
+        "connection_lost_removed-entry",
+        "credentials_rejected_a",
+    ):
+        ir.async_create_issue(
+            hass,
+            "weber_connect",
+            issue_id,
+            is_fixable=True,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=issue_id.rpartition("_")[0],
+        )
+
+    async_clean_up_saved_issues(hass)
+
+    left = [issue_id for domain, issue_id in ir.async_get(hass).issues if domain == "weber_connect"]
+    assert left == ["credentials_rejected_a"]

@@ -4,13 +4,25 @@ from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
 
-from .const import CONF_PAIRING_KEY_REF, PLATFORMS
+from .const import CONF_PAIRING_KEY_REF, DOMAIN, PLATFORMS
 from .control_entity import async_remove_disallowed_controls
 from .coordinator import WeberCoordinator
+from .issues import async_clean_up_saved_issues
 from .models import WeberRuntimeData
 from .pairing_storage import PairingKeyStore
 from .timer_lengths import TimerLengths
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
+    """Clear Repairs that earlier versions saved, before any hub loads."""
+
+    async_clean_up_saved_issues(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

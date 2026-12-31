@@ -53,6 +53,8 @@ def test_manifest_and_hacs_contract() -> None:
     assert manifest["config_flow"] is True
     assert manifest["dependencies"] == ["bluetooth_adapters"]
     assert manifest["iot_class"] == "cloud_polling"
+    # Bluetooth pairs the hub; readings and controls use Weber Cloud.
+    assert manifest["connectivity"] == ["bluetooth", "cloud"]
     assert {row.get("manufacturer_id") for row in manifest["bluetooth"]} >= {
         0x0DF2,
         0x07C5,
