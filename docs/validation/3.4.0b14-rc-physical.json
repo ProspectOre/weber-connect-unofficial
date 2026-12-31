@@ -6,9 +6,21 @@
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
+  "hub_trial": {
+    "tested_commit": "f2bb201f2e0b30d950b15c523f1a9bb018fa04ec",
+    "device": "Original Connect Smart Grilling Hub with one wired probe",
+    "home_assistant": "2026.12.3",
+    "actions_completed": 62,
+    "confirmed_changes": 72,
+    "commands_sent": 102,
+    "program_reads": 30,
+    "matching_readbacks": 30,
+    "observations": "No sustained growth in sampled reply delays or sends per check. The harness paused before action 59. No command was replayed.",
+    "report": "docs/validation/3.4.0b14-hub-tests.md"
+  },
   "pending": [
-    "Retest all timer and probe actions, including the early and late replacements. Compare check and readback timings over the entire workload.",
-    "All other physical checks remain open. Only simulations have exercised this build."
+    "Longer sessions, an unresponsive Hub and sustained overload on hardware.",
+    "Wireless probes, settings writes, light and grill controls, and full product qualification."
   ],
   "instructions": "docs/validation/3.4.0b14-readiness.md",
   "product_matrix": "docs/product-compatibility.md"

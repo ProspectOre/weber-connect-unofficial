@@ -2,9 +2,9 @@
 
 ## 3.4.0b14 — Delayed Hub replies (unpublished)
 
-The changes below have only run in simulation. A real Hub refused a replacement on the last
-unpublished b12 build. If a change fails, check the device before trying again. Grill and burner
-controls have still never been tried on a real grill.
+One real Hub with a wired probe [completed all 62 timer and probe actions](docs/validation/3.4.0b14-hub-tests.md).
+All 30 target readbacks matched. If a change fails, check the device before trying again.
+Wireless probes and grill controls still need hardware testing on this build.
 
 - A probe can warm or cool while Home Assistant waits to change or clear its target.
   Home Assistant checks the latest reading and stops if the probe has already reached
