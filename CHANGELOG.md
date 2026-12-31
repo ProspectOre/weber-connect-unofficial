@@ -6,10 +6,11 @@ The changes below have only run in simulation. A real Hub refused a replacement 
 unpublished b12 build. If a change fails, check the device before trying again. Grill and burner
 controls have still never been tried on a real grill.
 
-- When changing or clearing a probe target, Home Assistant accepts a new estimate of time
-  remaining on the same running target. It still stops if the reports disagree about the
-  target, session, state or temperature. A target first learned from a matching
-  program reply between reports no longer causes a false conflict.
+- A probe can warm or cool while Home Assistant waits to change or clear its target.
+  Home Assistant checks the latest reading and stops if the probe has already reached
+  the requested target or if the reports disagree about the target, session or state.
+  A new time estimate or the first matching reply with the target value no longer
+  causes a false conflict.
 - Slow connections share time between cook, settings, capability and probe target reads.
   A burst of cook reports can no longer crowd out a settings retry or cancel a needed read
   just because it contains several snapshots.

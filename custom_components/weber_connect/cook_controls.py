@@ -354,6 +354,7 @@ class CookControls:
     ) -> None:
         self._link = link
         self._confirm_timeout = confirm_timeout
+        self._confirm_by = math.inf
         self._read_interval = read_interval
         self._lock = asyncio.Lock()
         self._report: CookReport | None = None
@@ -401,6 +402,7 @@ class CookControls:
         if self.changing:
             raise CookControlError("shutdown_busy" if shutdown else "change_busy")
         async with self._lock:
+            self._confirm_by = math.inf
             yield
 
     # Called by the connection that receives the Hub's messages.
@@ -1194,13 +1196,21 @@ class CookControls:
             read = _PendingRead(source, accepts, comparison, received)
             self._next_report = read
             try:
-                async with asyncio.timeout(FRESH_REPORT_TIMEOUT):
+                loop = asyncio.get_running_loop()
+                read_by = loop.time() + FRESH_REPORT_TIMEOUT
+                async with asyncio.timeout_at(read_by):
                     while not received.done():
                         await self._async_request(source)
                         await asyncio.wait({received}, timeout=answer_timeout)
-                    if comparison is not None or must_answer:
-                        # Wait before the final evidence check, never after it.
-                        # Grill prechecks keep their original timing.
+                if read.report is not None and (comparison is not None or must_answer):
+                    # Keep the original combined deadline. A reservation
+                    # past the read deadline spends confirmation time.
+                    # The report itself must not age out during the wait.
+                    now = loop.time()
+                    self._confirm_by = read_by + self._confirm_timeout
+                    async with asyncio.timeout_at(
+                        min(self._confirm_by, now + FRESH_REPORT_TIMEOUT)
+                    ):
                         await self._link.async_reserve_command()
                 report = read.report
             except Exception as exc:
@@ -1260,7 +1270,7 @@ class CookControls:
         self._report_shows_change = report_shows_change
         confirmed = nothing_sent = False
         try:
-            deadline = loop.time() + self._confirm_timeout
+            deadline = min(self._confirm_by, loop.time() + self._confirm_timeout)
             async with asyncio.timeout_at(deadline) as window:
                 for number, command in enumerate(commands):
                     if isinstance(command, StartProbeTarget):

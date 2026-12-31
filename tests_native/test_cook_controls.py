@@ -1947,6 +1947,66 @@ def test_deferring_a_control_read_cannot_spin_the_receive_loop(late_by):
     simulate(hub, scenario, known=True)
 
 
+@pytest.mark.parametrize("setting", [False, True])
+@pytest.mark.parametrize("outcome", ["confirmed", "late report", "stuck", "not confirmed"])
+def test_a_late_fresh_report_leaves_only_the_existing_command_budget(setting, outcome):
+    hub = SimulatedHub()
+    kind = 0x07 if setting else 0x05
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        reads = []
+        commands = []
+        reserve = session.async_reserve_command
+        send = hub.send
+        if outcome == "not confirmed":
+            hub.apply = lambda _kind, _data: None
+
+        async def hold(data):
+            if socket.decode_routed_message(data).type_value == kind:
+                if not reads:
+                    delay = 21 if outcome == "late report" else 18
+                    loop.call_later(delay, hub.process, data)
+                reads.append(loop.time())
+                if not hub.commands:
+                    return
+            if socket.decode_routed_message(data).type_value not in READS:
+                commands.append(loop.time() - began)
+            await send(data)
+
+        async def wait():
+            await asyncio.sleep(30 if outcome == "stuck" else 5)
+            await reserve()
+
+        hub.send = hold
+        with patch.object(session, "async_reserve_command", wait):
+            controls = session.controls
+            change = (
+                controls.async_set_display_name("Patio")
+                if setting
+                else controls.async_start_timer(0, 7)
+            )
+            if outcome == "confirmed":
+                await change
+                assert kinds(hub) == [9 if setting else 2]
+                assert controls.confirmed_changes == 1
+                assert commands == pytest.approx([23.25])
+            elif outcome == "not confirmed":
+                await refused(change, "not_confirmed")
+                assert kinds(hub) == [9 if setting else 2]
+                assert commands == pytest.approx([23.25])
+                assert loop.time() - began == pytest.approx(20 + 45)
+            else:
+                await refused(change, "setting_unreadable" if setting else "not_connected")
+                assert not hub.commands
+                assert loop.time() - began == pytest.approx(
+                    20 if outcome == "late report" else 38.25
+                )
+
+    simulate(hub, scenario, known=True)
+
+
 @pytest.mark.parametrize(
     ("delay", "start"),
     [
@@ -3537,16 +3597,24 @@ def test_a_cook_push_during_the_light_reservation(second, reason):
     simulate(hub, scenario, known=True, **GRILL)
 
 
-def test_a_light_toggle_is_not_replayed_if_the_reply_misses_the_deadline():
+@pytest.mark.parametrize(
+    ("delay", "start", "push", "offset"),
+    [(16, 32, 5, 0.32), (13.279, 124.6, 10, 0.43)],
+)
+def test_a_light_toggle_is_not_replayed_if_the_reply_misses_the_deadline(
+    delay, start, push, offset
+):
     hub = SlowHub(0.2)
     hub.capabilities = capabilities()
     hub.mode = GRILL_MODE
 
     async def scenario(session):
         worker = asyncio.create_task(hub.work())
-        asyncio.get_running_loop().call_later(31, setattr, hub, "delay", 16)
-        await asyncio.sleep(32)
-        hub.push_reports(5, 0.32)
+        asyncio.get_running_loop().call_later(start - 1, setattr, hub, "delay", delay)
+        await asyncio.sleep(start)
+        # A push and an older settings answer can both appear timely even
+        # while several reads remain behind the unanswered light toggle.
+        hub.push_reports(push, offset)
         await refused(session.controls.async_toggle_light(), "not_confirmed")
         assert session.controls.confirmed_changes == 0
         await hub.verify_delivery()
@@ -5156,6 +5224,51 @@ def test_a_late_answer_near_another_read_cannot_fill_a_slow_inbox(delay, interva
     simulate(hub, scenario, known=True)
 
 
+@pytest.mark.parametrize("delay", [0.1, 0.5, 2, 4.4])
+@pytest.mark.parametrize("lost", [1, 2, 3])
+@pytest.mark.parametrize("congested", [False, True])
+def test_lost_settings_replies_do_not_leave_a_recovered_hub_on_shared_turns(delay, lost, congested):
+    hub = SlowHub(delay)
+    process = hub.process
+    replies = {0x05: [], 0x07: []}
+    missed = []
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        loop = asyncio.get_running_loop()
+        await asyncio.sleep(40)
+        session._pacing.defer(8)
+        session._pacing.congested = congested
+
+        def record(data):
+            kind = socket.decode_routed_message(data).type_value
+            if kind == 0x07 and missed.count(kind) < lost:
+                missed.append(kind)
+                return
+            if kind == 0x05 and loop.time() > 185 and kind not in missed:
+                missed.append(kind)
+                return
+            if kind in replies:
+                replies[kind].append(loop.time())
+            process(data)
+
+        hub.process = record
+        await asyncio.sleep(120)
+        assert not session._pacing.busy
+        if delay <= 0.5:
+            assert not session._idle_backoff
+            for times in replies.values():
+                assert max(b - a for a, b in pairwise(times[-3:])) <= 11
+        # Missing a later cook reply must not leave the reading stale.
+        await asyncio.sleep(100)
+        assert missed == [0x07] * lost + [0x05]
+        assert max(b - a for a, b in pairwise(replies[0x05])) < socket.CLOUD_READING_MAX_AGE
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, known=True)
+
+
 @pytest.mark.parametrize(
     ("speed", "expired"),
     [(3, 0), (4.4, 0), (7, 0), (8, 0), (9, 0), (9.5, 0), (9.6, 0), (10.2, 1), (11, 1), (16, 21)],
@@ -5244,22 +5357,78 @@ def test_a_prompt_push_after_each_read_does_not_overflow_a_slow_inbox(
     simulate(hub, scenario, known=True)
 
 
-@pytest.mark.parametrize("speed", [9, 10, 10.2, 16])
-def test_idle_polls_share_capacity_when_a_fast_receiver_slows_down(speed):
+@pytest.mark.parametrize("wake", [False, True])
+def test_first_late_settings_answer_times_the_next_turn_before_a_cook_retry(wake):
     hub = SlowHub(0.1)
+    process = hub.process
+    replies = []
+
+    def record(data):
+        if socket.decode_routed_message(data).type_value == 0x05:
+            replies.append(asyncio.get_running_loop().time())
+        process(data)
 
     async def scenario(session):
         worker = asyncio.create_task(hub.work())
-        await asyncio.sleep(60)
-        before = len(hub.reads)
-        hub.delay = speed
-        await asyncio.sleep(600)
-        assert hub.reads[before:].count(0x07) >= 6
-        assert hub.reads[before:].count(0x05) >= 6
+        await asyncio.sleep(45)
+        hub.process = record
+        hub.delay = 11
+        await asyncio.sleep(11)
+        assert 0x05 in session._unanswered and 0x07 in session._unanswered
+        before = len(hub.issued)
+        if wake:
+            session.async_wake()
+        await asyncio.sleep(6)
+        # The earlier settings answer has arrived, but the cook read is
+        # still pending. Even an explicit wake must not add a third read.
+        assert len(hub.issued) == before
+        assert 0x07 not in session._unanswered and 0x05 in session._unanswered
+        assert session._pacing.interval == 11 + socket.SEND_SPACING
+        await asyncio.sleep(180)
+        assert len(replies) >= 7
+        assert max(b - a for a, b in pairwise(replies)) < socket.CLOUD_READING_MAX_AGE
         await hub.verify_delivery()
         worker.cancel()
 
-    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * (19 if speed == 16 else 0))
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    ("initial", "start", "speed", "expired"),
+    [
+        (0.1, 60, 9, 0),
+        (0.1, 60, 10, 0),
+        (0.1, 60, 10.2, 0),
+        (0.1, 60, 16, 20),
+        # Settings outstanding when the cook read goes out.
+        (0.2, 237, 10, 0),
+        (0.2, 237, 11, 0),
+        (0.2, 237, 16, 16),
+        # Cook outstanding when the settings read goes out. At 10.5 s,
+        # subtracting two clock values can round just below ten seconds.
+        (0.35, 239.75, 10, 0),
+        (0.35, 239.75, 10.5, 0),
+        (0.35, 239.75, 14, 0),
+        (0.35, 239.75, 20, 16),
+    ],
+)
+def test_idle_polls_share_capacity_when_a_fast_receiver_slows_down(initial, start, speed, expired):
+    hub = SlowHub(initial)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(start)
+        before = len(hub.reads)
+        hub.delay = speed
+        await asyncio.sleep(600)
+        # Count the trailing messages too. Both polls must keep getting turns.
+        await hub.verify_delivery()
+        assert hub.reads[before:].count(0x07) >= 14
+        assert hub.reads[before:].count(0x05) >= 14
+        assert not hub.commands
+        worker.cancel()
+
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * expired)
 
 
 @pytest.mark.parametrize("delay", [0.8, 1, 2, 4, 5, 6, 7, 8, 9, 9.5, 10, 12])
@@ -5333,8 +5502,12 @@ def test_probe_reply_between_cook_polls_counts_as_activity_only_when_it_matches(
     async def scenario(session):
         worker = asyncio.create_task(hub.work())
         await asyncio.sleep(120)
+        # Keep shared turns until the probe appears. A fast receiver
+        # would otherwise have resumed independent cook and settings reads.
+        hub.delay = max(delay, socket.SLOW_READ_INTERVAL)
+        await asyncio.sleep(150)
         hub.delay = delay
-        await asyncio.sleep(160)
+        await asyncio.sleep(10)
         hub.probes[0].update(state=ACTIVE, program=PROGRAM_ID, plan=1)
         frame = program_frame(slot=0, plan=1 if valid else 2, steps=[(2, [(3, 600)], 2)])
         hub.plans[0] = (frame[2:19], frame[19:])

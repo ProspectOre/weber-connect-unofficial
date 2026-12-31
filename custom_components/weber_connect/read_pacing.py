@@ -78,7 +78,7 @@ class ReadPacing:
             if changing and after_command and self._prompt_run >= 3:
                 self._service = 0.0
 
-    def reply(self, kind: int, now: float) -> float | None:
+    def reply(self, kind: int, now: float, *, recovered: bool = False) -> float | None:
         """Estimate progress up to the oldest corresponding read.
 
         Cook pushes cannot retire queued work. A late settings or capability
@@ -86,6 +86,11 @@ class ReadPacing:
         """
         for number, (sent_kind, sent_at) in enumerate(self._outbound):
             if kind == sent_kind:
+                # A lost idle reply can leave every later answer paired
+                # with its predecessor. After two timely idle polls, forget
+                # requests at least a whole slow turn older than this poll.
+                if recovered and self._outbound[-1][1] - sent_at >= _MAX_TURN:
+                    continue
                 for _ in range(number + 1):
                     self._outbound.popleft()
                 self._processed_at = now
