@@ -196,13 +196,19 @@ def _only_version(accepted: int, refusal: list[bytes]) -> Reply:
     return reply
 
 
-def test_hub_that_pushes_reports_is_not_asked_for_them() -> None:
-    run = _simulate(295, [1 + 9.9 * n for n in range(30)])
+@pytest.mark.parametrize("answers_settings", [True, False])
+def test_hub_that_pushes_reports_is_not_asked_for_them(answers_settings: bool) -> None:
+    def reply(kind: int, _version: int) -> list[bytes]:
+        return [CONNECTED] if answers_settings and kind == 0x07 else []
+
+    run = _simulate(295, [1 + 9.9 * n for n in range(30)], reply=reply)
     assert run.relay.connected_at == [0]
     assert run.errors == []
     assert len(run.reports) == 30
     assert run.reads(0x05) == []
-    assert len(run.reads(0x07)) == 29
+    # Keep the ordinary cadence if settings answer. Cook pushes alone
+    # warrant only one settings retry every other turn after the first.
+    assert run.reads(0x07) == list(range(10, 295, 10 if answers_settings else 20))
     assert _busiest_minute(run) <= 8
 
 
@@ -280,9 +286,15 @@ def test_hub_that_reports_status_but_no_cook_gets_no_extra_requests() -> None:
     assert _busiest_minute(run) == 12
 
 
-def test_appliance_answer_after_silence_asks_for_a_cook_report() -> None:
-    run = _simulate(19, [1, (18, CONNECTED)])
-    assert run.reads(0x05) == [11, 18]
+@pytest.mark.parametrize("subscription_answer", [True, False])
+def test_appliance_answer_after_silence_asks_for_a_cook_report(subscription_answer: bool) -> None:
+    events: list[float | tuple[float, Frame]] = [1, (18, CONNECTED)]
+    if subscription_answer:
+        events.insert(0, (0.2, CONNECTED))
+    run = _simulate(19, events)
+    # Do not stack a cook read on the first unanswered settings retry.
+    # A connected report after silence still prompts an immediate read.
+    assert run.reads(0x05) == ([11, 18] if subscription_answer else [18])
 
 
 @pytest.mark.parametrize("failure", [TimeoutError("lost"), ConnectionClosed(None, None)])

@@ -202,6 +202,8 @@ class _ReadPacing:
 
     interval: float
     fallback_interval: float = 0.0
+    pushed_at: float = -math.inf
+    pending_cook_reads: int = 0
     paired_push: bool = False
     measuring: bool = False
     received_at_send: int = 0
@@ -307,7 +309,7 @@ class WeberCloudSession:
         # Whether this change's check was answered only after a later message.
         self._hub_behind = False
         self._last_cook_request = -math.inf
-        self._independent_reports = 0
+        self._first_independent_at = math.inf
         self._request_answered = asyncio.Event()
         self.capabilities_received: bool
         self._capabilities_due_at: float
@@ -569,20 +571,24 @@ class WeberCloudSession:
 
         return self._probe_targets.unreadable(slot)
 
-    async def _async_read_next_target(self) -> None:
-        """Ask for one probe's target, unless an answer is still expected."""
+    async def _async_read_next_target(self, *, idle_turn: bool = False) -> bool:
+        """Send one due program read. Return whether it took this turn."""
 
         # A refusal during a change would end it, so only ask what the change needs.
         changing = self.controls.changing
         wanted = self.controls.confirming_probe
-        if (
-            not changing
-            and self._pacing.draining
-            and asyncio.get_running_loop().time() - self._last_send_at < ANSWER_MATCH_WINDOW
-        ):
-            return
+        if not changing and not idle_turn:
+            # A push right after a settings retry says nothing about the
+            # original subscription. Measure from that subscription.
+            still_starting = (
+                not self._answer_delays
+                and 0x07 in self._unanswered
+                and asyncio.get_running_loop().time() - self._pacing.subscribed_at > PROMPT_REPORT
+            )
+            if self._idle_backoff or still_starting:
+                return False
         if changing and wanted is None:
-            return
+            return False
         slot = self._probe_targets.next_read(time.monotonic(), first_only=changing, slot=wanted)
         if slot is not None:
             if self._extra_reads_left is not None:
@@ -593,6 +599,8 @@ class WeberCloudSession:
                 bytes([PROBE_SESSION, slot]),
                 message_version=self._program_version,
             )
+            return True
+        return False
 
     async def async_send_cook_command(self, command: CookCommand) -> None:
         """Send one command over the socket that is already open, or refuse."""
@@ -662,9 +670,15 @@ class WeberCloudSession:
                 self._pacing.draining = False
                 self._pacing.fallback_interval = self._pacing.interval
                 self._pacing.interval = STATUS_INTERVAL
+            # Independent reports can mask a slow cook read. When two
+            # reads per turn would outrun the Hub, share the next turn.
+            sharing = (
+                self._slow_receiver
+                and received_at - self._pacing.pushed_at <= CLOUD_READING_MAX_AGE
+            )
             self._pacing.late_answer = (
                 not self.controls.changing
-                and received_at - sent > ANSWER_TIMEOUT
+                and received_at - sent > (SLOW_READ_INTERVAL if sharing else ANSWER_TIMEOUT)
                 and received_at - self._last_send_at > PROMPT_REPORT
             )
             if (
@@ -755,6 +769,10 @@ class WeberCloudSession:
             and self._answers_promptly
         ):
             self._pacing.resume()
+        if self._pacing.pending_cook_reads:
+            self._pacing.pending_cook_reads -= 1
+        elif not self.controls.changing:
+            self._pacing.pushed_at = received_at
         if asked_at is not None and not self.controls.changing:
             if self._pacing.measuring:
                 if received_at - asked_at <= PROMPT_REPORT:
@@ -779,8 +797,9 @@ class WeberCloudSession:
         if asked_at is None:
             self._pushed_reports += 1
             if received_at - self._last_send_at > PROMPT_REPORT:
-                self._independent_reports += 1
-                if self._independent_reports >= 2:
+                # A burst can contain several snapshots from one push.
+                self._first_independent_at = min(self._first_independent_at, received_at)
+                if received_at - self._first_independent_at >= SEND_SPACING:
                     self._extra_read_at = math.inf
         elif self._answer_delays:
             delay, answer_delay = received_at - asked_at, self._answer_delays[-1]
@@ -1044,7 +1063,7 @@ class WeberCloudSession:
                 raise CommandNotSentError("The Hub is not connected.")
             self.controls.authorize_send(command)
         self._extra_read_at = math.inf
-        self._independent_reports = 0
+        self._first_independent_at = math.inf
         self._last_send_at = asyncio.get_running_loop().time()
         try:
             await connection.send(frame)
@@ -1064,6 +1083,9 @@ class WeberCloudSession:
         self._pacing.received_at_send = self.received_messages
         self._unanswered[type_value] = now
         if type_value == 0x05:
+            # The poll and its retry can both answer. A lost read must
+            # not conceal pushes indefinitely.
+            self._pacing.pending_cook_reads = min(2, self._pacing.pending_cook_reads + 1)
             self._cook_activity_at = self._last_cook_request = now
         return sequence
 
@@ -1087,6 +1109,35 @@ class WeberCloudSession:
             or self._pacing.interval > STATUS_INTERVAL
             or (self._slow_receiver and self._pacing.last_poll == 0x05)
         )
+
+    def _pace_overdue_settings(self, now: float, capabilities_due: bool) -> None:
+        """Protect an outstanding settings read before a retry resets its age."""
+
+        if self._last_report_at is None or now - self._unanswered.get(0x07, now) < STATUS_INTERVAL:
+            return
+        # The first cook report can be a push while both other subscription
+        # reads are queued. A prompt reply after a write can also be a held
+        # report, so don't infer a slow subscription from that alone.
+        uncertain_start = (
+            not self._answer_delays and self._last_report_at - self._last_send_at > PROMPT_REPORT
+        )
+        if (
+            not self._answer_delays
+            and not self._known_to_answer
+            and not capabilities_due
+            and now - self._pacing.subscribed_at < 2 * STATUS_INTERVAL
+        ):
+            # Allow the first settings retry on its own. Don't immediately
+            # stack another cook poll on it, or suppress an explicit wake.
+            if uncertain_start and now < self._cook_activity_at + STATUS_INTERVAL:
+                self._cook_activity_at = now
+            return
+        if now - self._pacing.pushed_at <= CLOUD_READING_MAX_AGE or (
+            uncertain_start
+            and (not self._idle_backoff or self._reporting_since != self._last_report_at)
+        ):
+            self._pacing.late_cook = True
+            self._pacing.interval = 2 * STATUS_INTERVAL
 
     async def _async_send_status_read(self) -> None:
         """Ask for hub status, repeating the subscription after a version change."""
@@ -1115,6 +1166,7 @@ class WeberCloudSession:
             and (not self.capabilities_received or self._answers_needed or 0x0E in self._unanswered)
             and now >= self._capabilities_due_at
         )
+        self._pace_overdue_settings(now, bool(capabilities_due))
         # Share a single send opportunity. Alternate cook and auxiliary reads,
         # rotating settings and capability requests so neither can starve.
         if self._idle_backoff:
@@ -1129,9 +1181,19 @@ class WeberCloudSession:
                 and not (self._pacing.checking_recovery and self._pacing.last_poll != 0x05)
             ):
                 return
-            if self._pacing.last_poll != 0x05:
+            if self._pacing.last_poll != 0x05 and now - self._pacing.pushed_at >= STATUS_INTERVAL:
                 self._pacing.last_poll = 0x05
                 await self._async_send_cook_read()
+                return
+            # A fresh push can cover the cook turn. Reserve at least
+            # every other auxiliary turn for settings, even with several
+            # probes and repeated capability requests.
+            if (
+                self._pacing.last_auxiliary == 0x07
+                and not capabilities_due
+                and await self._async_read_next_target(idle_turn=True)
+            ):
+                self._pacing.last_poll = self._pacing.last_auxiliary = PROGRAM_REQUEST
                 return
             if not capabilities_due or self._pacing.last_auxiliary != 0x07:
                 self._pacing.last_poll = self._pacing.last_auxiliary = 0x07
@@ -1287,6 +1349,7 @@ class WeberCloudSession:
                 self._receive_alert(message)
                 continue
             if message.type_value == PROGRAM_RESPONSE:
+                self._unanswered.pop(PROGRAM_REQUEST, None)
                 self._probe_targets.receive(
                     message.payload,
                     message.message_version,
@@ -1664,7 +1727,7 @@ class WeberCloudSession:
             if use_status_for_partials:
                 self.partial_callback = None
 
-    async def _async_send_reads(self, send: Callable[[], Awaitable[None]]) -> None:
+    async def _async_send_reads(self, send: Callable[[], Awaitable[object]]) -> None:
         window = asyncio.timeout(self.request_timeout)
         try:
             async with window:

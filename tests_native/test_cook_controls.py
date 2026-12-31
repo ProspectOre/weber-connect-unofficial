@@ -4363,6 +4363,135 @@ class BackloggedHub(HoldingHub):
         asyncio.get_running_loop().call_later(10, self.report_every_ten_seconds)
 
 
+@pytest.mark.parametrize("behind", [0, 3, 6])
+def test_timer_pairs_then_probe_replacements_with_bursts_do_not_build_a_queue(behind):
+    # Exercise both stops in the physical workload. Multiple snapshots from
+    # one push must not cancel the read that releases a delayed check.
+    hub = BackloggedHub()
+    report = hub.report
+
+    def report_burst():
+        probe = hub.probes[0]
+        if probe["state"] not in (ACTIVE, ACTIVE_FIXED):
+            probe.pop("extra", None)
+            report()
+            return
+        probe.update(
+            state=ACTIVE_FIXED, extra=probe_times(600000 if "extra" in probe else 0, hub.uptime + 1)
+        )
+        report()
+        probe["extra"] = probe_times(600000, hub.uptime + 1)
+        report()
+
+    async def scenario(session):
+        hub.report = report_burst
+        hub.report_every_ten_seconds()
+        await asyncio.sleep(303)
+        read = socket.encode_routed_message(DEVICE_ID, APPLIANCE_ID, 1, 0x05, b"")
+        hub.behind, hub.held = behind, [read] * behind
+        controls = session.controls
+        check = session.async_takes_requests
+        costs = []
+
+        async def count_requests():
+            start = session.sent_requests
+            answered = await check()
+            costs.append(session.sent_requests - start)
+            return answered
+
+        session.async_takes_requests = count_requests
+        for _ in range(6):
+            await controls.async_start_timer(0, 7)
+            await asyncio.sleep(0.48)
+            await controls.async_cancel_timer(0)
+            await asyncio.sleep(0.48)
+        for step in range(10):
+            for target in (140, 160, None, 180, None):
+                if target is None:
+                    await controls.async_clear_probe_target(0)
+                else:
+                    await controls.async_set_probe_target(0, (target + step - 32) / 1.8)
+                await asyncio.sleep(0.48)
+        assert (controls.confirmed_changes, controls.unconfirmed_changes) == (72, 0)
+        assert session._probe_targets.read_counts["matched"] == 30
+        assert hub.probes[0]["state"] == PROBED
+        assert kinds(hub) == [2] * 12 + [4, 1, 1, 4, 1, 1, 4, 1, 1] * 10
+        assert len(costs) == 62 and max(costs) <= behind + 1
+        assert len(hub.held) == hub.behind == behind
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    ("delay", "push", "offset", "slowdown", "access"),
+    [
+        (7, 10, 1, False, ControlAccess.CONTROLS),
+        (12, 10, 8, False, ControlAccess.CONTROLS),
+        (16, 11, 10.5, False, ControlAccess.READ_ONLY),
+        (9, 10, 1, True, ControlAccess.CONTROLS),
+        (12, 1, 1, True, ControlAccess.READ_ONLY),
+        (16, 11, 1, True, ControlAccess.CONTROLS),
+    ],
+)
+def test_cook_pushes_cannot_hide_a_stalled_settings_poll(delay, push, offset, slowdown, access):
+    hub = SlowHub(0.1 if slowdown else delay)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        hub.push_reports(push, offset)
+        if slowdown:
+            await asyncio.sleep(60)
+            hub.delay = delay
+        before = len(hub.reads)
+        for _ in range(3):
+            await asyncio.sleep(180)
+            assert hub.reads[before:].count(0x07) >= 2
+            before = len(hub.reads)
+        assert not hub.commands
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, access=access, known=access is ControlAccess.CONTROLS)
+
+
+@pytest.mark.parametrize(
+    ("delay", "push", "access"),
+    [
+        (10, None, ControlAccess.CONTROLS),
+        (12, (10, 1), ControlAccess.CONTROLS),
+        (16, (10, 1), ControlAccess.CONTROLS),
+        # The second push arrives within half a second of the settings retry.
+        (10, (9.9, 0.05), ControlAccess.READ_ONLY),
+    ],
+)
+def test_background_target_discovery_shares_slow_poll_turns(delay, push, access):
+    hub = SlowHub(delay)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        if push:
+            hub.push_reports(*push)
+        for slot in range(4):
+            hub.probes[slot] = hub.free_probe() | {"state": ACTIVE, "plan": slot + 1}
+        await asyncio.sleep(600)
+        assert {
+            frame.payload[1]
+            for raw in hub.processed
+            if (frame := socket.decode_routed_message(raw)).type_value == 0x0B
+        } == set(range(4))
+        assert hub.reads.count(0x07) >= 6
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(
+        hub,
+        scenario,
+        access=access,
+        known=access is ControlAccess.CONTROLS,
+        errors=[] if push else [SILENCE_ERROR],
+    )
+
+
 @pytest.mark.parametrize("behind", range(7))
 def test_repeated_target_replacements_never_fall_further_behind(behind):
     # A real Hub reached 145 to 165 °F, but Home Assistant asked for the new target
@@ -4674,12 +4803,14 @@ def test_recovered_receiver_keeps_readings_fresh_after_a_stall(delay):
     simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * 5)
 
 
-def test_idle_target_reads_resume_after_a_late_check():
+@pytest.mark.parametrize("delay", [1, 7, 11])
+def test_idle_target_reads_resume_after_a_late_check(delay):
     hub = SlowHub(1)
 
     async def scenario(session):
         worker = asyncio.create_task(hub.work())
         await asyncio.sleep(30)
+        hub.delay = delay
         session._pacing.draining = session._pacing.checking_recovery = True
         session._pacing.congested = True
         session._pacing.interval = 12
