@@ -494,6 +494,7 @@ async def test_diagnostics_are_minimal_and_redact_legacy_and_current_secrets(
         "confirmed_changes": 0,
         "unconfirmed_changes": 0,
         "unsent_changes": 0,
+        "last_replacement_check_error": None,
         "capabilities_received": True,
         "reports_carry_uptime": True,
         "access": "read_only",
@@ -556,6 +557,20 @@ async def test_diagnostics_are_minimal_and_redact_legacy_and_current_secrets(
     assert diagnostics["support_report"]["cloud_telemetry"] == diagnostics["cloud_telemetry"]
     assert "state" not in diagnostics
     assert "cloud_history_schema" not in diagnostics
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"), [("report_unclear", "report_unclear"), ("private-error-text", "other")]
+)
+async def test_replacement_diagnostics_only_expose_known_check_errors(hass, reason, expected):
+    coordinator, transport = _coordinator(hass, cloud=True)
+    coordinator._async_status({"probes": [{"probe_number": 1, "probe_temp_c": 25.0}]})
+    transport.controls.last_replacement_check_error = reason
+    entry = _entry(hass, cloud=True)
+    entry.runtime_data = WeberRuntimeData(coordinator=coordinator)
+    data = await async_get_config_entry_diagnostics(hass, entry)
+    assert data["cook_controls"]["last_replacement_check_error"] == expected
+    assert "private-error-text" not in str(data)
 
 
 def test_reconnect_marks_retained_readings_then_recovers(hass: object) -> None:

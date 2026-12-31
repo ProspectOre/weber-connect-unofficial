@@ -397,6 +397,7 @@ class CookControls:
         self.confirmed_changes = 0
         self.unconfirmed_changes = 0
         self.unsent_changes = 0
+        self.last_replacement_check_error: str | None = None
 
     @property
     def changing(self) -> bool:
@@ -860,6 +861,7 @@ class CookControls:
             self._validate_probe_target(probe, slot, target_dc)
             replacing = await self._async_remove_target(probe, slot)
             if replacing:
+                self.last_replacement_check_error = None
                 try:
                     async with self._link.extra_status_reads():
                         latest = await self._async_slot_report(
@@ -870,6 +872,9 @@ class CookControls:
                         raise CookControlError("probe_state_unknown", number=str(slot + 1))
                     self._validate_probe_target(current, slot, target_dc)
                 except CookControlError as exc:
+                    # Keep the warning about the removed target. Diagnostics can
+                    # distinguish a failed check from a later store or start failure.
+                    self.last_replacement_check_error = exc.reason
                     raise CookControlError("target_not_replaced") from exc
             previous = probe.get("plan_id")
             plan_id = (previous if type(previous) is int else 0) % MAX_SIMPLE_PLAN_ID + 1

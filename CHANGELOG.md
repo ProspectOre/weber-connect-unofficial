@@ -2,8 +2,11 @@
 
 ## 3.4.0b14 — Delayed Hub replies (unpublished)
 
-On `f2bb201f`, one real Hub with a wired probe [completed all 62 timer and probe actions](docs/validation/3.4.0b14-hub-tests.md).
-All 30 target readbacks matched. The later idle polling change has passed in simulation only.
+On one wired Hub, [the first trial completed all 62 actions and the second stopped
+at action 29](docs/validation/3.4.0b14-hub-tests.md). The second trial removed the old
+target without setting the new one. A probe with no target can keep counting elapsed
+time. Home Assistant now accepts that change when both readings show zero time
+remaining. The fix has passed in simulation only.
 If a change fails, check the device before trying again.
 Wireless probes and grill controls still need hardware testing on this build.
 

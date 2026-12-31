@@ -2,12 +2,12 @@
   "candidate": "3.4.0b14",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-31",
-  "runtime_sha256": "aaf73fa51170cd38b300b10e6fdeeb04e16afb15da8b0d08332b4cf4adbf6910",
+  "runtime_sha256": "b65c1f5130592006febc339e3212805d96b9254341276e584d9d1d55cec60f65",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
   "pending": [
-    "Repeat the wired Hub timer, target and backlog checks after the idle polling change. The earlier f2bb201f result is in docs/validation/3.4.0b14-hub-tests.md.",
+    "Repeat the wired Hub trial and backlog measurements with the new probe comparison. The previous run on 3df164fd stopped at action 29. See docs/validation/3.4.0b14-hub-tests.md.",
     "Longer sessions, an unresponsive Hub and sustained overload on hardware.",
     "Wireless probes, settings writes, light and grill controls, and full product qualification."
   ],

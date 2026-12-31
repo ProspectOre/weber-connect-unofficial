@@ -27,7 +27,8 @@ passes that scenario in simulation and has not run on a real Hub. Earlier unpubl
 before trying again. The [3.4.0b14 candidate](docs/validation/3.4.0b14-readiness.md)
 changes how Home Assistant checks a running probe and schedules reads. The first b14 trial
 [passed all 62 timer and probe actions on one Hub with a wired probe](docs/validation/3.4.0b14-hub-tests.md).
-The later change to idle polling has only been tested in simulation. See
+A second trial stopped at action 29 after removing the old target. The fix for elapsed
+time advancing on a probe without a target has only been tested in simulation. See
 [all published releases](https://github.com/ProspectOre/weber-connect-unofficial/releases)
 and the [tested models and firmware](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/product-compatibility.md).
 
