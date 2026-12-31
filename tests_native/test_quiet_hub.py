@@ -206,10 +206,22 @@ def test_hub_that_pushes_reports_is_not_asked_for_them(answers_settings: bool) -
     assert run.errors == []
     assert len(run.reports) == 30
     assert run.reads(0x05) == []
-    # Keep the ordinary cadence if settings answer. Cook pushes alone
-    # warrant only one settings retry every other turn after the first.
-    assert run.reads(0x07) == list(range(10, 295, 10 if answers_settings else 20))
+    # If settings are silent, leave the first turn for a cook poll.
+    # Each push arrives in time to cover it.
+    cadence = 10 if answers_settings else 20
+    assert run.reads(0x07) == list(range(cadence, 295, cadence))
     assert _busiest_minute(run) <= 8
+
+
+def test_prompt_cook_replies_do_not_need_a_settings_or_capability_reply() -> None:
+    run = _simulate(300, reply=lambda kind, _version: [routed(0x80)] if kind == 0x05 else [])
+    assert run.relay.connected_at == [0]
+    assert run.errors == []
+    assert len(run.reports) == 30
+    assert run.reports[:2] == pytest.approx([0.2, 10.2])
+    assert run.reports[2:] == pytest.approx([20.4 + 10 * n for n in range(28)])
+    assert len(run.reads(0x07)) == 14
+    assert _busiest_minute(run) <= 10
 
 
 def test_controller_that_only_answers_is_read_every_ten_seconds() -> None:
@@ -292,9 +304,10 @@ def test_appliance_answer_after_silence_asks_for_a_cook_report(subscription_answ
     if subscription_answer:
         events.insert(0, (0.2, CONNECTED))
     run = _simulate(19, events)
-    # Do not stack a cook read on the first unanswered settings retry.
-    # A connected report after silence still prompts an immediate read.
-    assert run.reads(0x05) == ([11, 18] if subscription_answer else [18])
+    # A missed settings reply gives the cook poll priority. A connected
+    # report after silence still prompts an immediate read on either path.
+    assert run.reads(0x07) == ([10] if subscription_answer else [])
+    assert run.reads(0x05) == [11, 18]
 
 
 @pytest.mark.parametrize("failure", [TimeoutError("lost"), ConnectionClosed(None, None)])
@@ -353,11 +366,17 @@ def test_unreachable_relay_is_retried_every_ten_seconds_at_most() -> None:
     assert run.session.last_failure_phase == "connect"
 
 
-def test_send_that_never_completes_replaces_the_socket() -> None:
-    run = _simulate(60, [1, 11, 21, 31, 41, 51], stall_after=len(socket.SUBSCRIPTION_READS))
-    assert run.relay.connected_at == [0, 40]
+@pytest.mark.parametrize(("settings_answer", "first_poll"), [(True, 10), (False, 11)])
+def test_send_that_never_completes_replaces_the_socket(
+    settings_answer: bool, first_poll: int
+) -> None:
+    events: list[float | tuple[float, Frame]] = [1, 11, 21, 31, 42, 52]
+    if settings_answer:
+        events.insert(0, (0.2, CONNECTED))
+    run = _simulate(60, events, stall_after=len(socket.SUBSCRIPTION_READS))
+    assert run.relay.connected_at == [0, first_poll + 30]
     assert run.session.last_failure_phase == "request_window_timeout"
-    assert run.reports == [1, 41, 51]
+    assert run.reports == [1, 42, 52]
 
 
 @pytest.mark.parametrize("when", [4, 10])

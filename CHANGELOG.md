@@ -2,8 +2,9 @@
 
 ## 3.4.0b14 — Delayed Hub replies (unpublished)
 
-One real Hub with a wired probe [completed all 62 timer and probe actions](docs/validation/3.4.0b14-hub-tests.md).
-All 30 target readbacks matched. If a change fails, check the device before trying again.
+On `f2bb201f`, one real Hub with a wired probe [completed all 62 timer and probe actions](docs/validation/3.4.0b14-hub-tests.md).
+All 30 target readbacks matched. The later idle polling change has passed in simulation only.
+If a change fails, check the device before trying again.
 Wireless probes and grill controls still need hardware testing on this build.
 
 - A probe can warm or cool while Home Assistant waits to change or clear its target.
@@ -19,6 +20,9 @@ Wireless probes and grill controls still need hardware testing on this build.
   Hub consistently reports the same probe and plan without a temperature.
 - If a setting changes while Home Assistant waits to send, it checks the latest reported
   value before deciding whether to write. Unrelated status updates leave that value intact.
+- When a device answers only cook reads, Home Assistant keeps asking for readings
+  without waiting for a settings reply. Previously a responsive device could appear
+  offline between polls. Home Assistant still checks for settings in the background.
 - Slow connections share time between cook, settings, capability and probe target reads.
   A burst of cook reports can no longer crowd out a settings retry or cancel a needed read
   just because it contains several snapshots. If the Hub slows down again, polling

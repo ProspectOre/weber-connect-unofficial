@@ -5837,6 +5837,136 @@ def test_version_retries_cannot_starve_settings_without_cook_replies(version, de
     simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * expired)
 
 
+@pytest.mark.parametrize("delay", [0.1, 0.5, 0.8, 1, 2, 4, 4.5])
+@pytest.mark.parametrize("access", [ControlAccess.READ_ONLY, ControlAccess.CONTROLS])
+def test_idle_cook_replies_stay_fresh_without_settings_or_capabilities(delay, access):
+    # The first reading let an immediate change through, but later readings
+    # fell 20 to 40 seconds apart, even on a receiver answering within a second.
+    hub = SlowHub(delay)
+    hub.ignored = {0x07, 0x0E}
+    reports = []
+    report = hub.report
+
+    def record():
+        reports.append(asyncio.get_running_loop().time())
+        report()
+
+    hub.report = record
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(260)
+        assert len(reports) >= 24
+        assert max(b - a for a, b in pairwise(reports)) < socket.HUB_SILENCE_LIMIT
+        assert max(b - a for a, b in pairwise(reports[3:])) == pytest.approx(10)
+        assert not session.receive_timeouts
+        assert session.cook_commands_ready
+        assert hub.reads.count(0x07) >= 5
+        assert (hub.reads.count(0x0E) > 1) == (access is ControlAccess.CONTROLS)
+        assert not hub.commands
+        if access is ControlAccess.CONTROLS:
+            await session.controls.async_start_timer(0, 7)
+            assert kinds(hub) == [2]
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, access=access)
+
+
+@pytest.mark.parametrize(
+    ("delay", "interval", "first", "ignored", "access", "known", "expired"),
+    [
+        (20, 10, 1, {0x07, 0x0E}, ControlAccess.CONTROLS, False, 0),
+        (20, 30, 2, {0x07, 0x0E}, ControlAccess.READ_ONLY, False, 5),
+        # Moving one poll earlier must not also advance the next one.
+        (19, 27.5, 5, {0x0E}, ControlAccess.READ_ONLY, True, 0),
+        (18.523, 40.879, 0.018, {0x0E}, ControlAccess.READ_ONLY, True, 5),
+        (19.53, 29.376, 5.962, set(), ControlAccess.CONTROLS, True, 0),
+        (14.829, 42.941, 10.996, {0x07}, ControlAccess.READ_ONLY, False, 6),
+        (13.974, 14.763, 10.277, {0x07, 0x0E}, ControlAccess.READ_ONLY, False, 0),
+    ],
+)
+def test_pushes_during_subscription_cannot_hide_an_inbox_still_draining(
+    delay, interval, first, ignored, access, known, expired
+):
+    # Start independent reports with the first send. Some arrive during
+    # subscription. Others look like quick replies to successive cook reads.
+    hub = SlowHub(delay)
+    hub.ignored = ignored
+    send = hub.send
+
+    async def send_with_pushes(data):
+        if not hub.issued:
+            hub.push_reports(interval, first)
+        await send(data)
+
+    hub.send = send_with_pushes
+
+    async def scenario(_session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(300)
+        assert hub.reads.count(0x07) >= 4
+        assert not hub.commands
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, known=known, access=access, errors=[SILENCE_ERROR] * expired)
+
+
+@pytest.mark.parametrize(
+    ("delay", "missed", "push", "turn", "expired"),
+    [
+        (0.2, {1}, None, 10, 1),
+        (0.2, {6}, None, 10, 2),
+        (1, {3, 4}, None, 10, 3),
+        (4, {6}, None, 10, 2),
+        (6, set(), None, 20, 4),
+        (20, {1, 2}, (11, 0.2), None, 0),
+        (20, {1, 2}, (11, 11), None, 0),
+        (20, {1, 2}, (14.5, 3), None, 0),
+        (20, {1, 2}, (29.5, 11), None, 0),
+    ],
+)
+def test_cook_only_polling_recovers_without_chasing_periodic_pushes(
+    delay, missed, push, turn, expired
+):
+    # Drop replies, never requests. The worker must process the complete
+    # prefix in order, even if pushes happen to arrive just after each poll.
+    hub = SlowHub(delay)
+    hub.ignored = {0x07, 0x0E}
+    reads = []
+    process = hub.process
+    send = hub.send
+
+    async def start(data):
+        if push and not hub.issued:
+            hub.push_reports(*push)
+        await send(data)
+
+    def answer(data):
+        if socket.decode_routed_message(data).type_value == 0x05:
+            reads.append(asyncio.get_running_loop().time())
+            if len(reads) in missed:
+                return
+        process(data)
+
+    hub.send = start
+    hub.process = answer
+
+    async def scenario(_session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(300)
+        assert hub.reads.count(0x07) >= 7
+        assert len(reads) > max(missed, default=0)
+        if turn is not None:
+            assert [b - a for a, b in pairwise(reads[-6:])] == pytest.approx([turn] * 5)
+        assert not hub.commands
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, access=ControlAccess.READ_ONLY, errors=[SILENCE_ERROR] * expired)
+
+
 def test_one_lost_cook_reply_cannot_leave_the_next_good_reading_on_a_twenty_second_turn():
     hub = SlowHub(0.2)
     process = hub.process

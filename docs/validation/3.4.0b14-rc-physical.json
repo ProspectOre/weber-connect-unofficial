@@ -2,23 +2,12 @@
   "candidate": "3.4.0b14",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-31",
-  "runtime_sha256": "c6ce6705548e9c10f1f2c6b9d1e8c2c0b5dce6e18e232e3d713000d822d6709c",
+  "runtime_sha256": "aaf73fa51170cd38b300b10e6fdeeb04e16afb15da8b0d08332b4cf4adbf6910",
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
-  "hub_trial": {
-    "tested_commit": "f2bb201f2e0b30d950b15c523f1a9bb018fa04ec",
-    "device": "Original Connect Smart Grilling Hub with one wired probe",
-    "home_assistant": "2026.12.3",
-    "actions_completed": 62,
-    "confirmed_changes": 72,
-    "commands_sent": 102,
-    "program_reads": 30,
-    "matching_readbacks": 30,
-    "observations": "No sustained growth in sampled reply delays or sends per check. The harness paused before action 59. No command was replayed.",
-    "report": "docs/validation/3.4.0b14-hub-tests.md"
-  },
   "pending": [
+    "Repeat the wired Hub timer, target and backlog checks after the idle polling change. The earlier f2bb201f result is in docs/validation/3.4.0b14-hub-tests.md.",
     "Longer sessions, an unresponsive Hub and sustained overload on hardware.",
     "Wireless probes, settings writes, light and grill controls, and full product qualification."
   ],

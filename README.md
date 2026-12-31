@@ -25,8 +25,9 @@ shutdown commands. The check can miss a Hub that takes no commands. On 3.4.0b10 
 passes that scenario in simulation and has not run on a real Hub. Earlier unpublished
 [b12 builds failed on a Hub](docs/validation/3.4.0b12-hub-tests.md). After an error, check the device
 before trying again. The [3.4.0b14 candidate](docs/validation/3.4.0b14-readiness.md)
-changes how Home Assistant checks a running probe and schedules reads. This unpublished
-build [passed all 62 timer and probe actions on one Hub with a wired probe](docs/validation/3.4.0b14-hub-tests.md). See
+changes how Home Assistant checks a running probe and schedules reads. The first b14 trial
+[passed all 62 timer and probe actions on one Hub with a wired probe](docs/validation/3.4.0b14-hub-tests.md).
+The later change to idle polling has only been tested in simulation. See
 [all published releases](https://github.com/ProspectOre/weber-connect-unofficial/releases)
 and the [tested models and firmware](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/product-compatibility.md).
 

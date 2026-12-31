@@ -47,6 +47,9 @@ class ReadPacing:
     tried_alternate: bool = False
     last_poll: int = 0x07
     last_auxiliary: int = 0x07
+    cook_samples: deque[float] = field(default_factory=lambda: deque(maxlen=4))
+    last_auxiliary_at: float = -math.inf
+    _unshifted_poll: float = -math.inf
     prefer_target: bool = False
     settings_waiting: bool = False
     late_cook: bool = False
@@ -72,6 +75,90 @@ class ReadPacing:
             self._prompt_run = 0
         self._current_prompt = False
         self._outbound.append((kind, now))
+        if kind != 0x05:
+            self.last_auxiliary_at = now
+
+    @property
+    def consistent_cook(self) -> bool:
+        """Three similar delays on separate turns support a shorter shared interval."""
+        return (
+            len(self.cook_samples) >= 3
+            and max(self.cook_samples) - min(self.cook_samples) <= PROMPT_REPORT
+        )
+
+    @property
+    def timely_cook(self) -> bool:
+        """A cook reply that leaves half a normal turn for another read."""
+        return (
+            self.interval == STATUS_INTERVAL
+            and bool(self.cook_samples)
+            and self.cook_samples[-1] <= SLOW_READ_INTERVAL
+        )
+
+    def fast_cook_run(self, length: int) -> bool:
+        return len(self.cook_samples) >= length and max(self.cook_samples) <= SLOW_READ_INTERVAL
+
+    def observe_cook(self, delay: float) -> None:
+        """Estimate a shared turn when the other read types never answer."""
+        self.cook_samples.append(delay)
+        if self.consistent_cook and self.interval > STATUS_INTERVAL:
+            self.interval = max(STATUS_INTERVAL, max(self.cook_samples) + SEND_SPACING)
+            self.late_cook = True
+
+    def waiting_for_startup(self, first_report: float, startup_reads: int) -> bool:
+        """Two pushes can mask both cook reads if the first report followed a retry."""
+        return (
+            self._processed_at == -math.inf
+            and len(self._outbound) == startup_reads + 2
+            and self.subscribed_at + STATUS_INTERVAL
+            <= first_report
+            < self.subscribed_at + _MAX_TURN
+        )
+
+    def follows_push_clock(self, first_gap: float, next_gap: float, delay: float) -> bool:
+        """Detect unchanged report spacing across a deliberately shifted poll."""
+        return (
+            len(self.cook_samples) == 2
+            and first_gap < _MAX_TURN
+            and abs(next_gap - first_gap) <= PROMPT_REPORT
+            and abs(delay - self.cook_samples[-1]) > PROMPT_REPORT
+        )
+
+    def cook_clock(
+        self, *, reported_at: float, first_at: float, startup_spacing: float, silence_limit: float
+    ) -> float:
+        """Choose the reference point for the next ten-second cook poll."""
+        samples = self.cook_samples
+        if self.fast_cook_run(3):
+            # Anchor to the request, so reply latency does not add up.
+            # Moving one poll earlier must not bring all later reads with it.
+            return max(self.idle_cook_at, self._unshifted_poll)
+        gap = reported_at - first_at
+        if len(samples) == 2 and gap < _MAX_TURN:
+            # Wait past the next expected push, allowing for reports that
+            # arrived during subscription. If that risks silence, shift
+            # earlier, keeping at least a full turn between requests.
+            delay = samples[-1]
+            offset = max(0.0, gap - STATUS_INTERVAL) + startup_spacing
+            if STATUS_INTERVAL + offset + delay < silence_limit:
+                return reported_at + offset
+            if gap > STATUS_INTERVAL:
+                self._unshifted_poll = reported_at + STATUS_INTERVAL
+                return reported_at - min(PROMPT_REPORT + startup_spacing, delay)
+        return reported_at
+
+    def can_add_read(self, startup_reads: int) -> bool:
+        """Give at most every other answered poll one supporting read."""
+        # With uneven replies, allow one slow turn per subscription read
+        # before assuming spare capacity. A push can hide queued work.
+        return (
+            self.fast_cook_run(4)
+            and self.idle_cook_at >= self.last_auxiliary_at + STATUS_INTERVAL
+            and (
+                self.consistent_cook
+                or self.idle_cook_at >= self.subscribed_at + startup_reads * _MAX_TURN
+            )
+        )
 
     def report(self, *, prompt: bool, changing: bool, after_command: bool) -> None:
         """Count at most one prompt report per send, even in a burst."""
