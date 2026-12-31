@@ -148,44 +148,59 @@ async def test_download_leaves_the_repair_usable(hass, hass_client, rejected) ->
     assert flows[0]["context"]["source"] == SOURCE_REAUTH
 
 
-async def test_repair_saved_by_an_older_version_is_replaced(hass, hass_client) -> None:
+def _save_like_an_older_version(hass, entry_id: str, title: str) -> None:
     """Versions through 3.4.0b11 saved the hub's name to disk with the Repair."""
-    assert await async_setup_component(hass, "diagnostics", {})
-    entry = _hub(hass, TITLE, ADDRESS)
     ir.async_create_issue(
         hass,
         DOMAIN,
-        _issue_id(entry),
-        data={"entry_id": entry.entry_id},
+        f"credentials_rejected_{entry_id}",
+        data={"entry_id": entry_id},
         is_fixable=True,
         is_persistent=True,
         severity=ir.IssueSeverity.ERROR,
         translation_key="credentials_rejected",
-        translation_placeholders={"name": TITLE},
+        translation_placeholders={"name": title},
     )
-    release = asyncio.Event()
 
-    async def reject(*_args: object) -> None:
-        await release.wait()
-        raise WeberCloudCredentialError("Rejected in this test")
 
-    with patch.object(WeberCloudSession, "_async_use_socket", side_effect=reject):
+async def test_saved_repairs_lose_their_names_before_weber_answers(hass, hass_client) -> None:
+    """Starting any hub is enough, even offline, and covers a hub since removed."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    entry = _hub(hass, TITLE, ADDRESS)
+    _save_like_an_older_version(hass, entry.entry_id, TITLE)
+    _save_like_an_older_version(hass, "removed-hub", OTHER_TITLE)
+
+    async def never_answers(*_args: object) -> None:
+        await asyncio.Event().wait()
+
+    with patch.object(WeberCloudSession, "_async_use_socket", side_effect=never_answers):
         assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
-        client = await hass_client()
-        if REDACTS_REPAIRS:
-            body, export = await _download(client, entry)
-            assert TITLE not in body
-            assert export["issues"][0]["data"] == {"entry_id": "**REDACTED**"}
-            assert export["issues"][0]["translation_placeholders"] == {"name": "**REDACTED**"}
-
-        release.set()
-        async with asyncio.timeout(5):
-            while ir.async_get(hass).issues[(DOMAIN, _issue_id(entry))].is_persistent:
-                await asyncio.sleep(0.01)
-        body, _export = await _download(client, entry)
-        assert TITLE not in body
+        body, export = await _download(await hass_client(), entry)
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+    assert TITLE not in body
+    assert OTHER_TITLE not in body
+    assert len(export["issues"]) == 2
+    # The Repair is still there for the person, with the name.
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, _issue_id(entry))
+    assert issue is not None
+    assert issue.active
+    assert issue.data == {"entry_id": entry.entry_id}
+    assert issue.translation_placeholders == {"name": TITLE}
+
+
+@pytest.mark.skipif(not REDACTS_REPAIRS, reason="Home Assistant 2027.1 added this")
+async def test_home_assistant_redacts_a_saved_repair_before_a_hub_starts(hass, hass_client) -> None:
+    assert await async_setup_component(hass, "diagnostics", {})
+    assert await async_setup_component(hass, DOMAIN, {})
+    entry = _hub(hass, TITLE, ADDRESS)
+    _save_like_an_older_version(hass, entry.entry_id, TITLE)
+
+    body, export = await _download(await hass_client(), entry)
+
+    assert TITLE not in body
+    assert export["issues"][0]["data"] == {"entry_id": "**REDACTED**"}
+    assert export["issues"][0]["translation_placeholders"] == {"name": "**REDACTED**"}
 
 
 async def test_export_before_the_hub_loads(hass, hass_client) -> None:

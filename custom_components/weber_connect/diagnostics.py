@@ -44,7 +44,7 @@ TO_REDACT = {
 
 # Home Assistant 2027.1 and newer apply this to the Repairs they add to the file.
 # The credential Repair keeps no details on disk, which covers older versions; this
-# also covers one saved by an earlier version of the integration.
+# also covers one an earlier version of the integration saved, until a hub loads.
 ISSUE_KEYS_TO_REDACT = {"entry_id", "name"}
 
 

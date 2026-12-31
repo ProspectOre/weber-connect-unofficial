@@ -53,6 +53,29 @@ class _TransportSession(Protocol):
     async def async_close(self) -> None: ...
 
 
+@callback
+def _async_raise_credential_repair(
+    hass: HomeAssistant, entry_id: str, placeholders: dict[str, str] | None
+) -> None:
+    """Ask for a hub to be paired again, without saving its name to disk.
+
+    Home Assistant copies a persistent issue, with its name and data, into the
+    diagnostics download. This one doesn't need to be: after a restart, the next
+    rejected connection raises it again.
+    """
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"credentials_rejected_{entry_id}",
+        data={"entry_id": entry_id},
+        is_fixable=True,
+        is_persistent=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key="credentials_rejected",
+        translation_placeholders=placeholders,
+    )
+
+
 class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Own one transport and publish its decoded appliance status."""
 
@@ -136,9 +159,19 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # A powered-off hub is normal. Clear every retired issue at startup,
         # including one orphaned when an earlier config entry was removed.
         registry = ir.async_get(self.hass)
-        for domain, issue_id in tuple(registry.issues):
-            if domain == DOMAIN and issue_id.startswith("connection_lost_"):
-                ir.async_delete_issue(self.hass, domain, issue_id)
+        ours = [issue for (domain, _), issue in registry.issues.items() if domain == DOMAIN]
+        for issue in ours:
+            issue_id = issue.issue_id
+            if issue_id.startswith("connection_lost_"):
+                ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            elif issue_id.startswith("credentials_rejected_") and issue.is_persistent:
+                # Versions through 3.4.0b11 saved this one to disk. Replace it for
+                # every hub, because one hub's diagnostics list them all.
+                _async_raise_credential_repair(
+                    self.hass,
+                    issue_id.removeprefix("credentials_rejected_"),
+                    issue.translation_placeholders,
+                )
         self._transport_task = self.entry.async_create_background_task(
             self.hass,
             self._transport.async_run(self._async_status, self._async_error),
@@ -264,19 +297,8 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.async_set_updated_data(pending)
         if self.source == "cloud" and self.cloud_session is not None:
             if self.cloud_session.error_kind == "credentials":
-                ir.async_create_issue(
-                    self.hass,
-                    DOMAIN,
-                    f"credentials_rejected_{self.entry.entry_id}",
-                    data={"entry_id": self.entry.entry_id},
-                    is_fixable=True,
-                    # The next rejected connection raises it again after a restart.
-                    # Home Assistant copies a persistent issue, with the hub's name,
-                    # into the diagnostics download.
-                    is_persistent=False,
-                    severity=ir.IssueSeverity.ERROR,
-                    translation_key="credentials_rejected",
-                    translation_placeholders={"name": self.entry.title},
+                _async_raise_credential_repair(
+                    self.hass, self.entry.entry_id, {"name": self.entry.title}
                 )
                 return
 
