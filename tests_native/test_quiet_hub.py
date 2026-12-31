@@ -306,6 +306,31 @@ def test_failed_socket_is_replaced_at_once(failure: Exception) -> None:
     assert run.session.fast_recoveries == 1
 
 
+@pytest.mark.parametrize(
+    ("known", "access"),
+    [
+        (True, socket.ControlAccess.READ_ONLY),
+        (False, socket.ControlAccess.READ_ONLY),
+        (False, socket.ControlAccess.CONTROLS),
+        (True, socket.ControlAccess.CONTROLS),
+    ],
+)
+def test_lost_subscription_replies_after_reconnect_retry_like_a_new_socket(known, access):
+    async def configure(run: _Run) -> None:
+        run.session.controls.access = access
+        run.session._known_to_answer = known
+
+    fresh = _simulate(31, during=configure)
+    recovered = _simulate(35, [1, (4, OSError("lost"))], during=configure)
+    assert recovered.relay.connected_at == [0, 4]
+    assert recovered.reads(0x05, after=4)[0] == 14
+    assert [
+        (t - 4, kind, version) for t, kind, version in recovered.relay.sent if t >= 4
+    ] == fresh.relay.sent
+    # Losing the connection neither refreshes nor discards the previous reading.
+    assert recovered.error_times == [34]
+
+
 def test_socket_that_keeps_failing_backs_off_until_one_lasts() -> None:
     events: list[float | tuple[float, Frame]] = [1]
     lost = [2.0, 3.0, 5.0, 8.0, 14.0]

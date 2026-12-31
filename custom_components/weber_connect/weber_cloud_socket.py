@@ -1287,7 +1287,13 @@ class WeberCloudSession:
     def _pace_overdue_settings(self, now: float, capabilities_due: bool) -> None:
         """Protect an outstanding settings read before a retry resets its age."""
 
-        if self._last_report_at is None or now - self._unanswered.get(0x07, now) < STATUS_INTERVAL:
+        # The last reading can survive a reconnect until it expires. Only
+        # reports on this socket say anything about its subscription replies.
+        if (
+            self._reporting_since is None
+            or self._last_report_at is None
+            or now - self._unanswered.get(0x07, now) < STATUS_INTERVAL
+        ):
             return
         # A quick cook report on subscription may be an unrelated push.
         # Keep one turn for the first retry without inferring a slow link.
@@ -1355,7 +1361,7 @@ class WeberCloudSession:
                 self._pacing.fallback_interval = 0.0
             if (
                 now < self._last_send_at + self._pacing.interval
-                and self._last_report_at is not None
+                and self._reporting_since is not None
                 and not (self._pacing.checking_recovery and self._pacing.last_poll != 0x05)
             ):
                 return

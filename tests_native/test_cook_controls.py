@@ -1907,6 +1907,46 @@ def test_a_slow_hub_confirms_every_change_and_loses_no_message():
     simulate(hub, scenario)
 
 
+@pytest.mark.parametrize("late_by", [0, 1])
+def test_deferring_a_control_read_cannot_spin_the_receive_loop(late_by):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        receive = session._async_receive_until
+        windows = []
+
+        async def record(connection, deadline):
+            windows.append((loop.time(), deadline))
+            # Bound the test even if a future regression stops the virtual clock.
+            assert len(windows) < 5
+            return await receive(connection, deadline)
+
+        session._async_receive_until = record
+        session._answer_delays.extend((1, 1))
+        hub.ignored = {0x07, 0x05}
+        async with session.controls._change_slot(), session.extra_status_reads():
+            await asyncio.sleep(8.5)
+            await session.async_request_settings_report()
+            await asyncio.sleep(6)
+            # The settings request is pending when the cook poll comes due.
+            # Exercise both the boundary and an event loop that wakes late.
+            loop.now += late_by
+            now = loop.time()
+            assert now - session._cook_activity_at >= socket.STATUS_INTERVAL
+            assert session._slow_receiver and 0x07 in session._unanswered
+            sent = len(hub.reads)
+            await session.async_request_cook_report()
+            assert len(hub.reads) == sent
+            await asyncio.sleep(7)
+            # The receive loop owns its own poll. It sends once, then sleeps.
+            assert hub.reads[sent:] == [0x05]
+            assert len(windows) == 2
+            assert windows[-1] == (now, now + socket.STATUS_INTERVAL)
+
+    simulate(hub, scenario, known=True)
+
+
 @pytest.mark.parametrize(
     ("delay", "start"),
     [
