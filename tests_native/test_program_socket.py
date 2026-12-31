@@ -140,6 +140,8 @@ async def test_a_refused_target_read_keeps_the_connection(status_read_open):
     assert status["probes"][0]["target_temperature_c"] is None
     assert session.target_unreadable(2)
     assert session.program_read_error == "INVALID_APPLIANCE_STATE"
+    assert socket.PROGRAM_REQUEST not in session._unanswered
+    assert (0x07 in session._unanswered) == status_read_open
     assert session.message_version == 11 and not connection.closed
     # With no target read open, an error is about telemetry.
     connection.responses.append(message(0x87, tlv(0, b"\x00"), sequence=870, version=11))

@@ -141,7 +141,7 @@ class CookCommandLink(Protocol):
 
     def extra_status_reads(self) -> AbstractAsyncContextManager[None]: ...
 
-    async def async_space_sends(self) -> None: ...
+    async def async_reserve_command(self) -> None: ...
 
     async def async_takes_requests(self) -> bool: ...
 
@@ -1179,10 +1179,11 @@ class CookControls:
                     while not received.done():
                         await self._async_request(source)
                         await asyncio.wait({received}, timeout=answer_timeout)
-                    if slot is not None or (must_answer and source is Source.SETTINGS):
-                        # The command follows at once, and this read still follows new reports.
-                        # Others would refuse a second report, or act on a short-lived grill state.
-                        await self._link.async_space_sends()
+                    if slot is not None or must_answer:
+                        # Include the light, which reads cook status without a slot.
+                        # Wait before the final evidence check, never after it.
+                        # Grill prechecks keep their original timing.
+                        await self._link.async_reserve_command()
                 report = read.report
             except Exception as exc:
                 raise CookControlError(failure) from exc
@@ -1249,7 +1250,7 @@ class CookControls:
                         # Exclude only that bounded wait. Both command writes still count.
                         waiting_since = loop.time()
                         await self._async_wait_for_plan(command, finished)
-                        await self._link.async_space_sends()
+                        await self._link.async_reserve_command()
                         waited = min(PLAN_STORED_TIMEOUT, loop.time() - waiting_since)
                         window.reschedule(deadline + waited)
                     if finished.done():
