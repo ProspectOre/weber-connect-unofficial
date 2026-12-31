@@ -12,6 +12,8 @@ controls have still never been tried on a real grill.
   Ambient, case and segment temperatures on a wireless probe can change too.
   A first complete time estimate or a matching reply that supplies a missing target
   no longer causes a false conflict.
+- If a setting changes while Home Assistant waits to send, it checks the latest reported
+  value before deciding whether to write. Unrelated status updates leave that value intact.
 - Slow connections share time between cook, settings, capability and probe target reads.
   A burst of cook reports can no longer crowd out a settings retry or cancel a needed read
   just because it contains several snapshots.

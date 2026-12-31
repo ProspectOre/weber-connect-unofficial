@@ -1777,6 +1777,44 @@ def test_settings_are_sent_once_and_confirmed_by_the_hub():
     assert kinds(hub) == [0x09] * 3
 
 
+@pytest.mark.parametrize(
+    ("key", "tag", "choice", "wanted", "other"),
+    [
+        ("display_name", 7, "Patio", b"Patio", b"Hub"),
+        ("temperature_unit", 6, "fahrenheit", b"\x01", b"\x00"),
+        ("display_content", 22, "both", b"\x03", b"\x01"),
+    ],
+)
+@pytest.mark.parametrize("changed_away", [False, True])
+def test_setting_uses_the_latest_explicit_value_after_waiting_for_space(
+    key, tag, choice, wanted, other, changed_away
+):
+    hub = SimulatedHub()
+    hub.capabilities = capabilities(interfaces=0, grill_limits=())
+    hub.settings[tag] = wanted if changed_away else other
+
+    async def scenario(session):
+        change = getattr(session.controls, f"async_set_{key}")
+        reserve = session.async_reserve_command
+
+        async def wait():
+            # Another controller changes this setting, then the Hub
+            # sends a partial status that says nothing about it.
+            hub.settings[tag] = other if changed_away else wanted
+            hub.push(0x83, tlv(tag, hub.settings[tag]))
+            hub.push(0x83, tlv(17, hub.power))
+            await asyncio.sleep(1)
+            await reserve()
+
+        with patch.object(session, "async_reserve_command", wait):
+            await change(choice)
+        assert hub.settings[tag] == wanted
+        assert kinds(hub) == ([0x09] if changed_away else [])
+        assert session.controls.confirmed_changes == int(changed_away)
+
+    simulate(hub, scenario, known=True)
+
+
 def test_a_setting_the_hub_ignores_or_shortens_is_unconfirmed():
     hub = SimulatedHub()
 

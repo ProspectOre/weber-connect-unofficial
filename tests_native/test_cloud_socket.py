@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import ssl
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1113,13 +1114,34 @@ async def test_subscription_pacing_and_unrecognized_frame_before_status() -> Non
 
 
 @pytest.mark.asyncio
-async def test_two_pushed_reports_cannot_shorten_the_interval_between_cook_reads() -> None:
+@pytest.mark.parametrize("kind", [0x05, 0x07])
+async def test_an_unanswered_read_retries_at_the_original_deadline(kind) -> None:
+    connection = FakeConnection()
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
+    session._connection = connection
+    loop = asyncio.get_running_loop()
+    now = math.nextafter(128.0, 0.0, steps=3)
+    deadline = now + 10
+    assert deadline - now < 10
+    async with session.extra_status_reads():
+        with patch.object(loop, "time", return_value=now) as clock:
+            await session._async_read_open_socket(kind)
+            clock.return_value = math.nextafter(deadline, 0.0)
+            await session._async_read_open_socket(kind)
+            assert len(connection.sent) == 1
+            clock.return_value = deadline
+            await session._async_read_open_socket(kind)
+            assert len(connection.sent) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now", [100.0, math.nextafter(128.0, 0.0, steps=3)])
+async def test_two_pushed_reports_cannot_shorten_the_interval_between_cook_reads(now) -> None:
     connection = FakeConnection([routed(0x80) for _ in range(3)])
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
     session._connection = connection
     session._answer_delays.extend([0.2] * 3)
     loop = asyncio.get_running_loop()
-    now = loop.time()
     async with session.extra_status_reads():
         with patch.object(loop, "time", return_value=now) as clock:
             await session.async_request_cook_report()

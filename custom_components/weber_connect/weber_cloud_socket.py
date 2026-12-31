@@ -1181,11 +1181,13 @@ class WeberCloudSession:
         now = asyncio.get_running_loop().time()
         asked_at = self._unanswered.get(type_value)
         waiting = self._extra_reads_left is not None
+        # Match the event loop's absolute deadlines. Subtracting two
+        # clock values can make an on-time retry look slightly early.
         if (
             waiting
             and type_value == 0x05
             and self._pacing.draining
-            and now - self._last_send_at < ANSWER_MATCH_WINDOW
+            and now < self._last_send_at + ANSWER_MATCH_WINDOW
         ):
             return
         if waiting and now < self._pacing.read_at:
@@ -1203,7 +1205,7 @@ class WeberCloudSession:
                 and self._last_send_at == self._first_asked_at
                 and self._last_report_at is not None
                 and self._last_report_at > self._first_asked_at
-                and now - self._last_send_at < ANSWER_TIMEOUT
+                and now < self._last_send_at + ANSWER_TIMEOUT
             ):
                 return
             # A report that came by itself doesn't show that a slow Hub is ready for more.
@@ -1211,18 +1213,18 @@ class WeberCloudSession:
                 self._pushed_reports
                 and (self._pushed_reports > 1 or self._uneven_replies or self._slow_receiver)
                 and not self._hub_behind
-                and now - self._cook_activity_at < SLOW_READ_INTERVAL
+                and now < self._cook_activity_at + SLOW_READ_INTERVAL
             ):
                 return
             if (
                 (self._slow_receiver or self._uneven_replies)
-                and now - self._last_send_at < ANSWER_TIMEOUT
+                and now < self._last_send_at + ANSWER_TIMEOUT
                 and (self._pushed_reports or self._last_send_at > self._first_asked_at)
             ):
                 return
-            if now - self._last_cook_request < self._cook_read_interval:
+            if now < self._last_cook_request + self._cook_read_interval:
                 return
-        if asked_at is not None and now - asked_at < ANSWER_TIMEOUT:
+        if asked_at is not None and now < asked_at + ANSWER_TIMEOUT:
             return
         connection = self._connection
         if connection is None:
@@ -1453,7 +1455,7 @@ class WeberCloudSession:
             pending_since = max(
                 self._unanswered.get(0x07, -math.inf), self._unanswered.get(0x05, -math.inf)
             )
-            if self._slow_receiver and now - pending_since < ANSWER_TIMEOUT:
+            if self._slow_receiver and now < pending_since + ANSWER_TIMEOUT:
                 return
             await self._async_send(0x07, message_version=self.message_version)
         if capabilities_due:

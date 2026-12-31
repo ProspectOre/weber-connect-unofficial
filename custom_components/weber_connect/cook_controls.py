@@ -1138,14 +1138,16 @@ class CookControls:
 
     async def _async_set(self, key: str, value: str, command: CookCommand) -> None:
         async with self._change_slot():
-            settings = await self._async_current_report(
+            await self._async_current_report(
                 Source.SETTINGS,
                 lambda report: _setting_readable(report, key),
                 failure="setting_unreadable",
                 must_answer=True,
                 answer_timeout=SETTINGS_ANSWER_TIMEOUT,
             )
-            if settings[key] != value:
+            # A newer report may have changed this setting during the
+            # send reservation. Unrelated partial reports omit the key.
+            if self._settings[key] != value:
                 await self._async_change(
                     lambda report: report[key] == value,
                     command,
