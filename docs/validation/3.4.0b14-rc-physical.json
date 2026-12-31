@@ -1,0 +1,15 @@
+{
+  "candidate": "3.4.0b14",
+  "release_channel": "prerelease",
+  "evidence_date": "2026-12-30",
+  "runtime_sha256": "cf9b6167a2fa624bb771121b4f684b06f435e665c3eca105ff98d698b0a240bd",
+  "identifiers": "redacted",
+  "status": "pending_hardware_validation",
+  "verified": {},
+  "pending": [
+    "Retest all timer and probe actions, including the early and late replacements. Compare check and readback timings over the entire workload.",
+    "All other physical checks remain open. Only simulations have exercised this build."
+  ],
+  "instructions": "docs/validation/3.4.0b14-readiness.md",
+  "product_matrix": "docs/product-compatibility.md"
+}

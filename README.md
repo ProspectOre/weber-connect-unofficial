@@ -22,8 +22,11 @@ were confirmed, but the Hub took no commands for minutes at a time. 3.4.0b10 che
 that before it changes a timer, probe target, setting or light, but not before grill, burner and
 shutdown commands. The check can miss a Hub that takes no commands. On 3.4.0b10 timers worked and all
 30 probe targets were confirmed. On 3.4.0b11 the check wrongly refused 4 changes. 3.4.0b13
-passes that scenario in simulation and has not run on a real Hub. Unpublished test builds with the same
-change still failed there, so a timer or probe target change can still be refused or reported wrongly. See
+passes that scenario in simulation and has not run on a real Hub. Unpublished builds
+[still failed on a Hub](docs/validation/3.4.0b12-hub-tests.md). After an error, check the device
+before trying again. The [3.4.0b14 candidate](docs/validation/3.4.0b14-readiness.md)
+changes how Home Assistant checks a running probe and schedules reads. It is unpublished
+and still needs a real Hub test. See
 [all published releases](https://github.com/ProspectOre/weber-connect-unofficial/releases)
 and the [tested models and firmware](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/product-compatibility.md).
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.4.0b14 — Delayed Hub replies (unpublished)
+
+The changes below have only run in simulation. A real Hub refused a replacement on the last
+unpublished b12 build. If a change fails, check the device before trying again. Grill and burner
+controls have still never been tried on a real grill.
+
+- When changing or clearing a probe target, Home Assistant accepts a new estimate of time
+  remaining on the same running target. It still stops if the reports disagree about the
+  target, session, state or temperature.
+- Slow connections share time between cook, settings, capability and probe target reads.
+  A burst of cook reports can no longer crowd out a settings retry or cancel a needed read
+  just because it contains several snapshots.
+- Home Assistant gives the Hub up to 15 seconds to report storing a plan before
+  starting it. It then checks the running plan and reads back the target value within
+  the confirmation window. A late response can still leave the result uncertain.
+
+The request check still stops at 25 seconds. Commands go out once. Checks before changing
+grill temperature, changing a burner or shutting down are unchanged.
+
 ## 3.4.0b13 — Ready for Home Assistant 2027.1
 
 Grill and burner controls have still never been tried on a real grill. Stay beside it.

@@ -58,11 +58,11 @@ Home Assistant retains no credential after the flow is discarded.
   for appliance status normally every 10 seconds, and for cook status only when no cook
   report has arrived for 10 seconds, because some hubs push reports and others
   only answer.
-- On a slow connection, cook, settings and capability polls share one schedule.
-  Alternate cook reads with settings or a due capability retry. Never skip two
-  consecutive settings turns for capability retries. An unanswered poll can
-  delay another read while it is fresh. A later cook send cannot renew its age.
-  After a stall, allow 10 to 20 seconds per turn while measuring the response.
+- On a slow connection, use a shared poll every 10 to 20 seconds. Alternate cook
+  and auxiliary reads. Recent independent cook reports can cover a cook turn.
+  At least every other auxiliary turn goes to settings. A capability retry or
+  one background probe read can use the intervening turn. Each poll ages from
+  its own send, even when reports keep arriving for a different request.
 - Older answers sometimes arrive just after a later message. A pushed report
   alone cannot establish how quickly the hub processes requests. With only the
   subscription answers, allow one extra read during a check. With more evidence
