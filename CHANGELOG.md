@@ -1,22 +1,35 @@
 # Changelog
 
-## 3.4.0b12 — Checking for late replies
+## 3.4.0b13 — Ready for Home Assistant 2027.1
 
 Grill and burner controls have still never been tried on a real grill. Stay beside it.
 
-- On 3.4.0b11, Home Assistant refused one probe target and three clears while a Hub was still
-  reporting. When readings arrive quickly but the expected answer is missing, Home Assistant can
-  now ask for a limited number of extra status reports. It backs off on slower devices.
-  This change has passed in simulation only.
-- The request check still stops at 25 seconds. A status report alone cannot pass it. The checks
-  before changing the grill temperature or a burner, or shutting down, are unchanged. No command
-  is retried.
+**Known problem**
+
+- Changing a timer or probe target can still fail while a Hub is answering. Home Assistant may
+  refuse the change, or report a target as not changed when it was. On 3.4.0b11 a real Hub had 4 of
+  36 changes refused. Later unpublished test builds, which included this version's extra status
+  reports, still failed on a real Hub. After an error, check the device before you try again.
+  This version has been tested only in simulation.
+
+**What works differently**
+
+- When readings arrive quickly but the expected answer to a check is missing, Home Assistant can now
+  ask for a limited number of extra status reports. It backs off on slower devices. The check still
+  stops at 25 seconds, and a status report alone cannot pass it. The checks before changing the grill
+  temperature or a burner, or shutting down, are unchanged. No command is retried.
+- The integration now tells Home Assistant that it uses Bluetooth and the cloud, so the Marketplace
+  can filter on that.
+
+**Fixed**
+
 - **Download diagnostics** could include a hub's name if Weber had rejected that hub's credentials.
   The file now leaves it out. After a restart, the message to pair the hub again returns once Weber
   rejects the connection again, instead of straight away. If you shared such a file, check it for
   the name.
-- The integration now tells Home Assistant that it uses Bluetooth and the cloud, so the Marketplace
-  can filter on that.
+
+The tests pass on Home Assistant 2027.1.0b0. There is no 3.4.0b12: that number was used for test
+builds that were never published.
 
 ## 3.4.0b11 — More time for a Hub that answers late
 
