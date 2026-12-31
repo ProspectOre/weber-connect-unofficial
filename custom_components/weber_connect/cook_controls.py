@@ -183,6 +183,7 @@ class _CookComparison:
     """Follow ordered cook reports while waiting to change a slot or the lights."""
 
     selection: tuple[SlotGroup, int] | Literal["light"]
+    target_dc: int | None = None
     timer_totals: set[int] = field(default_factory=set)
     saw_advance: bool = False
     report_with_targets: CookReport | None = None
@@ -207,16 +208,28 @@ class _CookComparison:
         after = _row(current[group], number)
         if before == after:
             return True
-        if before.get("state") not in RUNNING_SESSION_STATES:
-            return False
         if group == "probes":
-            return (
-                _is_simple_target(before)
+            state = before.get("state")
+            if state not in FREE_SESSION_STATES and not (
+                state in OCCUPIED_SESSION_STATES and _is_simple_target(before)
+            ):
+                return False
+            running = (
+                state in RUNNING_SESSION_STATES
                 and before.get("session_id") is not None
                 and before.get("step_id") is not None
-                and probe_progress_only(before, after)
             )
+            # Crossing the requested temperature vetoes the whole read,
+            # even if another push takes the probe back below it.
+            if self.target_dc is not None and any(
+                row.get("probe_temp_dc") is None or row["probe_temp_dc"] >= self.target_dc
+                for row in (before, after)
+            ):
+                return False
+            return probe_progress_only(before, after, running=running)
 
+        if before.get("state") not in RUNNING_SESSION_STATES:
+            return False
         # During cancellation the same timer may count down. Its two counters
         # are truncated to seconds, so the totals can differ by one second
         # across the entire read. A fresh allowance per pair would allow drift.
@@ -821,27 +834,29 @@ class CookControls:
             raise CookControlError("target_unreadable")
 
     async def _async_slot_report(
-        self, group: SlotGroup, slot: int, *, must_answer: bool = True
+        self, group: SlotGroup, slot: int, *, must_answer: bool = True, target_dc: int | None = None
     ) -> CookReport:
         """Read one probe or timer while other slots continue reporting."""
 
         return await self._async_current_report(
-            must_answer=must_answer, comparison=_CookComparison((group, slot))
+            must_answer=must_answer, comparison=_CookComparison((group, slot), target_dc)
         )
 
     async def async_set_probe_target(self, slot: int, celsius: float) -> None:
         """Replace a probe's simple target with one temperature."""
 
         async with self._change_slot():
-            report = await self._async_slot_report("probes", slot)
-            probe = _row(report["probes"], slot)
             target_dc = round(celsius * 10) if math.isfinite(celsius) else MAX_TARGET_DC + 1
+            report = await self._async_slot_report("probes", slot, target_dc=target_dc)
+            probe = _row(report["probes"], slot)
             self._validate_probe_target(probe, slot, target_dc)
             replacing = await self._async_remove_target(probe, slot)
             if replacing:
                 try:
                     async with self._link.extra_status_reads():
-                        latest = await self._async_slot_report("probes", slot, must_answer=False)
+                        latest = await self._async_slot_report(
+                            "probes", slot, must_answer=False, target_dc=target_dc
+                        )
                     current = _row(latest["probes"], slot)
                     if current.get("state") not in FREE_SESSION_STATES:
                         raise CookControlError("probe_state_unknown", number=str(slot + 1))

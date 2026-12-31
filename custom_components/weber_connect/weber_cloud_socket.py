@@ -272,6 +272,7 @@ class WeberCloudSession:
         self._pushed_reports = 0
         self._uneven_replies = False
         self._first_asked_at = -math.inf
+        self._check_sent = False
         # Whether this change's check was answered only after a later message.
         self._hub_behind = False
         self._last_cook_request = -math.inf
@@ -722,7 +723,7 @@ class WeberCloudSession:
                     received_at - self._last_send_at <= PROMPT_REPORT
                     and (
                         sent < self._last_send_at
-                        or (self.controls.changing and self._first_asked_at < sent)
+                        or (self._check_sent and self._first_asked_at < sent)
                     )
                 )
             self._answer_delays.append(received_at - self._last_send_at)
@@ -943,6 +944,13 @@ class WeberCloudSession:
         connection = self._connection
         if connection is None:
             raise WeberCloudSocketError("The Hub is not connected.")
+        try:
+            return await self._async_wait_for_answer(connection)
+        finally:
+            self._check_sent = False
+
+    async def _async_wait_for_answer(self, connection: ClientConnection) -> bool:
+        """Measure only checks actually sent by this change on this connection."""
         self._pacing.paired_push = False
         self._request_answered.clear()
         repeat = False
@@ -973,6 +981,7 @@ class WeberCloudSession:
                     )
                     if not repeat:
                         self._first_asked_at = self._last_send_at
+                        self._check_sent = True
                         # Coalesce an imminent idle poll with this check. A later
                         # regular poll can still bring out a held reply.
                         if (
@@ -1031,7 +1040,10 @@ class WeberCloudSession:
         asked_at = self._unanswered.get(0x0E)
         if asked_at is None or now - asked_at > ANSWER_MATCH_WINDOW:
             return False
-        if self._extra_reads_left is not None:
+        # A background reply still counts toward capability support. It has
+        # no check latency and cannot restart this change's read budget.
+        remaining = self._extra_reads_left if self._check_sent else None
+        if remaining is not None:
             if oldest is not None and not self._request_answered.is_set():
                 self._pacing.answered(
                     now,
@@ -1041,14 +1053,11 @@ class WeberCloudSession:
                     after_question=self._last_send_at == asked_at,
                     startup=self._startup_samples_only,
                     pushes=self._pushed_reports,
-                    extra_reads=MAX_EXTRA_READS - self._extra_reads_left,
+                    extra_reads=MAX_EXTRA_READS - remaining,
                 )
             # A late answer after another send can leave work queued across
             # command steps. Pace the reads without changing the check deadline.
-            if (
-                self._extra_reads_left < MAX_EXTRA_READS
-                and now - self._last_send_at > PROMPT_REPORT
-            ):
+            if remaining < MAX_EXTRA_READS and now - self._last_send_at > PROMPT_REPORT:
                 self._pacing.congested = True
             self._pacing.draining = (
                 now - self._first_asked_at >= ANSWER_TIMEOUT
@@ -1067,7 +1076,7 @@ class WeberCloudSession:
                 self._pacing.congested = False
         self._note_answer(0x0E, now)
         self._request_answered.set()
-        if self._extra_reads_left is not None:
+        if remaining is not None:
             # A slow Hub can also answer after a later message, but not promptly after it.
             self._hub_behind = 0 < now - self._last_send_at <= PROMPT_REPORT and (
                 self._last_send_at > self._first_asked_at
@@ -1088,6 +1097,8 @@ class WeberCloudSession:
         if 0x0E in self._unanswered:
             self._answers_needed = ANSWERS_NEEDED
         self._unanswered.clear()
+        self._first_asked_at = -math.inf
+        self._check_sent = False
         self._extra_read_at = math.inf
         self._extra_reads_left = None
         self._answer_delays.clear()

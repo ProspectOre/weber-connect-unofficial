@@ -2188,6 +2188,155 @@ def test_another_timer_and_probe_can_update_during_a_target_read():
     simulate(hub, scenario, known=True)
 
 
+@pytest.mark.parametrize("operation", ["set", "clear", "replace", "after removal"])
+@pytest.mark.parametrize("progress", [False, True])
+def test_a_warming_probe_during_the_send_reservation(operation, progress):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        controls = session.controls
+        probe = hub.probes[0]
+        if operation != "set":
+            await controls.async_set_probe_target(0, 60)
+        if progress:
+            probe["extra"] = probe_times(0, 950)
+        reserve = session.async_reserve_command
+        updates = []
+
+        def warm():
+            updates.append(kinds(hub))
+            probe["temperature"] += 1
+            if progress and probe["state"] == ACTIVE:
+                probe["extra"] = probe_times(600000, 1050)
+            hub.report()
+
+        async def wait():
+            if not updates and (operation != "after removal" or probe["state"] == PROBED):
+                asyncio.get_running_loop().call_later(1, warm)
+                await asyncio.sleep(2)
+            await reserve()
+
+        with patch.object(session, "async_reserve_command", wait):
+            if operation == "clear":
+                await controls.async_clear_probe_target(0)
+            else:
+                await controls.async_set_probe_target(0, 71.1)
+        before = [] if operation == "set" else [4, 1]
+        assert updates == [before + ([1] if operation == "after removal" else [])]
+        assert (
+            kinds(hub)
+            == {
+                "set": [4, 1],
+                "clear": [4, 1, 1],
+                "replace": [4, 1, 1, 4, 1],
+                "after removal": [4, 1, 1, 4, 1],
+            }[operation]
+        )
+        assert controls.confirmed_changes == {"set": 1, "clear": 2}.get(operation, 3)
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("state", [READY, COMPLETE, ACTIVE])
+@pytest.mark.parametrize(
+    "fault", ["none", "missing", "sentinel", "guided", "identity", "same tick"]
+)
+def test_only_a_reading_on_the_same_manual_probe_can_change_during_clear(state, fault):
+    hub = SimulatedHub()
+    probe = hub.probes[0]
+    probe.update(state=state, plan=1)
+    if fault == "guided":
+        probe["program"] = GUIDED
+    report = hub.report
+
+    def burst():
+        hub.report = report
+        report()
+        probe["temperature"] -= 1
+        if fault == "missing":
+            probe["temperature"] = None
+        elif fault == "sentinel":
+            probe["temperature"] = 32768
+        elif fault == "identity":
+            probe["extra"] = tlv(20, b"another")
+        if fault == "same tick":
+            report_on_same_tick(hub, report)
+        else:
+            report()
+
+    async def scenario(session):
+        hub.report = burst
+        change = session.controls.async_clear_probe_target(0)
+        if fault == "none":
+            await change
+            assert kinds(hub) == [1]
+        else:
+            await refused(change, "report_unclear")
+            assert not hub.commands
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("fault", ["at target", "reached then cooled", "disconnected", "plan"])
+def test_a_conflict_after_removal_cannot_start_a_new_target(fault):
+    hub = SimulatedHub()
+    probe = hub.probes[0]
+    probe.update(state=ACTIVE, plan=1)
+
+    async def scenario(session):
+        reserve = session.async_reserve_command
+
+        async def wait():
+            if probe["state"] == PROBED:
+                if fault == "plan":
+                    probe["plan"] += 1
+                else:
+                    probe["temperature"] = None if fault == "disconnected" else 711
+                hub.report()
+                if fault == "reached then cooled":
+                    probe["temperature"] = 710
+                    hub.report()
+                await asyncio.sleep(1)
+            await reserve()
+
+        with patch.object(session, "async_reserve_command", wait):
+            await refused(session.controls.async_set_probe_target(0, 71.1), "target_not_replaced")
+        assert kinds(hub) == [1]
+        assert session.controls.confirmed_changes == 1
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("previous_check", [False, True])
+def test_a_background_capability_reply_cannot_start_a_drain(previous_check):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        if previous_check:
+            assert await session.async_takes_requests()
+            await asyncio.sleep(11)
+            session._pacing.congested = True
+        hub.ignored = {0x0E}
+        await session._async_send(0x0E)
+        async with session.controls._change_slot(), session.extra_status_reads():
+            await asyncio.sleep(1)
+            hub.push(0x88, hub.capabilities)
+            await asyncio.sleep(0.1)
+            assert 0x0E not in session._unanswered
+            assert not session._pacing.draining
+            assert session._pacing.interval == socket.STATUS_INTERVAL
+            count = hub.reads.count(0x05)
+            if previous_check:
+                # Preserve the existing slow turn, without adding a drain.
+                await asyncio.sleep(9)
+            await session.async_request_cook_report()
+            assert hub.reads.count(0x05) == count + 1
+        session._forget_questions()
+        assert session._first_asked_at == -math.inf
+
+    simulate(hub, scenario, known=previous_check)
+
+
 @pytest.mark.parametrize("fault", ["temperature", "plan", "removed", "restore"])
 def test_a_conflict_at_the_selected_probe_still_vetoes_the_change(fault):
     hub = SimulatedHub()
@@ -2359,7 +2508,7 @@ def test_target_readback_between_cook_reports_is_not_a_probe_change(operation, c
                 if operation == "timer":
                     hub.timers[0] = (ACTIVE, 60000, 0)
                 else:
-                    probe["temperature"] += 1
+                    probe["plan"] += 1
             report()
 
         hub.report = burst
@@ -2421,7 +2570,9 @@ def test_new_value_for_an_already_known_target_still_stops_removal():
         "same tick",
         "backwards",
         "plan",
-        "temperature",
+        "temperature missing",
+        "temperature duplicated",
+        "temperature reached",
         "state",
         "unknown field",
         "session",
@@ -2454,8 +2605,12 @@ def test_a_progress_update_cannot_mask_a_probe_conflict(fault):
                 probe["extra"] = probe_times(600000, 949)
             elif fault in ("plan", "restored"):
                 probe["plan"] += 1
-            elif fault == "temperature":
-                probe["temperature"] += 1
+            elif fault == "temperature missing":
+                probe["temperature"] = None
+            elif fault == "temperature duplicated":
+                probe["extra"] += tlv(10, b"\xfb\x00")
+            elif fault == "temperature reached":
+                probe["temperature"] = 711
             elif fault == "state":
                 probe["state"] = ACTIVE
             elif fault == "unknown field":

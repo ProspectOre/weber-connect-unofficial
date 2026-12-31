@@ -596,27 +596,35 @@ def parse_probe_session_status_tlv(payload: bytes, *, strict: bool = False) -> d
     return row
 
 
-def probe_progress_only(before: dict[str, Any], after: dict[str, Any]) -> bool:
-    """Compare a running probe's estimates without dropping unknown wire fields."""
+def probe_progress_only(before: dict[str, Any], after: dict[str, Any], *, running: bool) -> bool:
+    """Allow a new reading or running estimate without losing unknown wire fields."""
 
-    # A target's time remaining is an estimate. It can start at zero and
-    # increase later. Elapsed time must not go backwards, even within a
-    # single display second. Check the original milliseconds for both rows.
-    counters = ("time_remaining_s", "time_elapsed_s", "raw_tlv_hex")
-    if before | {k: after.get(k) for k in counters} != after:
+    changes = ["raw_tlv_hex", "probe_temp_dc", "probe_temp_c", "probe_temp_f"]
+    if running:
+        changes.extend(("time_remaining_s", "time_elapsed_s"))
+    if before | {k: after.get(k) for k in changes} != after:
         return False
+
     reports = []
     elapsed = []
     for row in (before, after):
         fields = parse_tlv(hex_to_bytes(row["raw_tlv_hex"]), strict=True)
-        for tag in (5, 6):
-            values = fields.get(tag, [])
-            if len(values) != 1 or len(values[0]) != 4:
-                return False
-        del fields[5]
-        elapsed.append(int.from_bytes(fields.pop(6)[0], "little"))
+        readings = fields.pop(10, [])
+        if len(readings) != 1 or len(readings[0]) != 2 or row["probe_temp_c"] is None:
+            return False
+        # Some reports have no estimate. When present, the remaining time
+        # can rise, but elapsed milliseconds must never go backwards.
+        if running and (5 in fields or 6 in fields):
+            for tag in (5, 6):
+                values = fields.get(tag, [])
+                if len(values) != 1 or len(values[0]) != 4:
+                    return False
+            del fields[5]
+            elapsed.append(int.from_bytes(fields.pop(6)[0], "little"))
         reports.append(fields)
-    return reports[0] == reports[1] and elapsed[0] <= elapsed[1]
+    return reports[0] == reports[1] and (
+        not elapsed or (len(elapsed) == 2 and elapsed[0] <= elapsed[1])
+    )
 
 
 def parse_timed_session_status_tlv(payload: bytes, *, strict: bool = False) -> dict[str, Any]:
