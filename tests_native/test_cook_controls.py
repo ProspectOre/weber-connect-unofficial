@@ -62,7 +62,7 @@ from tests_native.test_quiet_hub import _VirtualLoop
 
 ZERO = bytes(16)
 GUIDED = bytes(range(16))
-IDLE, PROBED, READY, ACTIVE, COMPLETE = 1, 2, 4, 5, 7
+IDLE, PROBED, READY, ACTIVE, COMPLETE, ACTIVE_FIXED = 1, 2, 4, 5, 7, 9
 READS = {0x05, 0x07, 0x0B, 0x0E}
 GRILL_MODE, MANUAL_MODE = 1, 7
 MAIN, SEAR, BROILER = 10, 12, 14
@@ -161,7 +161,7 @@ class SimulatedHub:
             row += tlv(7, b"\x02") + tlv(12, bytes([probe["state"]]))
             if probe["temperature"] is not None:
                 row += tlv(10, probe["temperature"].to_bytes(2, "little"))
-            payload += tlv(4, row)
+            payload += tlv(4, row + probe.get("extra", b""))
         for slot, (state, remaining, elapsed) in self.timers.items():
             row = tlv(1, bytes([slot])) + tlv(12, bytes([state]))
             row += tlv(5, remaining.to_bytes(4, "little")) + tlv(6, elapsed.to_bytes(4, "little"))
@@ -2232,6 +2232,123 @@ def test_a_different_or_uncertain_countdown_is_never_cancelled(fault):
         ):
             await refused(session.controls.async_cancel_timer(0), "report_unclear")
         assert not hub.commands
+
+    simulate(hub, scenario, known=True)
+
+
+def probe_times(remaining, elapsed):
+    return tlv(5, remaining.to_bytes(4, "little")) + tlv(6, elapsed.to_bytes(4, "little"))
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ((0, 950), (600000, 1050)),  # First estimate arrives during the read.
+        ((600000, 1000), (600000, 1100)),  # Only the wire milliseconds change.
+        ((600000, 1950), (599900, 2050)),
+        ((540000, 3000), (600000, 3000)),
+    ],
+)
+@pytest.mark.parametrize("replace_target", [True, False])
+def test_running_probe_progress_does_not_block_a_change(first, second, replace_target):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        controls = session.controls
+        await controls.async_set_probe_target(0, 60)
+        probe = hub.probes[0]
+        probe.update(state=ACTIVE_FIXED, extra=probe_times(*first))
+        report = hub.report
+
+        def burst():
+            report()
+            if probe["state"] == ACTIVE_FIXED:
+                hub.uptime += 99
+                probe["extra"] = probe_times(*second)
+                report()
+
+        with patch.object(hub, "report", burst):
+            if replace_target:
+                await controls.async_set_probe_target(0, 71.1)
+                assert kinds(hub) == [4, 1, 1, 4, 1]
+                assert session._probe_targets.read_counts["matched"] == 2
+            else:
+                await controls.async_clear_probe_target(0)
+                assert kinds(hub) == [4, 1, 1]
+                assert probe["state"] == PROBED
+        assert controls.confirmed_changes == 2 + replace_target
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "same tick",
+        "backwards",
+        "plan",
+        "temperature",
+        "state",
+        "unknown field",
+        "session",
+        "step",
+        "program",
+        "missing",
+        "duplicate",
+        "malformed",
+        "prompt",
+        "restored",
+    ],
+)
+def test_a_progress_update_cannot_mask_a_probe_conflict(fault):
+    hub = SimulatedHub()
+
+    async def scenario(session):
+        controls = session.controls
+        await controls.async_set_probe_target(0, 60)
+        probe = hub.probes[0]
+        probe.update(state=ACTIVE_FIXED, extra=probe_times(0, 950))
+        report = hub.report
+
+        def burst():
+            report()
+            probe["extra"] = probe_times(600000, 1050)
+            if fault == "same tick":
+                report_on_same_tick(hub, report)
+                return
+            if fault == "backwards":
+                probe["extra"] = probe_times(600000, 949)
+            elif fault in ("plan", "restored"):
+                probe["plan"] += 1
+            elif fault == "temperature":
+                probe["temperature"] += 1
+            elif fault == "state":
+                probe["state"] = ACTIVE
+            elif fault == "unknown field":
+                probe["extra"] += tlv(90, b"\x01")
+            elif fault == "session":
+                probe["extra"] += tlv(2, b"\x02")
+            elif fault == "step":
+                probe["extra"] += tlv(7, b"\x03")
+            elif fault == "program":
+                probe["program"] = GUIDED
+            elif fault == "missing":
+                probe["extra"] = tlv(5, bytes(4))
+            elif fault == "duplicate":
+                probe["extra"] += tlv(6, bytes(4))
+            elif fault == "malformed":
+                probe["extra"] = tlv(5, bytes(3)) + tlv(6, bytes(4))
+            else:
+                probe["extra"] += tlv(9, bytes(4))
+            hub.uptime += 99
+            report()
+            if fault == "restored":
+                probe["plan"] -= 1
+                report()
+
+        with patch.object(hub, "report", burst):
+            await refused(controls.async_set_probe_target(0, 71.1), "report_unclear")
+        assert kinds(hub) == [4, 1]
 
     simulate(hub, scenario, known=True)
 

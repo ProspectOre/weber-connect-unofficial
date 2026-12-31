@@ -596,6 +596,29 @@ def parse_probe_session_status_tlv(payload: bytes, *, strict: bool = False) -> d
     return row
 
 
+def probe_progress_only(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Compare a running probe's estimates without dropping unknown wire fields."""
+
+    # A target's time remaining is an estimate. It can start at zero and
+    # increase later. Elapsed time must not go backwards, even within a
+    # single display second. Check the original milliseconds for both rows.
+    counters = ("time_remaining_s", "time_elapsed_s", "raw_tlv_hex")
+    if before | {k: after.get(k) for k in counters} != after:
+        return False
+    reports = []
+    elapsed = []
+    for row in (before, after):
+        fields = parse_tlv(hex_to_bytes(row["raw_tlv_hex"]), strict=True)
+        for tag in (5, 6):
+            values = fields.get(tag, [])
+            if len(values) != 1 or len(values[0]) != 4:
+                return False
+        del fields[5]
+        elapsed.append(int.from_bytes(fields.pop(6)[0], "little"))
+        reports.append(fields)
+    return reports[0] == reports[1] and elapsed[0] <= elapsed[1]
+
+
 def parse_timed_session_status_tlv(payload: bytes, *, strict: bool = False) -> dict[str, Any]:
     """Parse a non-probe timed cook session nested inside INCOMING_STATUS."""
 

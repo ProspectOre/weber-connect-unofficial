@@ -43,7 +43,7 @@ from .cook_commands import (
 )
 from .options import ControlAccess, WeberOptions
 from .report_clock import clock_is_newer
-from .saber_frames import DISPLAY_CONTENT, TEMPERATURE_UNITS
+from .saber_frames import DISPLAY_CONTENT, TEMPERATURE_UNITS, probe_progress_only
 from .state import ACTIVE_COOK_MODES, ACTIVE_SESSION_STATES, STOPPED_DEVICE_STATES
 
 # Used when the controller reports no limits: 60 to 220 °F, rounded outward so
@@ -198,8 +198,15 @@ class _SlotRead:
         after = _row(current[self.group], self.number)
         if before == after:
             return True
-        if self.group != "timers" or before.get("state") not in RUNNING_SESSION_STATES:
+        if before.get("state") not in RUNNING_SESSION_STATES:
             return False
+        if self.group == "probes":
+            return (
+                _is_simple_target(before)
+                and before.get("session_id") is not None
+                and before.get("step_id") is not None
+                and probe_progress_only(before, after)
+            )
 
         # During cancellation the same timer may count down. Its two counters
         # are truncated to seconds, so the totals can differ by one second
