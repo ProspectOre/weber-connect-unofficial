@@ -600,13 +600,18 @@ def probe_progress_only(before: dict[str, Any], after: dict[str, Any], *, runnin
     """Allow a new reading or running estimate without losing unknown wire fields."""
 
     changes = ["raw_tlv_hex", "probe_temp_dc", "probe_temp_c", "probe_temp_f"]
+    wireless = before["probe_type"] == "WIRELESS"
+    if wireless:
+        changes.append("segment_temps")
+        for sensor in ("case_temp", "ambient_temp"):
+            changes.extend((f"{sensor}_dc", f"{sensor}_c", f"{sensor}_f"))
     if running:
         changes.extend(("time_remaining_s", "time_elapsed_s"))
     if before | {k: after.get(k) for k in changes} != after:
         return False
 
     reports = []
-    elapsed = []
+    elapsed: list[int | None] = []
     for row in (before, after):
         fields = parse_tlv(hex_to_bytes(row["raw_tlv_hex"]), strict=True)
         readings = fields.pop(10, [])
@@ -621,10 +626,33 @@ def probe_progress_only(before: dict[str, Any], after: dict[str, Any], *, runnin
                     return False
             del fields[5]
             elapsed.append(int.from_bytes(fields.pop(6)[0], "little"))
+        else:
+            elapsed.append(None)
         reports.append(fields)
-    return reports[0] == reports[1] and (
-        not elapsed or (len(elapsed) == 2 and elapsed[0] <= elapsed[1])
-    )
+
+    # A first estimate may arrive mid-read. Once known, the elapsed
+    # counter must remain present and advance or stay the same.
+    earlier, later = elapsed
+    if earlier is not None and (later is None or later < earlier):
+        return False
+
+    first, second = reports
+    if wireless:
+        # Segments repeat. Case and ambient have a single reading each.
+        # Keep the same sensors and reject missing or invalid replacements.
+        for tag in (23, 24, 25):
+            old, new = first.pop(tag, []), second.pop(tag, [])
+            if old == new:
+                continue
+            if len(old) != len(new) or (tag != 23 and len(new) != 1):
+                return False
+            for left, right in zip(old, new, strict=True):
+                # Another segment can remain unavailable throughout.
+                if left != right and any(
+                    len(raw) != 2 or _dc_temperature(_i16(raw)) is None for raw in (left, right)
+                ):
+                    return False
+    return first == second
 
 
 def parse_timed_session_status_tlv(payload: bytes, *, strict: bool = False) -> dict[str, Any]:

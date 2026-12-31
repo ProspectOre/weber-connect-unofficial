@@ -2489,6 +2489,86 @@ def test_a_different_or_uncertain_countdown_is_never_cancelled(fault):
     simulate(hub, scenario, known=True)
 
 
+def wireless_readings(changed=(), *, fault=None):
+    identity = tlv(19, b"\x01" if fault == "wired" else b"\x02")
+    identity += tlv(20, b"new" if changed and fault == "serial" else b"original")
+    readings = [
+        (tag, (value + (tag in changed)).to_bytes(2, "little"))
+        for tag, value in [(23, 251), (23, 252), (24, 305), (25, 905)]
+    ]
+    if changed:
+        if fault == "fewer segments":
+            readings.pop(0)
+        elif fault == "missing":
+            readings.pop()
+        elif fault == "sentinel":
+            readings[1] = (23, b"\x00\x80")
+        elif fault == "malformed":
+            readings[-1] = (25, bytes(3))
+    if fault == "duplicate":
+        readings.append((24, b"\x34\x01"))
+    return identity + b"".join(tlv(tag, raw) for tag, raw in readings)
+
+
+@pytest.mark.parametrize("after_removal", [False, True])
+@pytest.mark.parametrize("changed", [(23,), (24,), (25,), (23, 24, 25)])
+@pytest.mark.parametrize("spare", [b"", tlv(23, b"\x00\x80")])
+def test_wireless_readings_can_move_during_a_replacement(after_removal, changed, spare):
+    hub = SimulatedHub()
+    probe = hub.probes[0]
+    probe["extra"] = wireless_readings() + spare
+
+    async def scenario(session):
+        controls = session.controls
+        await controls.async_set_probe_target(0, 60)
+        reserve = session.async_reserve_command
+        updates = []
+
+        async def wait():
+            if not updates and probe["state"] == (PROBED if after_removal else ACTIVE):
+                updates.append(kinds(hub))
+                probe["extra"] = wireless_readings(changed) + spare
+                hub.report()
+                await asyncio.sleep(1)
+            await reserve()
+
+        with patch.object(session, "async_reserve_command", wait):
+            await controls.async_set_probe_target(0, 71.1)
+        assert updates == [[4, 1, 1] if after_removal else [4, 1]]
+        assert kinds(hub) == [4, 1, 1, 4, 1]
+        assert controls.confirmed_changes == 3
+        assert session._probe_targets.read_counts["matched"] == 2
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["serial", "fewer segments", "missing", "duplicate", "sentinel", "malformed", "wired", "clock"],
+)
+def test_auxiliary_temperatures_cannot_hide_a_probe_conflict(fault):
+    hub = SimulatedHub()
+    probe = hub.probes[0]
+    probe["extra"] = wireless_readings(fault=fault)
+    report = hub.report
+
+    def burst():
+        hub.report = report
+        report()
+        probe["extra"] = wireless_readings((23, 24, 25), fault=fault)
+        if fault == "clock":
+            report_on_same_tick(hub, report)
+        else:
+            report()
+
+    async def scenario(session):
+        hub.report = burst
+        await refused(session.controls.async_set_probe_target(0, 60), "report_unclear")
+        assert not hub.commands
+
+    simulate(hub, scenario, known=True)
+
+
 def probe_times(remaining, elapsed):
     return tlv(5, remaining.to_bytes(4, "little")) + tlv(6, elapsed.to_bytes(4, "little"))
 
@@ -2496,6 +2576,7 @@ def probe_times(remaining, elapsed):
 @pytest.mark.parametrize(
     ("first", "second"),
     [
+        (None, (600000, 1050)),  # The first report omits both time fields.
         ((0, 950), (600000, 1050)),  # First estimate arrives during the read.
         ((600000, 1000), (600000, 1100)),  # Only the wire milliseconds change.
         ((600000, 1950), (599900, 2050)),
@@ -2510,7 +2591,7 @@ def test_running_probe_progress_does_not_block_a_change(first, second, replace_t
         controls = session.controls
         await controls.async_set_probe_target(0, 60)
         probe = hub.probes[0]
-        probe.update(state=ACTIVE_FIXED, extra=probe_times(*first))
+        probe.update(state=ACTIVE_FIXED, extra=probe_times(*first) if first else b"")
         report = hub.report
 
         def burst():
@@ -2632,6 +2713,7 @@ def test_new_value_for_an_already_known_target_still_stops_removal():
         "plan",
         "temperature missing",
         "temperature duplicated",
+        "lost times",
         "temperature reached",
         "state",
         "unknown field",
@@ -2669,6 +2751,8 @@ def test_a_progress_update_cannot_mask_a_probe_conflict(fault):
                 probe["temperature"] = None
             elif fault == "temperature duplicated":
                 probe["extra"] += tlv(10, b"\xfb\x00")
+            elif fault == "lost times":
+                probe["extra"] = b""
             elif fault == "temperature reached":
                 probe["temperature"] = 711
             elif fault == "state":
