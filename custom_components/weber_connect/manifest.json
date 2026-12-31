@@ -69,6 +69,7 @@
   ],
   "codeowners": ["@ProspectOre"],
   "config_flow": true,
+  "connectivity": ["bluetooth", "cloud"],
   "dependencies": ["bluetooth_adapters"],
   "documentation": "https://github.com/ProspectOre/weber-connect-unofficial",
   "integration_type": "hub",

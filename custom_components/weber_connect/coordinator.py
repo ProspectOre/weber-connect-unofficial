@@ -270,7 +270,10 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     f"credentials_rejected_{self.entry.entry_id}",
                     data={"entry_id": self.entry.entry_id},
                     is_fixable=True,
-                    is_persistent=True,
+                    # The next rejected connection raises it again after a restart.
+                    # Home Assistant copies a persistent issue, with the hub's name,
+                    # into the diagnostics download.
+                    is_persistent=False,
                     severity=ir.IssueSeverity.ERROR,
                     translation_key="credentials_rejected",
                     translation_placeholders={"name": self.entry.title},

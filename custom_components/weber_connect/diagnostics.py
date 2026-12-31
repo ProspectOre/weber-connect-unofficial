@@ -42,6 +42,11 @@ TO_REDACT = {
     "appliance_public_key",
 }
 
+# Home Assistant 2027.1 and newer apply this to the Repairs they add to the file.
+# The credential Repair keeps no details on disk, which covers older versions; this
+# also covers one saved by an earlier version of the integration.
+ISSUE_KEYS_TO_REDACT = {"entry_id", "name"}
+
 
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry

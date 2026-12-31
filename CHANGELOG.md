@@ -11,6 +11,12 @@ Grill and burner controls have still never been tried on a real grill. Stay besi
 - The request check still stops at 25 seconds. A status report alone cannot pass it. The checks
   before changing the grill temperature or a burner, or shutting down, are unchanged. No command
   is retried.
+- **Download diagnostics** could include a hub's name if Weber had rejected that hub's credentials.
+  The file now leaves it out. After a restart, the message to pair the hub again returns once Weber
+  rejects the connection again, instead of straight away. If you shared such a file, check it for
+  the name.
+- The integration now tells Home Assistant that it uses Bluetooth and the cloud, so the Marketplace
+  can filter on that.
 
 ## 3.4.0b11 — More time for a Hub that answers late
 
