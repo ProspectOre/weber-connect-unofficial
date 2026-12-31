@@ -155,6 +155,25 @@ async def test_a_target_refusal_is_not_counted_as_a_status_rejection() -> None:
 
 
 @pytest.mark.asyncio
+async def test_refused_version_gets_one_full_subscription_on_the_next_status_turn() -> None:
+    connection = FakeConnection([routed_version(0x87, 9, tlv(0, b"\x00"))])
+    session = socket.WeberCloudSession(
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=9, send_spacing=0
+    )
+    session._connection = connection
+    with pytest.raises(socket.WeberCloudRequestRejected):
+        await read_once(session)
+    assert assert_telemetry_requests(connection) == [0x05, 0x0E, 0x07]
+    connection.sent.clear()
+    await session._async_send_status_read()
+    assert assert_telemetry_requests(connection) == [0x05, 0x0E, 0x07]
+    assert {socket.decode_routed_message(frame).message_version for frame in connection.sent} == {
+        10
+    }
+    assert session.subscription_renewals == 1
+
+
+@pytest.mark.asyncio
 async def test_both_unconfirmed_versions_retry_and_success_keeps_working_version() -> None:
     session = socket.WeberCloudSession(
         FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=9, send_spacing=0

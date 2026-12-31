@@ -42,6 +42,9 @@ class ReadPacing:
     measuring: bool = False
     received_at_send: int = 0
     subscribed_at: float = -math.inf
+    last_poll_reply_at: float = -math.inf
+    retry_version: int | None = None
+    tried_alternate: bool = False
     last_poll: int = 0x07
     last_auxiliary: int = 0x07
     prefer_target: bool = False

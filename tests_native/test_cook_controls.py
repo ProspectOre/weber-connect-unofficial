@@ -3313,17 +3313,20 @@ def test_a_retried_check_does_not_strand_the_next_probe_target(behind, first_pus
 
 
 def test_delayed_first_report_still_allows_settings_after_version_negotiation():
+    # With no replies after five sends, the next version trial uses one
+    # slow turn. Silence still counts at 15 and 30 seconds. Neither
+    # version gets to send a second subscription burst.
     hub = HoldingHub(5, version=11)
     hub.capabilities = capabilities()
 
     async def scenario(session):
         await asyncio.sleep(60)
-        assert session._reporting_since < 22
+        assert session._reporting_since == pytest.approx(41.45)
         await session.controls.async_set_display_name("Patio")
         assert kinds(hub) == [9]
         assert session.controls.confirmed_changes == 1
 
-    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR], **GRILL)
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * 2, **GRILL)
 
 
 @pytest.mark.parametrize("behind", range(6))
@@ -3333,7 +3336,12 @@ def test_a_hub_that_holds_messages_confirms_every_change(behind):
     async def scenario(session):
         controls = session.controls
         await asyncio.sleep(60)
-        assert session._reporting_since < 11 + 10 * max(0, behind - 3)
+        # With the subscription and a retry still outstanding, leave one
+        # burst of send spacing before a fifth read. If even that gets
+        # no answer, use one slow turn. Only startup shifts.
+        assert session._reporting_since == pytest.approx(
+            (0.5, 0.5, 0.7, 10.7, 21.45, 41.45)[behind]
+        )
         loop = asyncio.get_running_loop()
         check = session.async_takes_requests
         checks = []
@@ -5569,9 +5577,20 @@ def test_first_late_settings_answer_times_the_next_turn_before_a_cook_retry(wake
         (0.35, 239.75, 10.5, 0),
         (0.35, 239.75, 14, 0),
         (0.35, 239.75, 20, 16),
+        # An older reply at the retry boundary is not evidence that the
+        # receiver can service independent settings and cook reads again.
+        (4, 132, 10, 0),
+        (4, 119, 12, 0),
+        (8, 119, 12, 0),
+        (10, 132, 10.25, 1),
+        (10.5, 69.5, 10, 1),
+        (1, 86, 20, 17),
+        (9.5, 149, 20, 17),
+        (10.5, 238.75, 19, 18),
+        (12, 119, 19, 18),
     ],
 )
-def test_idle_polls_share_capacity_when_a_fast_receiver_slows_down(initial, start, speed, expired):
+def test_idle_polls_share_capacity_when_the_service_time_changes(initial, start, speed, expired):
     hub = SlowHub(initial)
 
     async def scenario(session):
@@ -5588,6 +5607,155 @@ def test_idle_polls_share_capacity_when_a_fast_receiver_slows_down(initial, star
         worker.cancel()
 
     simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * expired)
+
+
+@pytest.mark.parametrize(
+    ("initial", "start", "middle", "span", "final", "expired"),
+    [
+        (0.63, 30.05, 18.39, 54.94, 5.84, 2),
+        (19.55, 202.44, 12.97, 87.09, 19, 23),
+        (9.5, 170.53, 10, 181.35, 5.35, 0),
+    ],
+)
+def test_another_slowdown_during_recovery_cannot_fill_the_inbox(
+    initial, start, middle, span, final, expired
+):
+    hub = SlowHub(initial)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(start)
+        hub.delay = middle
+        await asyncio.sleep(span)
+        hub.delay = final
+        before = len(hub.reads)
+        await asyncio.sleep(600)
+        await hub.verify_delivery()
+        assert hub.reads[before:].count(0x05) >= 14
+        assert hub.reads[before:].count(0x07) >= 14
+        assert not hub.commands
+        worker.cancel()
+
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * expired)
+
+
+@pytest.mark.parametrize(
+    ("version", "delay", "missing", "expired"),
+    [
+        (10, 20, None, 19),
+        (11, 20, None, 19),
+        (11, 14.5, None, 2),
+        (10, 12, 0x05, 3),
+        (10, 20, 0x05, 20),
+        (11, 8, 0x05, 2),
+        (11, 12, 0x05, 3),
+        (11, 20, 0x05, 19),
+        (11, 19.5, 0x07, 18),
+        (11, 20, 0x0E, 19),
+    ],
+)
+def test_late_subscription_and_version_trials_share_capacity(version, delay, missing, expired):
+    hub = SlowHub(delay)
+    hub.version = version
+    process = hub.process
+    skipped = []
+
+    def answer(data):
+        kind = socket.decode_routed_message(data).type_value
+        if kind == missing and not skipped:
+            skipped.append(kind)
+        else:
+            process(data)
+
+    hub.process = answer
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        if missing is None and delay == 20:
+            for _ in range(3):
+                await asyncio.sleep(6)
+                session.async_wake()
+            await asyncio.sleep(1)
+            # The initial three reads and one retry fill the receiver.
+            assert len(hub.issued) == 4
+            await asyncio.sleep(581)
+        else:
+            await asyncio.sleep(600)
+        await hub.verify_delivery()
+        assert skipped == ([] if missing is None else [missing])
+        assert hub.reads.count(0x07) >= 10
+        assert hub.reads.count(0x05) >= 15
+        assert session._confirmed_status_version == version
+        if missing != 0x05:
+            # The original version answered before the next turn.
+            assert {socket.decode_routed_message(raw).message_version for raw in hub.issued} == {
+                version
+            }
+        assert not hub.commands
+        worker.cancel()
+
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * expired)
+
+
+@pytest.mark.parametrize(
+    ("version", "delay", "expired"),
+    [
+        (10, 0.1, 40),
+        (10, 8, 42),
+        (10, 16, 44),
+        (10, 20, 45),
+        (11, 0.1, 40),
+        (11, 4, 41),
+        (11, 12, 43),
+        (11, 20, 45),
+    ],
+)
+def test_version_retries_cannot_starve_settings_without_cook_replies(version, delay, expired):
+    hub = SlowHub(delay)
+    hub.version = version
+    hub.ignored = {0x05}
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(600)
+        await hub.verify_delivery()
+        assert hub.reads.count(0x07) >= 10
+        assert hub.reads.count(0x05) >= 15
+        assert not session.cook_commands_ready
+        assert not hub.commands
+        worker.cancel()
+
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * expired)
+
+
+def test_one_lost_cook_reply_cannot_leave_the_next_good_reading_on_a_twenty_second_turn():
+    hub = SlowHub(0.2)
+    process = hub.process
+    missed = []
+
+    def answer(data):
+        if socket.decode_routed_message(data).type_value == 0x05 and not missed:
+            missed.append(data)
+        else:
+            process(data)
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(104)
+        hub.delay = 4
+        hub.process = answer
+        # A poll is lost and the previous reading really does expire.
+        # After the next cook reply the inbox is empty. Previously the next
+        # poll went out after the 15-second silence window closed.
+        await asyncio.sleep(56)
+        assert len(missed) == 1
+        assert session.cook_commands_ready
+        await session.controls.async_start_timer(0, 7)
+        assert kinds(hub) == [2]
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR])
 
 
 @pytest.mark.parametrize("delay", [0.8, 1, 2, 4, 5, 6, 7, 8, 9, 9.5, 10, 12])
