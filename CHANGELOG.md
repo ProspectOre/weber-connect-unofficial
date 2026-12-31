@@ -12,6 +12,9 @@ controls have still never been tried on a real grill.
 - Slow connections share time between cook, settings, capability and probe target reads.
   A burst of cook reports can no longer crowd out a settings retry or cancel a needed read
   just because it contains several snapshots.
+- After a slowdown, Home Assistant resumes more frequent polling as the Hub recovers.
+  A matching probe reply between temperature readings keeps a responsive Hub available
+  without making an old temperature reading look new.
 - Home Assistant gives the Hub up to 15 seconds to report storing a plan before
   starting it. It then checks the running plan and reads back the target value within
   the confirmation window. A late response can still leave the result uncertain.

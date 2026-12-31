@@ -63,20 +63,26 @@ Home Assistant retains no credential after the flow is discarded.
   At least every other auxiliary turn goes to settings. A capability retry or
   one background probe read can use the intervening turn. Each poll ages from
   its own send, even when reports keep arriving for a different request.
+  Shorten turns as the receiver recovers so that two turns fit within the
+  30-second reading lifetime. Revert to the slower pace after a missed turn.
 - Older answers sometimes arrive just after a later message. A pushed report
   alone cannot establish how quickly the hub processes requests. With only the
   subscription answers, allow one extra read during a check. With more evidence
-  allow up to five per step, at least a second apart. Suppress extra reads on
-  signs of congestion. No timing inference grants permission to send a command.
+  allow up to five per step, at least a second apart. A cook push can coincide
+  with both the question and an extra read. Reserve space for recent polls and
+  limit further reads until there is evidence of answers arriving after other
+  sends. No timing inference grants permission to send a command.
 - Replace the socket only when it fails, when a request cannot be sent, or when
   the bearer token is about to expire. A silent hub is not a failed socket: its
   pings detect a dead connection, and the hub can still push a report through it.
 - After 15 seconds without a cook report, record the silence for diagnostics and
-  keep reading on the same socket. Report an error when the
-  last reading reaches the 30-second limit, or after 15 seconds when no reading
-  has ever arrived, and repeat it every 15 seconds until a report arrives. When
-  the hub says it is connected again, ask for cook status at once unless slow
-  polls are already sharing the connection.
+  keep reading on the same socket. A timely matching probe program or a valid
+  reply to a pending capability request can show activity between cook polls.
+  Neither refreshes the cook reading or clears an earlier silence. Report an
+  error when the last reading reaches the 30-second limit, or after 15 seconds
+  when no reading has ever arrived. Repeat every 15 seconds until a report arrives.
+  When the hub says it is connected again, ask for cook status at once unless
+  slow polls are already sharing the connection.
 - A device that refuses a message version names the one it wants in the refusal. Use
   that version and repeat the initial requests at once on the same socket. While no
   cook report has confirmed the read version, silence, or a refusal that names no

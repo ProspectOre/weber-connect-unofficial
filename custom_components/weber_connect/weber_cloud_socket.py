@@ -204,6 +204,8 @@ class _ReadPacing:
     fallback_interval: float = 0.0
     pushed_at: float = -math.inf
     pending_cook_reads: int = 0
+    idle_cook_at: float = -math.inf
+    interleaved_answer: bool = False
     paired_push: bool = False
     measuring: bool = False
     received_at_send: int = 0
@@ -324,6 +326,7 @@ class WeberCloudSession:
         self.receive_timeouts: list[dict[str, Any]] = []
         self._receive_window_types: list[int] = []
         self._receive_window_connections: list[dict[str, str | None]] = []
+        self._auxiliary_answered = False
         self._counts_at_report = (0, 0, 0, 0)
         self.error_kind = "connection"
         self.last_error_type: str | None = None
@@ -645,6 +648,54 @@ class WeberCloudSession:
         self._pushed_reports = 0
         self._extra_reads_left = MAX_EXTRA_READS
 
+    def _try_shorter_turn(self, kind: int, sent: float, received_at: float) -> None:
+        """Try a shorter shared turn once the receiver catches up.
+
+        Two turns must fit before the current reading expires. A prompt
+        push can conceal a queued cook read, so on a link with pushes
+        require both cook and auxiliary polls to have answered quickly.
+        """
+        pacing = self._pacing
+        delay = received_at - sent
+        # Retire the fallback after the next successful normal turn.
+        # An outstanding capability read could still be using that turn.
+        if (
+            pacing.fallback_interval
+            and pacing.interval == STATUS_INTERVAL
+            and kind == pacing.last_poll
+            and 0x0E not in self._unanswered
+            and delay <= STATUS_INTERVAL
+            and not self.controls.changing
+        ):
+            pacing.fallback_interval = 0.0
+        if (
+            self.controls.changing
+            or not (pacing.interval > STATUS_INTERVAL or pacing.draining)
+            or pacing.last_poll != kind
+            or sent != self._last_send_at
+            or 0x05 in self._unanswered
+            or 0x07 in self._unanswered
+            or not 0 < delay < HUB_SILENCE_LIMIT - SEND_SPACING
+        ):
+            return
+        if kind != 0x05:
+            if self._last_report_at is None or self._last_report_at <= self._last_cook_request:
+                return
+            if received_at - pacing.pushed_at <= CLOUD_READING_MAX_AGE and (
+                self._last_report_at - self._last_cook_request > SLOW_READ_INTERVAL
+                or delay > SLOW_READ_INTERVAL
+            ):
+                return
+            pacing.draining = False
+        elif received_at - pacing.pushed_at <= CLOUD_READING_MAX_AGE:
+            return
+        # Leave room for an answer on the turn boundary. Restore the old
+        # interval if the next turn is missed.
+        pacing.fallback_interval = max(pacing.fallback_interval, pacing.interval)
+        pacing.interval = max(STATUS_INTERVAL, delay + SEND_SPACING)
+        pacing.late_cook = True
+        self._end_receive_window()
+
     def _note_answer(self, kind: int, received_at: float) -> None:
         """Remember how long after our last message an answer we were waiting for came."""
 
@@ -660,24 +711,7 @@ class WeberCloudSession:
             ):
                 self._pacing.congested = True
                 self._extra_read_at = math.inf
-            # A receiver can sustain the normal shared schedule long before
-            # its replies are fast enough to justify additional reads.
-            if (
-                not self.controls.changing
-                and (self._pacing.interval > STATUS_INTERVAL or self._pacing.draining)
-                and self._last_report_at is not None
-                and 0 < self._last_report_at - self._last_cook_request <= SLOW_READ_INTERVAL
-                and 0x05 not in self._unanswered
-                and 0x07 not in self._unanswered
-                and sent == self._last_send_at
-                and received_at - sent <= SLOW_READ_INTERVAL
-            ):
-                # Allow target discovery after both polls caught up. Keep
-                # sharing idle turns until replies are prompt again.
-                self._pacing.late_cook |= self._pacing.draining
-                self._pacing.draining = False
-                self._pacing.fallback_interval = self._pacing.interval
-                self._pacing.interval = STATUS_INTERVAL
+            self._try_shorter_turn(kind, sent, received_at)
             # Independent reports can mask a slow cook read. When two
             # reads per turn would outrun the Hub, share the next turn.
             sharing = (
@@ -699,6 +733,17 @@ class WeberCloudSession:
                 # Revisit any probe reported before the first subscription answer.
                 self._target_read_due = True
                 self._end_receive_window()
+            # A requested answer arriving just after an intervening send
+            # is a stronger pacing signal than two prompt cook reports.
+            # A settings confirmation belongs to the change itself.
+            if kind == 0x0E or not self.controls.changing:
+                self._pacing.interleaved_answer = (
+                    received_at - self._last_send_at <= PROMPT_REPORT
+                    and (
+                        sent < self._last_send_at
+                        or (self.controls.changing and self._first_asked_at < sent)
+                    )
+                )
             self._answer_delays.append(received_at - self._last_send_at)
             self._uneven_replies = False
             self._pushed_reports = 0
@@ -725,9 +770,21 @@ class WeberCloudSession:
         return len(self._answer_delays) <= 2
 
     @property
+    def _overlapping_poll(self) -> bool:
+        """A recent idle cook read may still be queued despite a push."""
+        return (
+            self._extra_reads_left is not None
+            and self._unanswered.get(0x0E) == self._first_asked_at
+            and not self._startup_samples_only
+            and not self._pacing.interleaved_answer
+            and 0 < self._first_asked_at - self._pacing.idle_cook_at <= EXTRA_READ_INTERVAL
+        )
+
+    @property
     def _slow_receiver(self) -> bool:
         return (
             self._pacing.congested
+            or self._overlapping_poll
             or sum(delay > PROMPT_REPORT for delay in self._answer_delays) >= 2
             or (self._pushed_reports > 1 and not self._answers_promptly)
         )
@@ -755,6 +812,10 @@ class WeberCloudSession:
         )
         unsolicited = self._extra_reads_left is not None and 0x07 not in self._unanswered
         ambiguous = paired and (self._pacing.paired_push or self._last_send_at == question)
+        # A settings report after a cook read can also be an older
+        # answer. Paired pushes below still take priority and stop reads.
+        if unsolicited and prompt and question is not None and question < self._last_send_at:
+            self._pacing.interleaved_answer = True
         if unsolicited and (
             not self._answers_promptly
             or (question is not None and prompt and (self._startup_samples_only or ambiguous))
@@ -786,6 +847,7 @@ class WeberCloudSession:
         elif not self.controls.changing:
             self._pacing.pushed_at = received_at
         if asked_at is not None and not self.controls.changing:
+            self._try_shorter_turn(0x05, asked_at, received_at)
             if self._pacing.measuring:
                 if received_at - asked_at <= PROMPT_REPORT:
                     self._pacing.resume()
@@ -823,26 +885,51 @@ class WeberCloudSession:
                 and (not self._hub_behind or max(delay, answer_delay) > PLAN_READ_INTERVAL)
                 and abs(delay - answer_delay) > PROMPT_REPORT
             ):
+                # Do not let the next push immediately restart extra
+                # reads if an idle poll overlapped this same check.
+                if (
+                    self._pacing.idle_cook_at == asked_at
+                    and 0x0E in self._unanswered
+                    and 0 < self._first_asked_at - asked_at <= EXTRA_READ_INTERVAL
+                ):
+                    self._pacing.congested = True
                 self._uneven_replies = True
                 self._hub_behind = False
                 self._extra_read_at = math.inf
+
+    def _check_needs_space(self, question: float) -> bool:
+        """Reserve space for polls that could still be queued ahead of a check."""
+
+        already_added = self._extra_reads_left != MAX_EXTRA_READS
+        if self._startup_samples_only and already_added:
+            return True
+        if question != self._first_asked_at:
+            return False
+        if self._overlapping_poll or (
+            self._pushed_reports <= 1
+            and question - self._unanswered.get(0x07, -math.inf) <= EXTRA_READ_INTERVAL
+        ):
+            return True
+        # A periodic push can happen to follow both the question and
+        # one extra cook read. Do not accelerate on that evidence alone.
+        return (
+            already_added and not self._pacing.interleaved_answer and 0x05 not in self._unanswered
+        )
 
     def _plan_extra_read(self, received_at: float) -> None:
         """Ask again soon if the Hub is behind and just reacted to our last message."""
 
         if (
-            (
-                self._startup_samples_only
-                and self._extra_reads_left != MAX_EXTRA_READS
-                and 0x0E in self._unanswered
-            )
-            or self._pacing.congested
+            self._pacing.congested
             or not self._extra_reads_left
             or not self._answers_promptly
             or not 0 < received_at - self._last_send_at <= PROMPT_REPORT
         ):
             return
-        if 0x0E in self._unanswered or self._hub_behind:
+        question = self._unanswered.get(0x0E)
+        if question is not None and self._check_needs_space(question):
+            return
+        if question is not None or self._hub_behind:
             self._extra_read_at = max(
                 self._last_send_at + EXTRA_READ_INTERVAL,
                 self._unanswered.get(0x0E, -math.inf) + SLOW_READ_INTERVAL,
@@ -922,7 +1009,7 @@ class WeberCloudSession:
             self._answers_needed = ANSWERS_NEEDED
         return self._request_answered.is_set()
 
-    def _receive_answer(self) -> None:
+    def _receive_answer(self) -> bool:
         """Count capabilities as an answer only soon after Home Assistant asked for them.
 
         A hub's answers to the Weber app arrive here too, and no reply names its request. One
@@ -932,11 +1019,14 @@ class WeberCloudSession:
         now = asyncio.get_running_loop().time()
         asked_at = self._unanswered.get(0x0E)
         if asked_at is None or now - asked_at > ANSWER_MATCH_WINDOW:
-            return
+            return False
         if self._extra_reads_left is not None:
             # A late answer after another send can leave work queued across
             # command steps. Pace the reads without changing the check deadline.
-            if self._extra_reads_left < MAX_EXTRA_READS and now - self._last_send_at > LATE_ANSWER:
+            if (
+                self._extra_reads_left < MAX_EXTRA_READS
+                and now - self._last_send_at > PROMPT_REPORT
+            ):
                 self._pacing.congested = True
             self._pacing.draining = (
                 now - self._first_asked_at >= ANSWER_TIMEOUT
@@ -968,6 +1058,7 @@ class WeberCloudSession:
             self._capabilities_due_at = now + CAPABILITIES_RETRY
         else:
             self._set_known_to_answer(True)
+        return True
 
     def _forget_questions(self) -> None:
         """Forget open questions. A forgotten one was not answered, so the count starts again."""
@@ -1106,6 +1197,8 @@ class WeberCloudSession:
         if type_value == 0x05:
             # The poll and its retry can both answer. A lost read must
             # not conceal pushes indefinitely.
+            if not self.controls.changing:
+                self._pacing.idle_cook_at = now
             self._pacing.pending_cook_reads = min(2, self._pacing.pending_cook_reads + 1)
             self._cook_activity_at = self._last_cook_request = now
         return sequence
@@ -1150,10 +1243,16 @@ class WeberCloudSession:
                 if now < self._cook_activity_at + STATUS_INTERVAL:
                     self._cook_activity_at = now
                 return
-        if now - self._pacing.pushed_at <= CLOUD_READING_MAX_AGE or (
-            startup
-            and not prompt
-            and (not self._idle_backoff or self._reporting_since != self._last_report_at)
+        # If both subscription reads still appear outstanding, the next
+        # turn must leave room for whatever the receiver is finishing.
+        if (
+            (startup and self._pacing.interval == STATUS_INTERVAL and 0x05 in self._unanswered)
+            or now - self._pacing.pushed_at <= CLOUD_READING_MAX_AGE
+            or (
+                startup
+                and not prompt
+                and (not self._idle_backoff or self._reporting_since != self._last_report_at)
+            )
         ):
             self._pacing.late_cook = True
             self._pacing.interval = 2 * STATUS_INTERVAL
@@ -1280,13 +1379,18 @@ class WeberCloudSession:
                 "occurred_at": datetime.now(timezone.utc).isoformat(),
             },
         ]
-        # A hub that still answers status reads has not gone away.
-        self._hub_silent = self._hub_silent or not self._receive_window_connections
+        # An answered capability or program read can occupy the turn
+        # between cook polls. It does not renew the cook reading or
+        # clear an earlier silence.
+        self._hub_silent = self._hub_silent or not (
+            self._receive_window_connections or self._auxiliary_answered
+        )
         self._start_receive_window()
 
     def _start_receive_window(self) -> None:
         self._receive_window_types = []
         self._receive_window_connections = []
+        self._auxiliary_answered = False
         self._counts_at_report = (
             self.received_messages,
             self.received_cook_statuses,
@@ -1371,7 +1475,7 @@ class WeberCloudSession:
                 continue
             if message.type_value == PROGRAM_RESPONSE:
                 self._unanswered.pop(PROGRAM_REQUEST, None)
-                self._probe_targets.receive(
+                self._auxiliary_answered |= self._probe_targets.receive(
                     message.payload,
                     message.message_version,
                     time.monotonic(),
@@ -1390,10 +1494,11 @@ class WeberCloudSession:
                 ):
                     self._pacing.late_cook = self._pacing.ambiguous_start = False
                     self._pacing.interval = STATUS_INTERVAL
-                self._receive_answer()
+                answered = self._receive_answer()
                 # A damaged answer grants nothing, so ask again.
                 self.capabilities_received = -1 not in parse_tlv(message.payload)
                 if self.capabilities_received:
+                    self._auxiliary_answered |= answered
                     self._plan_extra_read(received_at)
                 limits = parse_probe_limits(message.payload)
                 if all(item.minimum_dc < item.maximum_dc for item in limits):
@@ -1405,12 +1510,12 @@ class WeberCloudSession:
                 )
                 continue
             if message.type_value == 0x83:
-                self._note_settings_timing(received_at)
                 fields = parse_tlv(message.payload)
                 if -1 in fields:
                     self.ignored_messages += 1
                     LOGGER.debug("Ignored a malformed appliance status")
                     continue
+                self._note_settings_timing(received_at)
                 self._plan_extra_read(received_at)
                 appliance_status = parse_appliance_status_payload(message.payload)
                 # A partial reply can omit state. An ambiguous state cannot authorize a change.
@@ -1781,6 +1886,9 @@ class WeberCloudSession:
             if self.controls.changing:
                 # The change asks for what it needs. A slow hub cannot answer both.
                 next_read = loop.time() + STATUS_INTERVAL
+            elif self._pacing.fallback_interval:
+                # Recovery may have shortened a turn already in progress.
+                next_read = min(next_read, self._last_send_at + self._pacing.interval)
             if loop.time() >= next_read:
                 if await self.hass.async_add_executor_job(self.cloud_client.token_needs_refresh):
                     # Weber bearer tokens expire after roughly 5.8 hours. Rotate
@@ -1805,7 +1913,10 @@ class WeberCloudSession:
                 self._extra_reads_left is not None
                 and (
                     self._unanswered.get(0x07) == self._last_send_at
-                    or (self._slow_receiver and 0x0E in self._unanswered)
+                    or (
+                        0x0E in self._unanswered
+                        and (self._slow_receiver or 0x07 in self._unanswered)
+                    )
                 )
                 and self._last_report_at is not None
             ):

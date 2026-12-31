@@ -495,3 +495,34 @@ def test_refused_reads_do_not_multiply_errors() -> None:
     run = _simulate(25, reply=lambda _kind, _version: [routed(0x87, UNSUPPORTED)])
     assert len([message for _moment, message in run.errors if "rejected" in message]) == 3
     assert run.relay.connected_at == [0]
+
+
+def test_a_malformed_cook_reply_cannot_shorten_recovery_turns() -> None:
+    # The late subscription leaves a 20-second turn. A good settings
+    # reply after a damaged cook frame is insufficient to speed it up.
+    run = _simulate(81, [21, (42, routed(0x80, b"\xff")), (62, CONNECTED)])
+    assert run.reports == [21]
+    assert run.reads(0x05) == [10, 40, 80]
+
+
+@pytest.mark.parametrize(
+    ("events", "ready"),
+    [
+        ([1, (7, routed(0x88))], True),
+        ([1, (7, routed(0x88, b"\xff"))], False),
+        ([1, (15.5, routed(0x88))], False),
+        ([(0.2, routed(0x88)), 1, (7, routed(0x88))], False),
+    ],
+)
+def test_only_an_expected_capability_answer_counts_as_activity(
+    events: list[float | tuple[float, Frame]], ready: bool
+) -> None:
+    async def check(run: _Run) -> None:
+        await asyncio.sleep(17)
+        assert run.session.cook_commands_ready is ready
+        await asyncio.sleep(15)
+        assert not run.session.cook_commands_ready
+
+    run = _simulate(33, events, during=check)
+    assert run.reports == [1]
+    assert run.error_times == [31]

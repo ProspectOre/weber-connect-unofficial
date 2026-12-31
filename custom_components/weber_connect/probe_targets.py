@@ -215,14 +215,14 @@ class ProbeTargets:
         self._failed("refused")
         return True
 
-    def receive(self, payload: bytes, version: int, now: float) -> None:
-        """Keep a program that matches the session it was asked for."""
+    def receive(self, payload: bytes, version: int, now: float) -> bool:
+        """Return whether this reply matched a current session within its read window."""
 
         try:
             program = parse_probe_program(payload, version)
         except ProgramDecodeError:
             self._failed("unreadable")
-            return
+            return False
         self._reserved_until.pop(program.slot, None)
         reading = self._reading
         record = self._records.get(program.slot)
@@ -230,11 +230,11 @@ class ProbeTargets:
             self.read_counts["late"] += 1
             if reading is not None and reading.slot == program.slot and reading is not record:
                 self._reading = None
-            return
+            return False
         if program.program_id != record.key.program_id or program.plan_id != record.key.plan_id:
             if reading is record:
                 self._failed("mismatched")
-            return
+            return False
         self.read_counts["matched"] += 1
         if reading is record:
             self._reading = None
@@ -242,3 +242,4 @@ class ProbeTargets:
         record.reply_until = 0.0
         record.misses = 0
         record.read_after = now + RECHECK_SECONDS
+        return True

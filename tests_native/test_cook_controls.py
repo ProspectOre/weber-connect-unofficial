@@ -58,6 +58,7 @@ from tests_native.test_cloud_socket import (
     tlv,
 )
 from tests_native.test_cook_commands import limit
+from tests_native.test_probe_targets import PROGRAM_ID, program_frame
 from tests_native.test_quiet_hub import _VirtualLoop
 
 ZERO = bytes(16)
@@ -4616,6 +4617,13 @@ def test_a_lost_question_does_not_strand_a_replacement_behind_held_messages(behi
         ("steady", 8.63, 0.86, 3.87, False, 40.47),
         ("steady", 0.65, 0.15, 3, True, 53),
         ("steady", 1.303, 0.863, 8.43, True, 35.838),
+        ("steady", 11.972, 1.135, 8.028, True, 35.805),
+        ("steady", 6.419, 1.31, 8.147, True, 47.867),
+        # Pushes can land right after both the check and its first extra read.
+        ("before check", 2.34, 0.37, 6.187, True, 54.07),
+        ("before check", 2.5, 0.08, 7.42, False, 54.07),
+        ("during poll", 3.378, 0.482, 5.335, False, 61.323),
+        ("during poll", 1.25, 0.08, 5.332, False, 61.323),
         ("quick status", 0.649, 0.089, 7.34, True, 79.181),
         ("steady", 2, 1, 4, True, 60),
         ("steady", 0.65, 0.15, 4, True, 63),
@@ -4641,6 +4649,12 @@ def test_slow_hub_does_not_overflow_when_a_change_overlaps_polling(
         (7.98, 12.256, 0.352, 68.928, False),
         (7.906, 10.229, 0.473, 71.954, False),
         (6.615, 10.557, 1.186, 61.667, True),
+        (7.653, 3.764, 0.972, 35.62, False),
+        (7.906, 10.229, 0.473, 71.954, True),
+        (8.223, 6.342, 0.327, 79.904, True),
+        (7.533, 2.86, 1.652, 69.897, True),
+        (7.278, 2.482, 0.465, 53.906, True),
+        (7.943, 4.657, 0.455, 76.116, True),
     ],
 )
 def test_settings_and_cook_polls_fit_around_two_changes(delay, interval, offset, start, slowdown):
@@ -4855,7 +4869,7 @@ def test_idle_polls_share_capacity_when_a_fast_receiver_slows_down(speed):
     simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * (19 if speed == 16 else 0))
 
 
-@pytest.mark.parametrize("delay", [0.8, 1, 2, 4])
+@pytest.mark.parametrize("delay", [0.8, 1, 2, 4, 5, 6, 7, 8, 9, 9.5, 10, 12])
 def test_recovered_receiver_keeps_readings_fresh_after_a_stall(delay):
     hub = SlowHub(19.5)
     answered = []
@@ -4876,14 +4890,17 @@ def test_recovered_receiver_keeps_readings_fresh_after_a_stall(delay):
         # already emitted while the device really was stalled.
         await asyncio.sleep(70)
         answered.clear()
-        await asyncio.sleep(240)
+        await asyncio.sleep(30)
+        for _ in range(210):
+            await asyncio.sleep(1)
+            assert session.cook_commands_ready
         assert len(answered) >= 10
         assert max(b - a for a, b in pairwise(answered)) < socket.CLOUD_READING_MAX_AGE
         assert session.cook_commands_ready
         await hub.verify_delivery()
         worker.cancel()
 
-    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * 5)
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * (5 if delay == 12 else 4))
 
 
 @pytest.mark.parametrize("delay", [1, 7, 11])
@@ -4904,3 +4921,39 @@ def test_idle_target_reads_resume_after_a_late_check(delay):
         worker.cancel()
 
     simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("delay", [1, 6, 9])
+@pytest.mark.parametrize("valid", [True, False])
+def test_probe_reply_between_cook_polls_counts_as_activity_only_when_it_matches(delay, valid):
+    hub = SlowHub(19.5)
+    answered = asyncio.Event()
+    process = hub.process
+
+    def record(data):
+        process(data)
+        if socket.decode_routed_message(data).type_value == 0x0B:
+            answered.set()
+
+    hub.process = record
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        await asyncio.sleep(120)
+        hub.delay = delay
+        await asyncio.sleep(160)
+        hub.probes[0].update(state=ACTIVE, program=PROGRAM_ID, plan=1)
+        frame = program_frame(slot=0, plan=1 if valid else 2, steps=[(2, [(3, 600)], 2)])
+        hub.plans[0] = (frame[2:19], frame[19:])
+        await asyncio.wait_for(answered.wait(), 100)
+        # The program arrives between two cook polls. Six seconds later
+        # the cook is 16 seconds old, still inside the freshness limit.
+        last_cook = session._last_report_at
+        await asyncio.sleep(6)
+        assert session._last_report_at == last_cook
+        assert session.cook_commands_ready is valid
+        assert session._probe_targets.read_counts["matched"] == int(valid)
+        await hub.verify_delivery()
+        worker.cancel()
+
+    simulate(hub, scenario, known=True, errors=[SILENCE_ERROR] * 4)
