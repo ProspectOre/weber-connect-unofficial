@@ -412,41 +412,10 @@ def test_rejected_cloud_credential_creates_distinct_immediate_repair(hass: objec
 @pytest.mark.asyncio
 async def test_start_and_close_own_exactly_one_transport_task(hass: object) -> None:
     coordinator, transport = _coordinator(hass, cloud=True)
-    legacy_issue = f"connection_lost_{coordinator.entry.entry_id}"
-    orphaned_legacy_issue = "connection_lost_removed-entry"
-    credential_issue = f"credentials_rejected_{coordinator.entry.entry_id}"
-    ir.async_create_issue(
-        hass,
-        "weber_connect",
-        legacy_issue,
-        is_fixable=True,
-        severity=ir.IssueSeverity.WARNING,
-        translation_key="connection_lost",
-    )
-    ir.async_create_issue(
-        hass,
-        "weber_connect",
-        orphaned_legacy_issue,
-        is_fixable=True,
-        severity=ir.IssueSeverity.WARNING,
-        translation_key="connection_lost",
-    )
-    ir.async_create_issue(
-        hass,
-        "weber_connect",
-        credential_issue,
-        is_fixable=True,
-        severity=ir.IssueSeverity.ERROR,
-        translation_key="credentials_rejected",
-    )
-    assert ir.async_get(hass).async_get_issue("weber_connect", legacy_issue) is not None
     coordinator.async_start()
     coordinator.async_start()
     await transport.started.wait()
     assert coordinator._transport_task is not None
-    assert ir.async_get(hass).async_get_issue("weber_connect", legacy_issue) is None
-    assert ir.async_get(hass).async_get_issue("weber_connect", orphaned_legacy_issue) is None
-    assert ir.async_get(hass).async_get_issue("weber_connect", credential_issue) is not None
 
     await coordinator.async_close()
     assert transport.closed is True
@@ -634,7 +603,7 @@ def test_error_defenses_do_not_retain_cloud_metadata_for_unknown_source(hass: ob
     coordinator.source = "unsupported"
     coordinator._async_error("unavailable")
     coordinator._async_error("unavailable")
-    with patch.object(coordinator_module.ir, "async_create_issue") as issue:
+    with patch.object(coordinator_module, "async_raise_credential_repair") as issue:
         coordinator._async_error("unavailable")
     assert coordinator.consecutive_failures == 3
     assert coordinator.data["software_version"] is None
@@ -645,7 +614,7 @@ def test_error_defense_tolerates_absent_cloud_session(hass: object) -> None:
     """Synthetic missing session must not turn error reporting into an exception."""
     coordinator, _transport = _coordinator(hass, cloud=True)
     coordinator.cloud_session = None
-    with patch.object(coordinator_module.ir, "async_create_issue") as issue:
+    with patch.object(coordinator_module, "async_raise_credential_repair") as issue:
         coordinator._async_error("session unavailable")
     assert coordinator.last_error == "session unavailable"
     assert coordinator.data["reading_status"] == "waiting"

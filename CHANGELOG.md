@@ -1,36 +1,35 @@
 # Changelog
 
-## 3.4.0b12 — Changes the Hub makes but reports late
-
-**Unpublished.** The latest build has passed simulation only. It still needs a real Hub test.
+## 3.4.0b13 — Ready for Home Assistant 2027.1
 
 Grill and burner controls have still never been tried on a real grill. Stay beside it.
 
-**Fixed**
+**Known problem**
 
-- On 3.4.0b11, Home Assistant refused one probe target and three clears while the Hub was still
-  sending readings. A Hub can hold back its answers until it gets another message. When that
-  happens, Home Assistant now asks for its status a few more times, about a second apart.
-- On a slow Hub, cook reads could crowd out settings polls. Home Assistant now shares
-  the available read time between them so a missed settings update gets another turn.
-- Replacing a probe target could work on the Hub while Home Assistant said it had failed. It now
-  keeps asking until the new target shows up or the time runs out. Waiting for the Hub to store the
-  target no longer uses up the time for checking it.
-- A reading from another probe or timer, or a second copy of the same reading, no longer stops a
-  timer or probe change. Conflicting information about the one you are changing still does.
+- Changing a timer or probe target can still fail while a Hub is answering. Home Assistant may
+  refuse the change, or report a target as not changed when it was. On 3.4.0b11 a real Hub had 4 of
+  36 changes refused. Later unpublished test builds, which included this version's extra status
+  reports, still failed on a real Hub. After an error, check the device before you try again.
+  This version has been tested only in simulation.
 
 **What works differently**
 
-- Home Assistant leaves a quarter of a second between messages, because two sent together could
-  leave the Hub further behind. It also asks for everything once on connecting, instead of twice.
-- The first reading may take longer on a Hub that starts several replies behind.
-  A change requested immediately after connection can still be refused while Home
-  Assistant learns how quickly the Hub answers.
-- Home Assistant waits 13 seconds before repeating a settings read before a setting change or
-  after a setting or light change. The cook check before a light change still uses 10 seconds.
+- When readings arrive quickly but the expected answer to a check is missing, Home Assistant can now
+  ask for a limited number of extra status reports. It backs off on slower devices. The check still
+  stops at 25 seconds, and a status report alone cannot pass it. The checks before changing the grill
+  temperature or a burner, or shutting down, are unchanged. No command is retried.
+- The integration now tells Home Assistant that it uses Bluetooth and the cloud, so the Marketplace
+  can filter on that.
 
-The device still has 25 seconds to show that it takes commands. No command is sent twice. The checks
-before changing the grill temperature or a burner, or shutting down, are unchanged.
+**Fixed**
+
+- **Download diagnostics** could include a hub's name if Weber had rejected that hub's credentials.
+  The file now leaves it out. After a restart, the message to pair the hub again returns once Weber
+  rejects the connection again, instead of straight away. If you shared such a file, check it for
+  the name.
+
+The tests pass on Home Assistant 2027.1.0b0. There is no 3.4.0b12: that number was used for test
+builds that were never published.
 
 ## 3.4.0b11 — More time for a Hub that answers late
 

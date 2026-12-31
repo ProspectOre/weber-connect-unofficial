@@ -27,7 +27,9 @@ unredacted diagnostics.
 - Every local connection is released in `finally`, including cancellation and
   protocol failure paths.
 - Diagnostics redact the hub address, appliance and companion IDs, cloud
-  password, companion keys, and appliance public key.
+  password, companion keys, and appliance public key. The Repair for rejected
+  credentials adds neither the hub's name nor its saved data to the file. Home
+  Assistant still puts the hub entry's random ID in the Repair's ID and the file name.
 - Cloud REST requests are restricted to the expected HTTPS origins with
   same-origin redirects and bounded compressed/expanded bodies. WebSocket
   requests are restricted to WSS.
