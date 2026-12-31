@@ -11,7 +11,8 @@ controls have still never been tried on a real grill.
   the requested target or if the reports disagree about the target, session or state.
   Ambient, case and segment temperatures on a wireless probe can change too.
   A first complete time estimate or a matching reply that supplies a missing target
-  no longer causes a false conflict.
+  no longer causes a false conflict. When readings agree that a probe is missing or
+  already at the requested temperature, Home Assistant gives that reason for refusing.
 - If a setting changes while Home Assistant waits to send, it checks the latest reported
   value before deciding whether to write. Unrelated status updates leave that value intact.
 - Slow connections share time between cook, settings, capability and probe target reads.

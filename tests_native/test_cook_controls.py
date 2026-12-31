@@ -935,6 +935,43 @@ def test_target_needs_a_usable_probe_and_temperature():
     assert hub.commands == []
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "reason"),
+    [
+        (600, 601, "target_already_reached"),
+        (602, 600, "target_already_reached"),
+        (None, None, "probe_missing"),
+        (32768, 32768, "probe_missing"),
+        (600, 599, "report_unclear"),
+        (None, 599, "report_unclear"),
+        (599, None, "report_unclear"),
+        (600, None, "report_unclear"),
+        (None, 32768, "report_unclear"),
+    ],
+)
+def test_overlapping_probe_reports_preserve_a_consistent_refusal(first, second, reason):
+    hub = SimulatedHub()
+    probe = hub.probes[0]
+    report = hub.report
+
+    async def scenario(session):
+        await session.controls.async_set_probe_target(0, 70)
+        probe.update(temperature=first, extra=probe_times(600000, 1000))
+
+        def burst():
+            report()
+            probe.update(temperature=second, extra=probe_times(599000, 2000))
+            report()
+
+        with patch.object(hub, "report", burst):
+            details = {} if reason == "report_unclear" else {"number": "1"}
+            await refused(session.controls.async_set_probe_target(0, 60), reason, **details)
+        assert kinds(hub) == [4, 1]
+        assert probe["state"] == ACTIVE
+
+    simulate(hub, scenario, known=True)
+
+
 def test_a_target_the_probe_has_reached_is_refused_and_the_old_one_kept():
     """A real Hub accepted a target like this and dropped it at once."""
 

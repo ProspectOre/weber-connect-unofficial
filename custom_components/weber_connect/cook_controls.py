@@ -178,6 +178,15 @@ def _row(rows: list[dict[str, Any]], slot: int) -> dict[str, Any]:
     return next((row for row in rows if row.get("slot_index") == slot), {})
 
 
+def _probe_temperature_error(probe: dict[str, Any], target_dc: int) -> str | None:
+    temperature = probe.get("probe_temp_c")
+    if temperature is None:
+        return "probe_missing"
+    if target_dc <= round(temperature * 10):
+        return "target_already_reached"
+    return None
+
+
 @dataclass(slots=True)
 class _CookComparison:
     """Follow ordered cook reports while waiting to change a slot or the lights."""
@@ -219,14 +228,16 @@ class _CookComparison:
                 and before.get("session_id") is not None
                 and before.get("step_id") is not None
             )
-            # Crossing the requested temperature vetoes the whole read,
-            # even if another push takes the probe back below it.
-            if self.target_dc is not None and any(
-                row.get("probe_temp_dc") is None or row["probe_temp_dc"] >= self.target_dc
-                for row in (before, after)
-            ):
+            # A crossing or disconnection vetoes the whole read, even
+            # if a later report restores the old value. A consistent
+            # refusal goes through normal validation for its exact reason.
+            if self.target_dc is not None and _probe_temperature_error(
+                before, self.target_dc
+            ) != _probe_temperature_error(after, self.target_dc):
                 return False
-            return probe_progress_only(before, after, running=running)
+            return probe_progress_only(
+                before, after, running=running, allow_missing=self.target_dc is not None
+            )
 
         if before.get("state") not in RUNNING_SESSION_STATES:
             return False
@@ -827,11 +838,8 @@ class CookControls:
             raise CookControlError("probe_limits_unavailable")
         if not limits.minimum_dc <= target_dc <= limits.maximum_dc:
             raise _out_of_range(limits)
-        temperature = probe.get("probe_temp_c")
-        if temperature is None:
-            raise CookControlError("probe_missing", number=number)
-        if target_dc <= round(temperature * 10):
-            raise CookControlError("target_already_reached", number=number)
+        if reason := _probe_temperature_error(probe, target_dc):
+            raise CookControlError(reason, number=number)
         if self._link.target_unreadable(slot):
             raise CookControlError("target_unreadable")
 
