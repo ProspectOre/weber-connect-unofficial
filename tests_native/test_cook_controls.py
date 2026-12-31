@@ -2285,6 +2285,96 @@ def test_running_probe_progress_does_not_block_a_change(first, second, replace_t
     simulate(hub, scenario, known=True)
 
 
+@pytest.mark.parametrize("operation", ["clear", "replace", "timer"])
+@pytest.mark.parametrize("change", ["none", "progress", "same tick", "frozen", "range", "conflict"])
+def test_target_readback_between_cook_reports_is_not_a_probe_change(operation, change):
+    hub = SimulatedHub()
+    probe = hub.probes[0]
+    probe.update(state=ACTIVE_FIXED, plan=1)
+    if change in ("progress", "conflict"):
+        probe["extra"] = probe_times(0, 950)
+    # The initial background program request is still in flight. Its
+    # matching reply can fill in a single target or a range between pushes.
+    triggers = [(3, 600)] if change != "range" else [(3, 600), (9, 400)]
+    frame = program_frame(slot=0, plan=1, steps=[(2, triggers, 2)]).replace(PROGRAM_ID, ZERO)
+    report = hub.report
+
+    async def scenario(session):
+        assert hub.reads.count(0x0B) == 1
+        assert session._probe_targets.read_counts["matched"] == 0
+
+        def burst():
+            hub.report = report
+            if change == "frozen":
+                report_on_same_tick(hub, report, 6)
+            else:
+                report()
+            hub.push(0x86, frame)
+            if change in ("same tick", "frozen"):
+                report_on_same_tick(hub, report)
+                return
+            if change in ("progress", "conflict"):
+                probe["extra"] = probe_times(600000, 1050)
+            if change == "conflict":
+                if operation == "timer":
+                    hub.timers[0] = (ACTIVE, 60000, 0)
+                else:
+                    probe["temperature"] += 1
+            report()
+
+        hub.report = burst
+        controls = session.controls
+        if operation == "timer":
+            action = controls.async_start_timer(0, 7)
+        elif operation == "replace":
+            action = controls.async_set_probe_target(0, 71.1)
+        else:
+            action = controls.async_clear_probe_target(0)
+        if change in ("conflict", "frozen"):
+            await refused(action, "report_unclear")
+            assert not hub.commands
+            assert session._probe_targets.read_counts["matched"] == 1
+            return
+        await action
+        assert kinds(hub) == {"timer": [2], "clear": [1], "replace": [1, 4, 1]}[operation]
+        assert session._probe_targets.read_counts["matched"] == 1 + (operation == "replace")
+        assert controls.confirmed_changes == 1 + (operation == "replace")
+
+    simulate(hub, scenario, known=True)
+
+
+def test_new_value_for_an_already_known_target_still_stops_removal():
+    hub = SimulatedHub()
+    hub.probes[0].update(state=ACTIVE_FIXED, plan=1)
+
+    def program(value):
+        frame = program_frame(slot=0, plan=1, steps=[(2, [(3, value)], 2)])
+        return frame.replace(PROGRAM_ID, ZERO)
+
+    first = program(600)
+    hub.plans[0] = (first[2:19], first[19:])
+
+    async def scenario(session):
+        assert session._probe_targets.read_counts["matched"] == 1
+        hub.ignored = {0x0B}
+        # Let the background recheck go out, then deliver it mid-read.
+        await asyncio.sleep(70)
+        assert hub.reads.count(0x0B) == 2
+        report = hub.report
+
+        def burst():
+            report()
+            hub.push(0x86, program(700))
+            report()
+
+        with patch.object(hub, "report", burst):
+            await refused(session.controls.async_clear_probe_target(0), "report_unclear")
+        assert session._probe_targets.read_counts["matched"] == 2
+        assert not hub.commands
+
+    simulate(hub, scenario, known=True)
+
+
 @pytest.mark.parametrize(
     "fault",
     [

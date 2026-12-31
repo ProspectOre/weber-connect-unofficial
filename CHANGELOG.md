@@ -8,7 +8,8 @@ controls have still never been tried on a real grill.
 
 - When changing or clearing a probe target, Home Assistant accepts a new estimate of time
   remaining on the same running target. It still stops if the reports disagree about the
-  target, session, state or temperature.
+  target, session, state or temperature. A target first learned from a matching
+  program reply between reports no longer causes a false conflict.
 - Slow connections share time between cook, settings, capability and probe target reads.
   A burst of cook reports can no longer crowd out a settings retry or cancel a needed read
   just because it contains several snapshots.

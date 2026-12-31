@@ -1475,12 +1475,13 @@ class WeberCloudSession:
                 continue
             if message.type_value == PROGRAM_RESPONSE:
                 self._unanswered.pop(PROGRAM_REQUEST, None)
-                self._auxiliary_answered |= self._probe_targets.receive(
+                if self._probe_targets.receive(
                     message.payload,
                     message.message_version,
                     time.monotonic(),
-                )
-                self.controls.receive_targets(self._probe_targets.refresh)
+                ):
+                    self._auxiliary_answered = True
+                    self.controls.receive_targets(self._probe_targets.refresh)
                 self._publish_partial()
                 self._target_read_due = True
                 self._end_receive_window()

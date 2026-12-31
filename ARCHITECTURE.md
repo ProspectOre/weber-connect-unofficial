@@ -92,8 +92,9 @@ Home Assistant retains no credential after the flow is discarded.
   reported as silent.
 - Replace a socket that was delivering reports immediately and without an error.
   If the replacement fails before it has worked for 10 seconds, report the error
-  and use increasing delays. A manual wake reads at once, or retries at once when
-  no socket is open.
+  and use increasing delays. A manual wake retries at once when no socket is open.
+  On an open socket it requests a read, which can wait for the next shared turn
+  on a slow link.
 - A status update that Home Assistant cannot process is reported as an error with
   its original type and message. The socket stays open and later updates continue.
 - Drop and count an unreadable, misrouted or malformed cloud message without

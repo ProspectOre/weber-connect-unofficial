@@ -186,8 +186,13 @@ class _SlotRead:
     number: int
     timer_totals: set[int] = field(default_factory=set)
     saw_advance: bool = False
+    comparison_report: CookReport | None = None
 
     def agrees(self, previous: CookReport, current: CookReport, *, advanced: bool) -> bool:
+        # Compare both reports with the same program information. The
+        # copy never replaces the report used to authorize the command.
+        if self.comparison_report is not None:
+            previous, self.comparison_report = self.comparison_report, None
         # An identical copy can preserve evidence from this read. It cannot
         # establish freshness or explain any change on a frozen clock.
         if not advanced:
@@ -458,11 +463,30 @@ class CookControls:
                     self._unmatched = report
 
     def receive_targets(self, refresh: Callable[[list[dict[str, Any]]], None]) -> None:
-        """Check a waiting change again when a target was read back after its report.
+        """Use a matched program to compare pending reports or confirm a change.
 
         A real Hub can take nine seconds to send the next report.
         """
 
+        read = self._next_report
+        if (
+            read is not None
+            and read.slot is not None
+            and read.report is not None
+            and read.report is self._report
+        ):
+            # A background lookup can complete between two cook reports.
+            # Fill only missing targets. A change to a known value must
+            # still break agreement, even if a plan ID was reused.
+            probes = [dict(probe) for probe in read.report["probes"]]
+            fields = (
+                "target_temperature_c",
+                "target_lower_temperature_c",
+                "target_upper_temperature_c",
+            )
+            refresh([probe for probe in probes if all(probe.get(k) is None for k in fields)])
+            read.slot.comparison_report = {**read.report, "probes": probes}
+            return
         report = self._unmatched
         if self._waiting is None or report is None or report is not self._report:
             return
