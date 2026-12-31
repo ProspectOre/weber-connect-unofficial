@@ -2586,12 +2586,14 @@ def wireless_readings(changed=(), *, fault=None):
 
 
 @pytest.mark.parametrize("after_removal", [False, True])
-@pytest.mark.parametrize("changed", [(23,), (24,), (25,), (23, 24, 25)])
+@pytest.mark.parametrize("changed", [(22,), (23,), (24,), (25,), (23, 24, 25), (22, 23, 24, 25)])
 @pytest.mark.parametrize("spare", [b"", tlv(23, b"\x00\x80")])
 def test_wireless_readings_can_move_during_a_replacement(after_removal, changed, spare):
     hub = SimulatedHub()
     probe = hub.probes[0]
-    probe["extra"] = wireless_readings() + spare
+    battery = tlv(22, b"\x01") if 22 in changed else b""
+    updated = tlv(22, b"\x00" if changed == (22,) else b"\x64") if battery else b""
+    probe["extra"] = wireless_readings() + spare + battery
 
     async def scenario(session):
         controls = session.controls
@@ -2602,7 +2604,7 @@ def test_wireless_readings_can_move_during_a_replacement(after_removal, changed,
         async def wait():
             if not updates and probe["state"] == (PROBED if after_removal else ACTIVE):
                 updates.append(kinds(hub))
-                probe["extra"] = wireless_readings(changed) + spare
+                probe["extra"] = wireless_readings(changed) + spare + updated
                 hub.report()
                 await asyncio.sleep(1)
             await reserve()
@@ -2622,16 +2624,47 @@ def test_wireless_readings_can_move_during_a_replacement(after_removal, changed,
     ["serial", "fewer segments", "missing", "duplicate", "sentinel", "malformed", "wired", "clock"],
 )
 def test_auxiliary_temperatures_cannot_hide_a_probe_conflict(fault):
+    assert_conflicting_probe_reports(
+        wireless_readings(fault=fault),
+        wireless_readings((23, 24, 25), fault=fault),
+        same_tick=fault == "clock",
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "fault"),
+    [
+        (b"", tlv(22, b"\x32"), None),
+        (tlv(22, b"\x32"), b"", None),
+        (tlv(22, b"\x65"), tlv(22, b"\x64"), None),
+        (tlv(22, b"\x32"), tlv(22, b"\xff"), None),
+        (tlv(22, b"\x32"), tlv(22, b""), None),
+        (tlv(22, b"\x32\x00"), tlv(22, b"\x31"), None),
+        (tlv(22, b"\x32"), tlv(22, b"\x31") * 2, None),
+        (tlv(22, b"\x32"), tlv(22, b"\x31"), "wired"),
+        (tlv(22, b"\x32"), tlv(22, b"\x31"), "serial"),
+        (tlv(22, b"\x32"), tlv(22, b"\x31"), "clock"),
+    ],
+)
+def test_battery_update_must_be_valid_on_the_same_wireless_probe(old, new, fault):
+    assert_conflicting_probe_reports(
+        wireless_readings(fault=fault) + old,
+        wireless_readings((22,), fault=fault) + new,
+        same_tick=fault == "clock",
+    )
+
+
+def assert_conflicting_probe_reports(first, second, *, same_tick):
     hub = SimulatedHub()
     probe = hub.probes[0]
-    probe["extra"] = wireless_readings(fault=fault)
+    probe["extra"] = first
     report = hub.report
 
     def burst():
         hub.report = report
         report()
-        probe["extra"] = wireless_readings((23, 24, 25), fault=fault)
-        if fault == "clock":
+        probe["extra"] = second
+        if same_tick:
             report_on_same_tick(hub, report)
         else:
             report()

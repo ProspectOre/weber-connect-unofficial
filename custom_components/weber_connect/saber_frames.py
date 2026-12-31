@@ -603,6 +603,9 @@ def probe_progress_only(
 
     changes = ["raw_tlv_hex", "probe_temp_dc", "probe_temp_c", "probe_temp_f"]
     wireless = before["probe_type"] == "WIRELESS"
+    battery_changed = wireless and before["battery_level"] != after["battery_level"]
+    if battery_changed:
+        changes.append("battery_level")
     if wireless:
         changes.append("segment_temps")
         for sensor in ("case_temp", "ambient_temp"):
@@ -616,6 +619,12 @@ def probe_progress_only(
     elapsed: list[int | None] = []
     for row in (before, after):
         fields = parse_tlv(hex_to_bytes(row["raw_tlv_hex"]), strict=True)
+        if battery_changed:
+            # Accept exactly one percentage on each side. The decoder alone
+            # would also accept the first byte of the last occurrence.
+            level = row["battery_level"]
+            if level is None or not 0 <= level <= 100 or fields.pop(22, []) != [bytes([level])]:
+                return False
         # Keep an absent reading or the -32768 sentinel in the comparison
         # for a target request. Either still prevents the command. A change
         # between the two representations is a conflict.

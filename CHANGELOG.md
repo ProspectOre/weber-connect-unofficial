@@ -9,7 +9,8 @@ controls have still never been tried on a real grill.
 - A probe can warm or cool while Home Assistant waits to change or clear its target.
   Home Assistant checks the latest reading and stops if the probe has already reached
   the requested target or if the reports disagree about the target, session or state.
-  Ambient, case and segment temperatures on a wireless probe can change too.
+  Ambient, case and segment temperatures and the battery percentage on the same
+  wireless probe can change too.
   A first complete time estimate or a matching reply that supplies a missing target
   no longer causes a false conflict. When readings agree that a probe is missing or
   already at the requested temperature, Home Assistant gives that reason for refusing.
