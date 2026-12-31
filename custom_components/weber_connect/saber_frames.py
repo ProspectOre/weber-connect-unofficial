@@ -596,11 +596,13 @@ def parse_probe_session_status_tlv(payload: bytes, *, strict: bool = False) -> d
     return row
 
 
-def probe_progress_only(
-    before: dict[str, Any], after: dict[str, Any], *, running: bool, allow_missing: bool
-) -> bool:
+def probe_progress_only(before: dict[str, Any], after: dict[str, Any], *, running: bool) -> bool:
     """Allow a new reading or running estimate without losing unknown wire fields."""
 
+    # A slot omitted from either report is not a probe with no reading.
+    if not before or not after:
+        return False
+    missing = before["probe_temp_c"] is None and after["probe_temp_c"] is None
     changes = ["raw_tlv_hex", "probe_temp_dc", "probe_temp_c", "probe_temp_f"]
     wireless = before["probe_type"] == "WIRELESS"
     battery_changed = wireless and before["battery_level"] != after["battery_level"]
@@ -625,10 +627,10 @@ def probe_progress_only(
             level = row["battery_level"]
             if level is None or not 0 <= level <= 100 or fields.pop(22, []) != [bytes([level])]:
                 return False
-        # Keep an absent reading or the -32768 sentinel in the comparison
-        # for a target request. Either still prevents the command. A change
-        # between the two representations is a conflict.
-        if not (allow_missing and fields.get(10, []) in ([], [b"\x00\x80"])):
+        # A clear needs the same plan but no temperature. A new target still
+        # requires a usable reading. Keep matching absences or sentinels in
+        # the raw comparison so a transition between them remains a conflict.
+        if not (missing and fields.get(10, []) in ([], [b"\x00\x80"])):
             readings = fields.pop(10, [])
             if len(readings) != 1 or len(readings[0]) != 2 or row["probe_temp_c"] is None:
                 return False

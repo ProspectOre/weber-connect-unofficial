@@ -14,6 +14,9 @@ controls have still never been tried on a real grill.
   A first complete time estimate or a matching reply that supplies a missing target
   no longer causes a false conflict. When readings agree that a probe is missing or
   already at the requested temperature, Home Assistant gives that reason for refusing.
+- If a wireless probe disappears during a clear, Home Assistant stops the change
+  and keeps the connection open. You can still clear a manual target when the
+  Hub consistently reports the same probe and plan without a temperature.
 - If a setting changes while Home Assistant waits to send, it checks the latest reported
   value before deciding whether to write. Unrelated status updates leave that value intact.
 - Slow connections share time between cook, settings, capability and probe target reads.

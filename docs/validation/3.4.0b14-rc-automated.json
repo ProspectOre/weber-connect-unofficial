@@ -2,24 +2,24 @@
   "candidate": "3.4.0b14",
   "release_channel": "prerelease",
   "evidence_date": "2026-12-31",
-  "runtime_sha256": "5f27d77c6fbf890b2c4717206bd2ba71ae7d623c4f6d5254fe243d24131e2417",
+  "runtime_sha256": "c6ce6705548e9c10f1f2c6b9d1e8c2c0b5dce6e18e232e3d713000d822d6709c",
   "tests": {
     "status": "passed",
     "scope": "Full native suite in simulation on the oldest supported Home Assistant, the newest release and the 2027.1.0b0 beta. Counts are per version. The beta runs one more test, for a feature older versions don't have.",
     "required_coverage_percent": 100,
-    "passed": 2281,
+    "passed": 2301,
     "subtests_passed": 0,
     "combined_statement_branch_coverage_percent": 100,
     "failed": 0,
-    "statements": 6464,
-    "branches": 1932
+    "statements": 6467,
+    "branches": 1934
   },
   "home_assistant_lanes": [
     {
       "homeassistant": "2026.7.2",
       "status": "passed",
       "scope": "full_native_suite",
-      "passed": 2281,
+      "passed": 2301,
       "subtests_passed": 0,
       "combined_statement_branch_coverage_percent": 100
     },
@@ -27,7 +27,7 @@
       "homeassistant": "2026.12.4",
       "status": "passed",
       "scope": "full_native_suite",
-      "passed": 2281,
+      "passed": 2301,
       "subtests_passed": 0,
       "combined_statement_branch_coverage_percent": 100
     },
@@ -35,7 +35,7 @@
       "homeassistant": "2027.1.0b0",
       "status": "passed",
       "scope": "full_native_suite",
-      "passed": 2282,
+      "passed": 2302,
       "subtests_passed": 0,
       "combined_statement_branch_coverage_percent": 100
     }

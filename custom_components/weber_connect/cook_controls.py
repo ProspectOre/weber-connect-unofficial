@@ -235,9 +235,7 @@ class _CookComparison:
                 before, self.target_dc
             ) != _probe_temperature_error(after, self.target_dc):
                 return False
-            return probe_progress_only(
-                before, after, running=running, allow_missing=self.target_dc is not None
-            )
+            return probe_progress_only(before, after, running=running)
 
         if before.get("state") not in RUNNING_SESSION_STATES:
             return False

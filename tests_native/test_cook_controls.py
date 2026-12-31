@@ -1548,6 +1548,82 @@ def test_an_unclear_slot_is_treated_as_in_use(state):
     assert hub.commands == []
 
 
+@pytest.mark.parametrize("wireless", [False, True])
+@pytest.mark.parametrize("returns", [False, True])
+def test_a_disappearing_probe_stops_the_clear_without_closing_the_socket(wireless, returns):
+    hub = SimulatedHub()
+    probe = hub.probes[0]
+    if wireless:
+        probe["extra"] = wireless_readings() + tlv(22, b"\x32")
+    report = hub.report
+
+    def burst():
+        hub.report = report
+        report()
+        del hub.probes[0]
+        report()
+        if returns:
+            hub.probes[0] = probe
+            report()
+
+    async def scenario(session):
+        controls = session.controls
+        await controls.async_set_probe_target(0, 60)
+        hub.report = burst
+        await refused(controls.async_clear_probe_target(0), "report_unclear")
+        assert kinds(hub) == [4, 1]
+        assert session._connection is hub
+        await controls.async_start_timer(0, 7)
+        assert kinds(hub) == [4, 1, 2]
+
+    simulate(hub, scenario, known=True)
+
+
+@pytest.mark.parametrize("wireless", [False, True])
+@pytest.mark.parametrize(
+    ("first", "second", "clear"),
+    [
+        (None, None, True),
+        (32768, 32768, True),
+        (None, 32768, False),
+        (32768, None, False),
+        (None, 250, False),
+        (250, None, False),
+        (250, 32768, False),
+        (32768, 250, False),
+    ],
+)
+def test_clear_requires_consistent_probe_presence_during_progress(wireless, first, second, clear):
+    hub = SimulatedHub()
+    probe = hub.probes[0]
+    identity = wireless_readings() if wireless else b""
+    probe["extra"] = identity
+    report = hub.report
+
+    def burst():
+        hub.report = report
+        probe.update(temperature=first, extra=identity + probe_times(600000, 1000))
+        report()
+        probe.update(temperature=second, extra=identity + probe_times(599000, 2000))
+        report()
+
+    async def scenario(session):
+        controls = session.controls
+        await controls.async_set_probe_target(0, 60)
+        hub.report = burst
+        change = controls.async_clear_probe_target(0)
+        if clear:
+            await change
+            assert kinds(hub) == [4, 1, 1]
+            assert controls.confirmed_changes == 2
+        else:
+            await refused(change, "report_unclear")
+            assert kinds(hub) == [4, 1]
+            assert probe["state"] == ACTIVE
+
+    simulate(hub, scenario, known=True)
+
+
 def test_a_probe_missing_from_the_report_does_not_confirm_a_removal():
     hub = SimulatedHub()
     hub.probes[0].update(state=ACTIVE, plan=1)
