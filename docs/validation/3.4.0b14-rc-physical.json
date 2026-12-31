@@ -6,8 +6,51 @@
   "identifiers": "redacted",
   "status": "pending_hardware_validation",
   "verified": {},
+  "hub_trial": {
+    "tested_commit": "35bdace95c540b946d0111e3ce77c9a5f88ecd33",
+    "device": "Original Connect Smart Grilling Hub with one wired probe",
+    "home_assistant": "2026.12.3",
+    "actions_completed": 62,
+    "confirmed_changes": 72,
+    "commands_sent": 102,
+    "program_reads": 30,
+    "matching_readbacks": 30,
+    "action_29": {
+      "from_f": 143,
+      "to_f": 163,
+      "confirmed_s": 2.023
+    },
+    "observations": "No sustained growth in sampled reply times or sends per check. No late capability or program replies in the 67-second tail. Queue depth is unavailable.",
+    "first_20_probe_actions": {
+      "median_action_s": 1.631,
+      "median_first_cap_s": 0.225,
+      "median_readback_s": 0.325,
+      "mean_sends": 1.25
+    },
+    "last_20_probe_actions": {
+      "median_action_s": 1.573,
+      "median_first_cap_s": 0.186,
+      "median_readback_s": 0.243,
+      "mean_sends": 1.2
+    },
+    "separate_checks": {
+      "race": "Only the timer command was sent. The target request returned change_busy.",
+      "low_target": "target_already_reached without a command",
+      "timer_finished_events": 1,
+      "timer_finished_after_s": 60.77
+    },
+    "cleanup": "No timer or target. Seven-minute duration restored. Read-only with burner override off.",
+    "samples": 3088,
+    "connections": 1,
+    "tail": {
+      "duration_s": 66.698,
+      "settings_replies": 6,
+      "capability_replies": 0,
+      "program_replies": 0
+    },
+    "report": "docs/validation/3.4.0b14-hub-tests.md"
+  },
   "pending": [
-    "Repeat the wired Hub trial and backlog measurements with the new probe comparison. The previous run on 3df164fd stopped at action 29. See docs/validation/3.4.0b14-hub-tests.md.",
     "Longer sessions, an unresponsive Hub and sustained overload on hardware.",
     "Wireless probes, settings writes, light and grill controls, and full product qualification."
   ],

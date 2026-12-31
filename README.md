@@ -13,22 +13,13 @@ phone secret, MQTT broker or packet capture is required.
 | Channel | Use it for | What's available |
 | --- | --- | --- |
 | [Stable 3.3.0](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.3.0) | Everyday use | Physically approved Bluetooth setup and read-only Weber Cloud readings on supported controllers. The original Smart Grilling Hub is the main supported device. |
-| [Beta 3.4.0b13](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.4.0b13) | Trying the first controls and steadier pairing | Adds timers, probe targets and grill controls that you allow in the integration's settings. It stays read-only until you do. No control has been tested on a real grill. |
+| [Beta 3.4.0b14](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.4.0b14) | Trying timers and probe targets | Improved confirmation when Hub replies arrive late. Controls stay off until you enable them. Grill and burner controls have never been tested on a real grill. |
 
-The release checks for 3.3.0, the control tests for 3.4.0rc1 and a pairing test for
-3.4.0b2 ran on the original Smart Grilling Hub. 3.4.0b8 ran on one too: timers worked,
-but 3 of 10 probe targets did not start. On 3.4.0b9 timers worked and 19 of 20 probe targets
-were confirmed, but the Hub took no commands for minutes at a time. 3.4.0b10 checks for
-that before it changes a timer, probe target, setting or light, but not before grill, burner and
-shutdown commands. The check can miss a Hub that takes no commands. On 3.4.0b10 timers worked and all
-30 probe targets were confirmed. On 3.4.0b11 the check wrongly refused 4 changes. 3.4.0b13
-passes that scenario in simulation and has not run on a real Hub. Earlier unpublished
-[b12 builds failed on a Hub](docs/validation/3.4.0b12-hub-tests.md). After an error, check the device
-before trying again. The [3.4.0b14 candidate](docs/validation/3.4.0b14-readiness.md)
-changes how Home Assistant checks a running probe and schedules reads. The first b14 trial
-[passed all 62 timer and probe actions on one Hub with a wired probe](docs/validation/3.4.0b14-hub-tests.md).
-A second trial stopped at action 29 after removing the old target. The fix for elapsed
-time advancing on a probe without a target has only been tested in simulation. See
+On one original Smart Grilling Hub with a wired probe, 3.4.0b14
+[passed all 62 timer and probe actions](docs/validation/3.4.0b14-hub-tests.md).
+All 30 target readbacks matched. We saw no sustained growth in reply delays
+during that run. A slow or silent Hub can still miss a deadline. **Check the device
+before trying again after an error.** See the [beta limits](docs/validation/3.4.0b14-readiness.md),
 [all published releases](https://github.com/ProspectOre/weber-connect-unofficial/releases)
 and the [tested models and firmware](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/product-compatibility.md).
 
