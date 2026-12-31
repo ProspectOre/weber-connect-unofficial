@@ -1,5 +1,47 @@
 # Changelog
 
+## 3.4.0b14 — Delayed Hub replies
+
+On one Connect Hub with a wired probe, [all 62 timer and probe actions passed](docs/validation/3.4.0b14-hub-tests.md).
+All 30 target readbacks matched. A probe can keep counting elapsed time after
+its old target is removed. Home Assistant now accepts that progress when both
+reports show zero time remaining. The replacement that stopped on the previous
+test build succeeded in 2.023 seconds.
+
+A slow or silent Hub can still miss a deadline. Check the device before trying
+again after an error. Wireless probes and grill controls still need hardware testing.
+
+- A probe can warm or cool while Home Assistant waits to change or clear its target.
+  Home Assistant checks the latest reading and stops if the probe has already reached
+  the requested target or if the reports disagree about the target, session or state.
+  Ambient, case and segment temperatures and the battery percentage on the same
+  wireless probe can change too.
+  A first complete time estimate or a matching reply that supplies a missing target
+  no longer causes a false conflict. When readings agree that a probe is missing or
+  already at the requested temperature, Home Assistant gives that reason for refusing.
+- If a wireless probe disappears during a clear, Home Assistant stops the change
+  and keeps the connection open. You can still clear a manual target when the
+  Hub consistently reports the same probe and plan without a temperature.
+- If a setting changes while Home Assistant waits to send, it checks the latest reported
+  value before deciding whether to write. Unrelated status updates leave that value intact.
+- When a device answers only cook reads, Home Assistant keeps asking for readings
+  without waiting for a settings reply. Previously a responsive device could appear
+  offline between polls. Home Assistant still checks for settings in the background.
+- Slow connections share time between cook, settings, capability and probe target reads.
+  A burst of cook reports can no longer crowd out a settings retry or cancel a needed read
+  just because it contains several snapshots. If the Hub slows down again, polling
+  slows with it. On a silent connection, Home Assistant tries one read at a time.
+  This can delay the first reading while it waits for earlier replies.
+- After a slowdown, Home Assistant resumes more frequent polling as the Hub recovers.
+  A matching probe reply between temperature readings keeps a responsive Hub available
+  without making an old temperature reading look new.
+- Home Assistant gives the Hub up to 15 seconds to report storing a plan before
+  starting it. It then checks the running plan and reads back the target value within
+  the confirmation window. A late response can still leave the result uncertain.
+
+The request check still stops at 25 seconds. Commands go out once. Checks before changing
+grill temperature, changing a burner or shutting down are unchanged.
+
 ## 3.4.0b13 — Ready for Home Assistant 2027.1
 
 Grill and burner controls have still never been tried on a real grill. Stay beside it.

@@ -133,6 +133,7 @@ async def test_targets_set_in_the_weber_app_reach_home_assistant(
         patch(f"{MODULE}.coordinator.WeberCloudClient", _ScriptedCloudClient),
         patch(f"{MODULE}.weber_cloud_socket.connect", connect),
         patch(f"{MODULE}.weber_cloud_socket.STATUS_INTERVAL", 0.05),
+        patch(f"{MODULE}.weber_cloud_socket.WeberCloudSession.async_space_sends", AsyncMock()),
         patch(f"{MODULE}.probe_targets.READ_WINDOW_SECONDS", 0.2),
         patch(f"{MODULE}.probe_targets.RECHECK_SECONDS", 0.1),
     ):

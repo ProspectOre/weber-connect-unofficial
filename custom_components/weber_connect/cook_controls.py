@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Set
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext, suppress
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from .capabilities import ReportedControls, TemperatureLimits
 from .const import CLOUD_READING_MAX_AGE
@@ -42,7 +43,7 @@ from .cook_commands import (
 )
 from .options import ControlAccess, WeberOptions
 from .report_clock import clock_is_newer
-from .saber_frames import DISPLAY_CONTENT, TEMPERATURE_UNITS
+from .saber_frames import DISPLAY_CONTENT, TEMPERATURE_UNITS, probe_progress_only
 from .state import ACTIVE_COOK_MODES, ACTIVE_SESSION_STATES, STOPPED_DEVICE_STATES
 
 # Used when the controller reports no limits: 60 to 220 °F, rounded outward so
@@ -58,9 +59,13 @@ RUNNING_SESSION_STATES = frozenset({"ACTIVE", "ACTIVE_FIXED"})
 # A real Hub has taken 18 seconds to report a change.
 CONFIRM_TIMEOUT = 45.0
 CONFIRM_READ_INTERVAL = 3.0
-# A Hub can take four or five seconds over each message and lose commands when more arrive
-# than it can handle. Give each read this long to be answered before the next.
+# Give each read this long to be answered before the next. A Hub that takes seconds over each
+# message would lose commands if more arrived than it can hold.
 ANSWER_TIMEOUT = 10.0
+# A settings read can queue behind a cook read. Repeating it at ten seconds
+# can put another copy in line just as the first reply arrives. Allow one
+# more confirmation interval, leaving time for a retry within the same limit.
+SETTINGS_ANSWER_TIMEOUT = ANSWER_TIMEOUT + CONFIRM_READ_INTERVAL
 FRESH_REPORT_TIMEOUT = 20.0
 # A Hub ignores a start that arrives before it has stored the plan. Wait this long for a
 # report of the stored plan, then start anyway, in case a device never reports one.
@@ -83,6 +88,7 @@ BROILER_TYPES = frozenset({13, 14})
 
 CookReport = dict[str, Any]
 Match = Callable[[CookReport], bool]
+SlotGroup = Literal["probes", "timers"]
 
 
 class Source(Enum):
@@ -90,6 +96,22 @@ class Source(Enum):
 
     COOK = "cook"
     SETTINGS = "settings"
+
+
+@dataclass(slots=True)
+class _PendingRead:
+    """A report can arrive with a push before the waiting task resumes."""
+
+    source: Source
+    accepts: Match
+    comparison: _CookComparison | None
+    ready: asyncio.Future[None]
+    report: CookReport | None = None
+
+    def deliver(self, report: CookReport | None) -> None:
+        if not self.ready.done():
+            self.report = report
+            self.ready.set_result(None)
 
 
 class CookControlError(RuntimeError):
@@ -118,6 +140,8 @@ class CookCommandLink(Protocol):
     def target_unreadable(self, slot: int) -> bool: ...
 
     def extra_status_reads(self) -> AbstractAsyncContextManager[None]: ...
+
+    async def async_reserve_command(self) -> None: ...
 
     async def async_takes_requests(self) -> bool: ...
 
@@ -154,6 +178,83 @@ def _row(rows: list[dict[str, Any]], slot: int) -> dict[str, Any]:
     return next((row for row in rows if row.get("slot_index") == slot), {})
 
 
+def _probe_temperature_error(probe: dict[str, Any], target_dc: int) -> str | None:
+    temperature = probe.get("probe_temp_c")
+    if temperature is None:
+        return "probe_missing"
+    if target_dc <= round(temperature * 10):
+        return "target_already_reached"
+    return None
+
+
+@dataclass(slots=True)
+class _CookComparison:
+    """Follow ordered cook reports while waiting to change a slot or the lights."""
+
+    selection: tuple[SlotGroup, int] | Literal["light"]
+    target_dc: int | None = None
+    timer_totals: set[int] = field(default_factory=set)
+    saw_advance: bool = False
+    report_with_targets: CookReport | None = None
+
+    def agrees(self, previous: CookReport, current: CookReport, *, advanced: bool) -> bool:
+        # Compare both reports with the same program information. The
+        # copy never replaces the report used to authorize the command.
+        if self.report_with_targets is not None:
+            previous, self.report_with_targets = self.report_with_targets, None
+        # An identical copy can preserve evidence from this read. It cannot
+        # establish freshness or explain any change on a frozen clock.
+        if not advanced:
+            return self.saw_advance and current == previous
+        if previous["boot_count"] != current["boot_count"]:
+            return False
+        if self.selection == "light":
+            # Cook reports have no light state. The current capabilities
+            # and access still have to permit the toggle after this wait.
+            return True
+        group, number = self.selection
+        before = _row(previous[group], number)
+        after = _row(current[group], number)
+        if before == after:
+            return True
+        if group == "probes":
+            state = before.get("state")
+            if state not in FREE_SESSION_STATES and not (
+                state in OCCUPIED_SESSION_STATES and _is_simple_target(before)
+            ):
+                return False
+            running = (
+                state in RUNNING_SESSION_STATES
+                and before.get("session_id") is not None
+                and before.get("step_id") is not None
+            )
+            # A crossing or disconnection vetoes the whole read, even
+            # if a later report restores the old value. A consistent
+            # refusal goes through normal validation for its exact reason.
+            if self.target_dc is not None and _probe_temperature_error(
+                before, self.target_dc
+            ) != _probe_temperature_error(after, self.target_dc):
+                return False
+            return probe_progress_only(before, after, running=running)
+
+        if before.get("state") not in RUNNING_SESSION_STATES:
+            return False
+        # During cancellation the same timer may count down. Its two counters
+        # are truncated to seconds, so the totals can differ by one second
+        # across the entire read. A fresh allowance per pair would allow drift.
+        left, spent = before.get("time_remaining_s"), before.get("time_elapsed_s")
+        remaining, elapsed = after.get("time_remaining_s"), after.get("time_elapsed_s")
+        if left is None or spent is None or remaining is None or elapsed is None:
+            return False
+        self.timer_totals.update((left + spent, remaining + elapsed))
+        return (
+            remaining <= left
+            and spent <= elapsed
+            and max(self.timer_totals) - min(self.timer_totals) <= 1
+            and before | {"time_remaining_s": remaining, "time_elapsed_s": elapsed} == after
+        )
+
+
 def _timer_state(report: CookReport, slot: int) -> str | None:
     # A report may list only the timers in use. One it leaves out is idle.
     state: str | None = _row(report["timers"], slot).get("state", "IDLE")
@@ -167,6 +268,10 @@ def _is_simple_target(probe: dict[str, Any]) -> bool:
         and program_id.replace(":", "") == SIMPLE_PROGRAM_HEX
         and type(probe.get("plan_id")) is int
     )
+
+
+def _matches_plan(probe: dict[str, Any], plan_id: int, states: Set[str]) -> bool:
+    return probe.get("state") in states and _is_simple_target(probe) and probe["plan_id"] == plan_id
 
 
 def _is_newer(report: CookReport, last: CookReport | None) -> bool:
@@ -258,6 +363,7 @@ class CookControls:
     ) -> None:
         self._link = link
         self._confirm_timeout = confirm_timeout
+        self._confirm_by = math.inf
         self._read_interval = read_interval
         self._lock = asyncio.Lock()
         self._report: CookReport | None = None
@@ -274,11 +380,11 @@ class CookControls:
         # The latest report since the command that did not show the change yet.
         self._unmatched: CookReport | None = None
         self.options_provider: Callable[[], WeberOptions] | None = None
-        self._started_probe: int | None = None
+        self._starting_plan: StartProbeTarget | None = None
         self._waiting: tuple[Source, Match, asyncio.Future[bool]] | None = None
         self._report_shows_change = True
         self._answered = asyncio.Event()
-        self._next_report: tuple[Source, Match, asyncio.Future[CookReport | None]] | None = None
+        self._next_report: _PendingRead | None = None
         self._errors_expected_until = 0.0
         self.reported_limits: tuple[TemperatureLimits, ...] = ()
         self.reported = ReportedControls()
@@ -291,6 +397,7 @@ class CookControls:
         self.confirmed_changes = 0
         self.unconfirmed_changes = 0
         self.unsent_changes = 0
+        self.last_replacement_check_error: str | None = None
 
     @property
     def changing(self) -> bool:
@@ -305,6 +412,7 @@ class CookControls:
         if self.changing:
             raise CookControlError("shutdown_busy" if shutdown else "change_busy")
         async with self._lock:
+            self._confirm_by = math.inf
             yield
 
     # Called by the connection that receives the Hub's messages.
@@ -314,8 +422,22 @@ class CookControls:
     ) -> None:
         """Keep the receipt time and clock evidence of this specific report."""
 
-        self._report_valid = not readings_only and report.get("control_evidence_valid", True)
-        self._clock_advanced = self._report_valid and _is_newer(report, self._report)
+        previous = self._report
+        valid = not readings_only and report.get("control_evidence_valid", True)
+        self._clock_advanced = valid and _is_newer(report, previous)
+        # Follow only adjacent, ordered reports. A conflict breaks the chain
+        # even if the next report returns to the original state.
+        read = self._next_report
+        if read is not None and read.comparison is not None and valid:
+            read.comparison.saw_advance |= self._clock_advanced
+            if (
+                self._report_valid
+                and previous is not None
+                and read.report is previous
+                and read.comparison.agrees(previous, report, advanced=self._clock_advanced)
+            ):
+                read.report = report
+        self._report_valid = valid
         self._report = report
         self._report_at = asyncio.get_running_loop().time() if received_at is None else received_at
         if report.get("cook_mode_value") == 0:
@@ -347,10 +469,9 @@ class CookControls:
         self._receive(Source.SETTINGS, settings)
 
     def _receive(self, source: Source, report: CookReport) -> None:
-        if self._next_report is not None:
-            wanted, accepts, _future = self._next_report
-            if source is wanted and accepts(report):
-                self._deliver(report)
+        read = self._next_report
+        if read is not None and source is read.source and read.accepts(report):
+            read.deliver(report)
         if self._waiting is not None:
             wanted, matches, _finished = self._waiting
             if source is wanted:
@@ -371,11 +492,30 @@ class CookControls:
                     self._unmatched = report
 
     def receive_targets(self, refresh: Callable[[list[dict[str, Any]]], None]) -> None:
-        """Check a waiting change again when a target was read back after its report.
+        """Use a matched program to compare pending reports or confirm a change.
 
         A real Hub can take nine seconds to send the next report.
         """
 
+        read = self._next_report
+        if (
+            read is not None
+            and read.comparison is not None
+            and read.report is not None
+            and read.report is self._report
+        ):
+            # A background lookup can complete between two cook reports.
+            # Fill only missing targets. A change to a known value must
+            # still break agreement, even if a plan ID was reused.
+            probes = [dict(probe) for probe in read.report["probes"]]
+            fields = (
+                "target_temperature_c",
+                "target_lower_temperature_c",
+                "target_upper_temperature_c",
+            )
+            refresh([probe for probe in probes if all(probe.get(k) is None for k in fields)])
+            read.comparison.report_with_targets = {**read.report, "probes": probes}
+            return
         report = self._unmatched
         if self._waiting is None or report is None or report is not self._report:
             return
@@ -413,12 +553,9 @@ class CookControls:
         self._review_until.clear()
         self.reported = ReportedControls()
         self._errors_expected_until = 0.0
-        self._deliver(None)
+        if self._next_report is not None:
+            self._next_report.deliver(None)
         self._finish(False)
-
-    def _deliver(self, report: CookReport | None) -> None:
-        if self._next_report is not None and not self._next_report[2].done():
-            self._next_report[2].set_result(report)
 
     def _finish(self, confirmed: bool) -> None:
         if self._waiting is not None and not self._waiting[2].done():
@@ -627,7 +764,7 @@ class CookControls:
                 probe.get("state") in FREE_SESSION_STATES
                 or (
                     isinstance(command, StartProbeTarget)
-                    and self._plan_is_stored(command, {"READY", "PRIMED"})
+                    and self._report_shows_plan(command, {"READY", "PRIMED"})
                 )
             )
             and limits is not None
@@ -638,26 +775,31 @@ class CookControls:
         )
 
     @property
+    def starting_plan(self) -> StartProbeTarget | None:
+        """The start awaiting confirmation, even if a late report invalidated its evidence."""
+        return self._starting_plan
+
+    @property
     def confirming_probe(self) -> int | None:
-        """The probe whose new target is running and needs reading to confirm it.
+        """Read only the running plan that can confirm this start.
 
-        A device may refuse to read a target that has not started, which would end the change.
+        An older plan in the same slot can consume the only open program read.
+        A refusal of that premature read would end the replacement.
         """
-        if self._started_probe is None or self._report is None:
-            return None
-        probe = _row(self._report["probes"], self._started_probe)
-        return self._started_probe if probe.get("state") in RUNNING_SESSION_STATES else None
+        start = self._starting_plan
+        if (
+            start is not None
+            and self._unmatched is self._report
+            and self._report_shows_plan(start, RUNNING_SESSION_STATES)
+        ):
+            return start.slot
+        return None
 
-    def _plan_is_stored(self, command: StartProbeTarget, states: set[str]) -> bool:
-        """Whether the latest report shows this plan in one of these states."""
+    def _report_shows_plan(self, command: StartProbeTarget, states: Set[str]) -> bool:
         if self._report is None or not self._report_valid:
             return False
         probe = _row(self._report["probes"], command.slot)
-        return (
-            probe.get("state") in states
-            and _is_simple_target(probe)
-            and probe["plan_id"] == command.plan_id
-        )
+        return _matches_plan(probe, command.plan_id, states)
 
     async def _async_wait_for_plan(
         self, command: StartProbeTarget, finished: asyncio.Future[bool]
@@ -669,17 +811,23 @@ class CookControls:
         """
 
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + PLAN_STORED_TIMEOUT
+        next_read = loop.time()
+        deadline = next_read + PLAN_STORED_TIMEOUT
         async with self._link.extra_status_reads():
-            while loop.time() < deadline:
-                self._answered.clear()
-                await self._async_request(Source.COOK)
-                with suppress(TimeoutError):
-                    async with asyncio.timeout_at(deadline):
-                        await self._answered.wait()
-                if finished.done() or self._plan_is_stored(command, {"READY"}):
+            while not finished.done() and not self._report_shows_plan(command, {"READY"}):
+                now = loop.time()
+                if now >= deadline:
                     return
-                await asyncio.wait({finished}, timeout=PLAN_READ_INTERVAL)
+                self._answered.clear()
+                if now >= next_read:
+                    await self._async_request(Source.COOK)
+                    next_read = deadline
+                # Wait for the first report before scheduling another read. A push
+                # during the pause can show the plan is ready without another poll.
+                with suppress(TimeoutError):
+                    async with asyncio.timeout_at(next_read):
+                        await self._answered.wait()
+                    next_read = min(next_read, loop.time() + PLAN_READ_INTERVAL)
 
     def _validate_probe_target(self, probe: dict[str, Any], slot: int, target_dc: int) -> None:
         """Validate the reported probe and its current limits before a change."""
@@ -689,31 +837,44 @@ class CookControls:
             raise CookControlError("probe_limits_unavailable")
         if not limits.minimum_dc <= target_dc <= limits.maximum_dc:
             raise _out_of_range(limits)
-        temperature = probe.get("probe_temp_c")
-        if temperature is None:
-            raise CookControlError("probe_missing", number=number)
-        if target_dc <= round(temperature * 10):
-            raise CookControlError("target_already_reached", number=number)
+        if reason := _probe_temperature_error(probe, target_dc):
+            raise CookControlError(reason, number=number)
         if self._link.target_unreadable(slot):
             raise CookControlError("target_unreadable")
+
+    async def _async_slot_report(
+        self, group: SlotGroup, slot: int, *, must_answer: bool = True, target_dc: int | None = None
+    ) -> CookReport:
+        """Read one probe or timer while other slots continue reporting."""
+
+        return await self._async_current_report(
+            must_answer=must_answer, comparison=_CookComparison((group, slot), target_dc)
+        )
 
     async def async_set_probe_target(self, slot: int, celsius: float) -> None:
         """Replace a probe's simple target with one temperature."""
 
         async with self._change_slot():
-            report = await self._async_current_report(must_answer=True)
-            probe = _row(report["probes"], slot)
             target_dc = round(celsius * 10) if math.isfinite(celsius) else MAX_TARGET_DC + 1
+            report = await self._async_slot_report("probes", slot, target_dc=target_dc)
+            probe = _row(report["probes"], slot)
             self._validate_probe_target(probe, slot, target_dc)
             replacing = await self._async_remove_target(probe, slot)
             if replacing:
+                self.last_replacement_check_error = None
                 try:
                     async with self._link.extra_status_reads():
-                        current = _row((await self._async_current_report())["probes"], slot)
+                        latest = await self._async_slot_report(
+                            "probes", slot, must_answer=False, target_dc=target_dc
+                        )
+                    current = _row(latest["probes"], slot)
                     if current.get("state") not in FREE_SESSION_STATES:
                         raise CookControlError("probe_state_unknown", number=str(slot + 1))
                     self._validate_probe_target(current, slot, target_dc)
                 except CookControlError as exc:
+                    # Keep the warning about the removed target. Diagnostics can
+                    # distinguish a failed check from a later store or start failure.
+                    self.last_replacement_check_error = exc.reason
                     raise CookControlError("target_not_replaced") from exc
             previous = probe.get("plan_id")
             plan_id = (previous if type(previous) is int else 0) % MAX_SIMPLE_PLAN_ID + 1
@@ -722,9 +883,7 @@ class CookControls:
                 current = _row(report["probes"], slot)
                 target = current.get("target_temperature_c")
                 return (
-                    current.get("state") in RUNNING_SESSION_STATES
-                    and _is_simple_target(current)
-                    and current["plan_id"] == plan_id
+                    _matches_plan(current, plan_id, RUNNING_SESSION_STATES)
                     and target is not None
                     and round(target * 10) == target_dc
                 )
@@ -740,14 +899,14 @@ class CookControls:
         """Remove a probe's simple target, if it has one."""
 
         async with self._change_slot():
-            report = await self._async_current_report(must_answer=True)
+            report = await self._async_slot_report("probes", slot)
             await self._async_remove_target(_row(report["probes"], slot), slot)
 
     async def async_start_timer(self, slot: int, minutes: int) -> None:
         """Start a timer that is idle or finished."""
 
         async with self._change_slot():
-            state = _timer_state(await self._async_current_report(must_answer=True), slot)
+            state = _timer_state(await self._async_slot_report("timers", slot), slot)
             if state in ACTIVE_SESSION_STATES:
                 raise CookControlError("timer_running", number=str(slot + 1))
             if state != "COMPLETE" and state not in FREE_SESSION_STATES:
@@ -773,7 +932,7 @@ class CookControls:
             return _timer_state(report, slot) in FREE_SESSION_STATES
 
         async with self._change_slot():
-            report = await self._async_current_report(must_answer=True)
+            report = await self._async_slot_report("timers", slot)
             if is_free(report):
                 return
             if _timer_state(report, slot) not in OCCUPIED_SESSION_STATES:
@@ -804,7 +963,7 @@ class CookControls:
         """Switch the knob lights over. No report shows whether that worked."""
 
         async with self._change_slot():
-            await self._async_current_report(must_answer=True)
+            await self._async_current_report(must_answer=True, comparison=_CookComparison("light"))
             if not self.permits(ToggleLight()):
                 raise CookControlError("light_not_supported")
             # A status shows only that the device did not refuse, and one can arrive
@@ -816,6 +975,7 @@ class CookControls:
                 ToggleLight(),
                 source=Source.SETTINGS,
                 report_shows_change=False,
+                answer_timeout=SETTINGS_ANSWER_TIMEOUT,
             )
 
     def _prepare(self, command: type[CookCommand], value: Any = None) -> None:
@@ -989,15 +1149,21 @@ class CookControls:
 
     async def _async_set(self, key: str, value: str, command: CookCommand) -> None:
         async with self._change_slot():
-            settings = await self._async_current_report(
+            await self._async_current_report(
                 Source.SETTINGS,
                 lambda report: _setting_readable(report, key),
                 failure="setting_unreadable",
                 must_answer=True,
+                answer_timeout=SETTINGS_ANSWER_TIMEOUT,
             )
-            if settings[key] != value:
+            # A newer report may have changed this setting during the
+            # send reservation. Unrelated partial reports omit the key.
+            if self._settings[key] != value:
                 await self._async_change(
-                    lambda report: report[key] == value, command, source=Source.SETTINGS
+                    lambda report: report[key] == value,
+                    command,
+                    source=Source.SETTINGS,
+                    answer_timeout=SETTINGS_ANSWER_TIMEOUT,
                 )
 
     async def _async_request(self, source: Source) -> None:
@@ -1015,6 +1181,8 @@ class CookControls:
         offline: str = "not_connected",
         unclear: str = "report_unclear",
         must_answer: bool = False,
+        comparison: _CookComparison | None = None,
+        answer_timeout: float = ANSWER_TIMEOUT,
     ) -> CookReport:
         """Ask the Hub for its state now, so a change is never based on an old one.
 
@@ -1037,14 +1205,27 @@ class CookControls:
         async with self._link.extra_status_reads() if must_answer else nullcontext():
             if must_answer:
                 await self._async_check_requests_arrive()
-            received: asyncio.Future[CookReport | None] = asyncio.get_running_loop().create_future()
-            self._next_report = (source, accepts, received)
+            received: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            read = _PendingRead(source, accepts, comparison, received)
+            self._next_report = read
             try:
-                async with asyncio.timeout(FRESH_REPORT_TIMEOUT):
+                loop = asyncio.get_running_loop()
+                read_by = loop.time() + FRESH_REPORT_TIMEOUT
+                async with asyncio.timeout_at(read_by):
                     while not received.done():
                         await self._async_request(source)
-                        await asyncio.wait({received}, timeout=ANSWER_TIMEOUT)
-                report = received.result()
+                        await asyncio.wait({received}, timeout=answer_timeout)
+                if read.report is not None and (comparison is not None or must_answer):
+                    # Keep the original combined deadline. A reservation
+                    # past the read deadline spends confirmation time.
+                    # The report itself must not age out during the wait.
+                    now = loop.time()
+                    self._confirm_by = read_by + self._confirm_timeout
+                    async with asyncio.timeout_at(
+                        min(self._confirm_by, now + FRESH_REPORT_TIMEOUT)
+                    ):
+                        await self._link.async_reserve_command()
+                report = read.report
             except Exception as exc:
                 raise CookControlError(failure) from exc
             finally:
@@ -1090,6 +1271,7 @@ class CookControls:
         unsent: str = "not_connected",
         source: Source = Source.COOK,
         report_shows_change: bool = True,
+        answer_timeout: float = ANSWER_TIMEOUT,
     ) -> None:
         """Send the commands once, then read reports until one shows the change."""
 
@@ -1101,14 +1283,21 @@ class CookControls:
         self._report_shows_change = report_shows_change
         confirmed = nothing_sent = False
         try:
-            async with asyncio.timeout(self._confirm_timeout):
+            deadline = min(self._confirm_by, loop.time() + self._confirm_timeout)
+            async with asyncio.timeout_at(deadline) as window:
                 for number, command in enumerate(commands):
                     if isinstance(command, StartProbeTarget):
+                        # The target cannot be running while we wait for its plan.
+                        # Exclude only that bounded wait. Both command writes still count.
+                        waiting_since = loop.time()
                         await self._async_wait_for_plan(command, finished)
+                        await self._link.async_reserve_command()
+                        waited = min(PLAN_STORED_TIMEOUT, loop.time() - waiting_since)
+                        window.reschedule(deadline + waited)
                     if finished.done():
                         break
                     if isinstance(command, StartProbeTarget):
-                        self._started_probe = command.slot
+                        self._starting_plan = command
                     self._approved = (command, self._report, self._stops)
                     self._errors_expected_until = loop.time() + COMMAND_ERROR_WINDOW
                     try:
@@ -1122,7 +1311,7 @@ class CookControls:
                         self._answered.clear()
                         await self._async_request(source)
                         with suppress(TimeoutError):
-                            async with asyncio.timeout(ANSWER_TIMEOUT):
+                            async with asyncio.timeout(answer_timeout):
                                 await self._answered.wait()
                         await asyncio.wait({finished}, timeout=self._read_interval)
             confirmed = finished.result()
@@ -1133,7 +1322,7 @@ class CookControls:
         finally:
             self._waiting = None
             self._approved = None
-            self._started_probe = None
+            self._starting_plan = None
             self.confirmed_changes += confirmed
             self.unsent_changes += nothing_sent
             self.unconfirmed_changes += not confirmed and not nothing_sent

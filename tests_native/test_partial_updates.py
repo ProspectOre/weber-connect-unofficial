@@ -18,14 +18,13 @@ from tests_native.test_program_socket import active_probe, message
 async def test_program_and_settings_publish_without_another_cook_report():
     connection = FakeConnection(
         [
+            message(0x88),  # Answer the subscription before the program request.
             message(0x80, active_probe()),
             message(0x86, program_frame()),
             message(0x83, tlv(6, b"\x01")),
         ]
     )
-    session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
-    )
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
     session._connection = connection
     cooks, partials, errors = [], [], []
     done = asyncio.Event()

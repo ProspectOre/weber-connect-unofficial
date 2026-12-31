@@ -144,7 +144,11 @@ def _simulate(
         loop = asyncio.get_running_loop()
         run.relay = _Relay(events, **relay_options)
         run.session = socket.WeberCloudSession(
-            FakeHass(), run.cloud, APPLIANCE_ID, message_version=version, subscribe_delay=0
+            FakeHass(),
+            run.cloud,
+            APPLIANCE_ID,
+            message_version=version,
+            send_spacing=0,
         )
         # This harness measures cook-report cadence independently of partial updates.
         run.session.partial_callback = lambda _status: None
@@ -192,14 +196,32 @@ def _only_version(accepted: int, refusal: list[bytes]) -> Reply:
     return reply
 
 
-def test_hub_that_pushes_reports_is_not_asked_for_them() -> None:
-    run = _simulate(295, [1 + 9.9 * n for n in range(30)])
+@pytest.mark.parametrize("answers_settings", [True, False])
+def test_hub_that_pushes_reports_is_not_asked_for_them(answers_settings: bool) -> None:
+    def reply(kind: int, _version: int) -> list[bytes]:
+        return [CONNECTED] if answers_settings and kind == 0x07 else []
+
+    run = _simulate(295, [1 + 9.9 * n for n in range(30)], reply=reply)
     assert run.relay.connected_at == [0]
     assert run.errors == []
     assert len(run.reports) == 30
     assert run.reads(0x05) == []
-    assert len(run.reads(0x07)) == 29
+    # If settings are silent, leave the first turn for a cook poll.
+    # Each push arrives in time to cover it.
+    cadence = 10 if answers_settings else 20
+    assert run.reads(0x07) == list(range(cadence, 295, cadence))
     assert _busiest_minute(run) <= 8
+
+
+def test_prompt_cook_replies_do_not_need_a_settings_or_capability_reply() -> None:
+    run = _simulate(300, reply=lambda kind, _version: [routed(0x80)] if kind == 0x05 else [])
+    assert run.relay.connected_at == [0]
+    assert run.errors == []
+    assert len(run.reports) == 30
+    assert run.reports[:2] == pytest.approx([0.2, 10.2])
+    assert run.reports[2:] == pytest.approx([20.4 + 10 * n for n in range(28)])
+    assert len(run.reads(0x07)) == 14
+    assert _busiest_minute(run) <= 10
 
 
 def test_controller_that_only_answers_is_read_every_ten_seconds() -> None:
@@ -276,8 +298,15 @@ def test_hub_that_reports_status_but_no_cook_gets_no_extra_requests() -> None:
     assert _busiest_minute(run) == 12
 
 
-def test_appliance_answer_after_silence_asks_for_a_cook_report() -> None:
-    run = _simulate(19, [1, (18, CONNECTED)])
+@pytest.mark.parametrize("subscription_answer", [True, False])
+def test_appliance_answer_after_silence_asks_for_a_cook_report(subscription_answer: bool) -> None:
+    events: list[float | tuple[float, Frame]] = [1, (18, CONNECTED)]
+    if subscription_answer:
+        events.insert(0, (0.2, CONNECTED))
+    run = _simulate(19, events)
+    # A missed settings reply gives the cook poll priority. A connected
+    # report after silence still prompts an immediate read on either path.
+    assert run.reads(0x07) == ([10] if subscription_answer else [])
     assert run.reads(0x05) == [11, 18]
 
 
@@ -288,6 +317,31 @@ def test_failed_socket_is_replaced_at_once(failure: Exception) -> None:
     assert run.reports == [1, 11, 16, 26, 36]
     assert run.errors == []
     assert run.session.fast_recoveries == 1
+
+
+@pytest.mark.parametrize(
+    ("known", "access"),
+    [
+        (True, socket.ControlAccess.READ_ONLY),
+        (False, socket.ControlAccess.READ_ONLY),
+        (False, socket.ControlAccess.CONTROLS),
+        (True, socket.ControlAccess.CONTROLS),
+    ],
+)
+def test_lost_subscription_replies_after_reconnect_retry_like_a_new_socket(known, access):
+    async def configure(run: _Run) -> None:
+        run.session.controls.access = access
+        run.session._known_to_answer = known
+
+    fresh = _simulate(31, during=configure)
+    recovered = _simulate(35, [1, (4, OSError("lost"))], during=configure)
+    assert recovered.relay.connected_at == [0, 4]
+    assert recovered.reads(0x05, after=4)[0] == 14
+    assert [
+        (t - 4, kind, version) for t, kind, version in recovered.relay.sent if t >= 4
+    ] == fresh.relay.sent
+    # Losing the connection neither refreshes nor discards the previous reading.
+    assert recovered.error_times == [34]
 
 
 def test_socket_that_keeps_failing_backs_off_until_one_lasts() -> None:
@@ -312,20 +366,28 @@ def test_unreachable_relay_is_retried_every_ten_seconds_at_most() -> None:
     assert run.session.last_failure_phase == "connect"
 
 
-def test_send_that_never_completes_replaces_the_socket() -> None:
-    run = _simulate(60, [1, 11, 21, 31, 41, 51], stall_after=6)
-    assert run.relay.connected_at == [0, 40]
+@pytest.mark.parametrize(("settings_answer", "first_poll"), [(True, 10), (False, 11)])
+def test_send_that_never_completes_replaces_the_socket(
+    settings_answer: bool, first_poll: int
+) -> None:
+    events: list[float | tuple[float, Frame]] = [1, 11, 21, 31, 42, 52]
+    if settings_answer:
+        events.insert(0, (0.2, CONNECTED))
+    run = _simulate(60, events, stall_after=len(socket.SUBSCRIPTION_READS))
+    assert run.relay.connected_at == [0, first_poll + 30]
     assert run.session.last_failure_phase == "request_window_timeout"
-    assert run.reports == [1, 41, 51]
+    assert run.reports == [1, 42, 52]
 
 
-def test_wake_reads_at_once_on_the_same_socket() -> None:
+@pytest.mark.parametrize("when", [4, 10])
+def test_wake_reads_at_once_on_the_same_socket(when: int) -> None:
     async def wake(run: _Run) -> None:
-        await asyncio.sleep(4)
+        await asyncio.sleep(when)
         run.session.async_wake()
 
-    run = _simulate(5, [1], during=wake)
-    assert run.reads(0x07) == [4]
+    run = _simulate(when + 1, [1], during=wake)
+    assert run.reads(0x07) == [when]
+    assert run.reads(0x05) == [when]
     assert run.relay.connected_at == [0]
 
 
@@ -477,3 +539,34 @@ def test_refused_reads_do_not_multiply_errors() -> None:
     run = _simulate(25, reply=lambda _kind, _version: [routed(0x87, UNSUPPORTED)])
     assert len([message for _moment, message in run.errors if "rejected" in message]) == 3
     assert run.relay.connected_at == [0]
+
+
+def test_a_malformed_cook_reply_cannot_shorten_recovery_turns() -> None:
+    # The late subscription leaves a 20-second turn. A good settings
+    # reply after a damaged cook frame is insufficient to speed it up.
+    run = _simulate(81, [21, (42, routed(0x80, b"\xff")), (62, CONNECTED)])
+    assert run.reports == [21]
+    assert run.reads(0x05) == [10, 40, 80]
+
+
+@pytest.mark.parametrize(
+    ("events", "ready"),
+    [
+        ([1, (7, routed(0x88))], True),
+        ([1, (7, routed(0x88, b"\xff"))], False),
+        ([1, (15.5, routed(0x88))], False),
+        ([(0.2, routed(0x88)), 1, (7, routed(0x88))], False),
+    ],
+)
+def test_only_an_expected_capability_answer_counts_as_activity(
+    events: list[float | tuple[float, Frame]], ready: bool
+) -> None:
+    async def check(run: _Run) -> None:
+        await asyncio.sleep(17)
+        assert run.session.cook_commands_ready is ready
+        await asyncio.sleep(15)
+        assert not run.session.cook_commands_ready
+
+    run = _simulate(33, events, during=check)
+    assert run.reports == [1]
+    assert run.error_times == [31]

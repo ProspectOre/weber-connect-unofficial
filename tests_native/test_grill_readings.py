@@ -222,7 +222,7 @@ async def read_states(*reports: bytes) -> list[dict[str, Any]]:
         FakeCloudClient(),
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)):
         return [update_state(await read_once(session)) for _ in reports]

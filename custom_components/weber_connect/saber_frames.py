@@ -596,6 +596,89 @@ def parse_probe_session_status_tlv(payload: bytes, *, strict: bool = False) -> d
     return row
 
 
+def probe_progress_only(before: dict[str, Any], after: dict[str, Any], *, running: bool) -> bool:
+    """Allow probe progress without losing identity or unknown wire fields."""
+
+    # A slot omitted from either report is not a probe with no reading.
+    if not before or not after:
+        return False
+    missing = before["probe_temp_c"] is None and after["probe_temp_c"] is None
+    changes = ["raw_tlv_hex", "probe_temp_dc", "probe_temp_c", "probe_temp_f"]
+    wireless = before["probe_type"] == "WIRELESS"
+    battery_changed = wireless and before["battery_level"] != after["battery_level"]
+    if battery_changed:
+        changes.append("battery_level")
+    if wireless:
+        changes.append("segment_temps")
+        for sensor in ("case_temp", "ambient_temp"):
+            changes.extend((f"{sensor}_dc", f"{sensor}_c", f"{sensor}_f"))
+    probed = before["state"] == "PROBED"
+    if running:
+        changes.extend(("time_remaining_s", "time_elapsed_s"))
+    elif probed:
+        changes.append("time_elapsed_s")
+    if before | {k: after.get(k) for k in changes} != after:
+        return False
+
+    reports = []
+    for row in (before, after):
+        fields = parse_tlv(hex_to_bytes(row["raw_tlv_hex"]), strict=True)
+        if battery_changed:
+            # Accept exactly one percentage on each side. The decoder alone
+            # would also accept the first byte of the last occurrence.
+            level = row["battery_level"]
+            if level is None or not 0 <= level <= 100 or fields.pop(22, []) != [bytes([level])]:
+                return False
+        # A clear needs the same plan but no temperature. A new target still
+        # requires a usable reading. Keep matching absences or sentinels in
+        # the raw comparison so a transition between them remains a conflict.
+        if not (missing and fields.get(10, []) in ([], [b"\x00\x80"])):
+            readings = fields.pop(10, [])
+            if len(readings) != 1 or len(readings[0]) != 2 or row["probe_temp_c"] is None:
+                return False
+        reports.append(fields)
+
+    first, second = reports
+    # A connected probe can still count elapsed milliseconds after its target
+    # was removed. Only running plans may acquire or revise an estimate.
+    if running or (probed and first.get(6) != second.get(6)):
+        elapsed: list[int | None] = []
+        for fields in reports:
+            if running and 5 not in fields and 6 not in fields:
+                elapsed.append(None)
+                continue
+            for tag in (5, 6):
+                values = fields.get(tag, [])
+                if len(values) != 1 or len(values[0]) != 4:
+                    return False
+            if probed and fields[5] != [bytes(4)]:
+                return False
+            del fields[5]
+            elapsed.append(int.from_bytes(fields.pop(6)[0], "little"))
+
+        # Once known, elapsed time must remain present and never decrease.
+        earlier, later = elapsed
+        if earlier is not None and (later is None or later < earlier):
+            return False
+
+    if wireless:
+        # Segments repeat. Case and ambient have a single reading each.
+        # Keep the same sensors and reject missing or invalid replacements.
+        for tag in (23, 24, 25):
+            old, new = first.pop(tag, []), second.pop(tag, [])
+            if old == new:
+                continue
+            if len(old) != len(new) or (tag != 23 and len(new) != 1):
+                return False
+            for left, right in zip(old, new, strict=True):
+                # Another segment can remain unavailable throughout.
+                if left != right and any(
+                    len(raw) != 2 or _dc_temperature(_i16(raw)) is None for raw in (left, right)
+                ):
+                    return False
+    return first == second
+
+
 def parse_timed_session_status_tlv(payload: bytes, *, strict: bool = False) -> dict[str, Any]:
     """Parse a non-probe timed cook session nested inside INCOMING_STATUS."""
 

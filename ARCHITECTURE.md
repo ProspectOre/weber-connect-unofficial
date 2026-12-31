@@ -54,21 +54,47 @@ Home Assistant retains no credential after the flow is discarded.
 
 - Keep one authenticated companion WebSocket open and listen on it all the time.
   This leaves the hub's Bluetooth connection available to the official app. A new
-  socket asks for capabilities, cook status and appliance status. After that, ask
-  for appliance status every 10 seconds, and for cook status only when no cook
+  socket asks for cook status, capabilities and appliance status. After that, ask
+  for appliance status normally every 10 seconds, and for cook status only when no cook
   report has arrived for 10 seconds, because some hubs push reports and others
   only answer.
-- A real hub has taken four to five seconds over each message and lost commands when
-  more arrived. While a control runs, stop asking for appliance status. Repeat a
-  control's read only once it is answered, or after 10 seconds.
+- On a slow connection, use a shared poll every 10 to 20 seconds. Alternate cook
+  and auxiliary reads. Recent independent cook reports can cover a cook turn.
+  At least every other auxiliary turn goes to settings. A capability retry or
+  one background probe read can use the intervening turn. Each poll ages from
+  its own send, even when reports keep arriving for a different request.
+  Shorten turns as the receiver recovers so that two turns fit within the
+  30-second reading lifetime. Revert to the slower pace after a missed turn.
+- Older answers sometimes arrive just after a later message. A pushed report
+  alone cannot establish how quickly the hub processes requests. With only the
+  subscription answers, allow one extra read during a check. With more evidence
+  allow up to five per step, at least a second apart. A cook push can coincide
+  with both the question and an extra read. Reserve space for recent polls and
+  limit further reads until there is evidence of answers arriving after other
+  sends. No timing inference grants permission to send a command.
+- Keep the latest request time for retry deadlines and the earlier sends for
+  estimating load. A delayed reply can arrive soon after a retry. It does not
+  show that the receiver processed both requests. On slow links, budget three
+  outstanding messages before another supporting read and reserve a fourth
+  place for a command or retry. This models the test receiver. The real queue
+  size is unknown. Age the estimate even if replies go missing. A reply that
+  arrives before the first question goes out cannot satisfy the new check.
+- A deferred settings request stays on the current connection. The receive
+  loop gives it the next free turn unless the cook reading is within one poll
+  of expiring. An answer, a disconnect or the end of the change cancels it.
 - Replace the socket only when it fails, when a request cannot be sent, or when
   the bearer token is about to expire. A silent hub is not a failed socket: its
   pings detect a dead connection, and the hub can still push a report through it.
 - After 15 seconds without a cook report, record the silence for diagnostics and
-  keep reading at the normal rate on the same socket. Report an error when the
-  last reading reaches the 30-second limit, or after 15 seconds when no reading
-  has ever arrived, and repeat it every 15 seconds until a report arrives. When
-  the hub says it is connected again, ask for cook status at once.
+  keep reading on the same socket. A timely matching probe program or a valid
+  reply to a pending capability request can show activity between cook polls.
+  A well-formed refusal of an isolated background program read ends its turn
+  but leaves the target unreadable. No auxiliary response refreshes the cook
+  reading or clears an earlier silence. Report an
+  error when the last reading reaches the 30-second limit, or after 15 seconds
+  when no reading has ever arrived. Repeat every 15 seconds until a report arrives.
+  When the hub says it is connected again, ask for cook status at once unless
+  slow polls are already sharing the connection.
 - A device that refuses a message version names the one it wants in the refusal. Use
   that version and repeat the initial requests at once on the same socket. While no
   cook report has confirmed the read version, silence, or a refusal that names no
@@ -78,8 +104,9 @@ Home Assistant retains no credential after the flow is discarded.
   reported as silent.
 - Replace a socket that was delivering reports immediately and without an error.
   If the replacement fails before it has worked for 10 seconds, report the error
-  and use increasing delays. A manual wake reads at once, or retries at once when
-  no socket is open.
+  and use increasing delays. A manual wake retries at once when no socket is open.
+  On an open socket it requests a read, which can wait for the next shared turn
+  on a slow link.
 - A status update that Home Assistant cannot process is reported as an error with
   its original type and message. The socket stays open and later updates continue.
 - Drop and count an unreadable, misrouted or malformed cloud message without

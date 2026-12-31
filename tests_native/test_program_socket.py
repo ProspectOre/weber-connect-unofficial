@@ -140,6 +140,8 @@ async def test_a_refused_target_read_keeps_the_connection(status_read_open):
     assert status["probes"][0]["target_temperature_c"] is None
     assert session.target_unreadable(2)
     assert session.program_read_error == "INVALID_APPLIANCE_STATE"
+    assert socket.PROGRAM_REQUEST not in session._unanswered
+    assert (0x07 in session._unanswered) == status_read_open
     assert session.message_version == 11 and not connection.closed
     # With no target read open, an error is about telemetry.
     connection.responses.append(message(0x87, tlv(0, b"\x00"), sequence=870, version=11))
@@ -183,6 +185,7 @@ async def test_observed_manual_target_response_has_independent_controller_sequen
 async def test_run_consumes_program_and_session_changes_between_polls():
     connection = FakeConnection(
         [
+            message(0x88),  # An answered subscription makes room for a program read.
             message(0x80, active_probe()),
             message(0x86, program_frame(), sequence=869),
             message(0x80, active_probe()),
@@ -190,9 +193,7 @@ async def test_run_consumes_program_and_session_changes_between_polls():
             message(0x80, active_probe(state=0)),
         ]
     )
-    session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
-    )
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
     session._connection = connection
     statuses, errors, partials = [], [], []
     session.partial_callback = partials.append
@@ -210,7 +211,9 @@ async def test_run_consumes_program_and_session_changes_between_polls():
     assert statuses[2]["target_lower_temperature_c"] == 40
     assert statuses[3]["target_lower_temperature_c"] is None
     assert [socket.decode_routed_message(raw).type_value for raw in connection.sent] == [
-        *(0x0E, 0x05, 0x07) * 2,
+        0x05,
+        0x0E,
+        0x07,
         0x0B,
     ]
 
@@ -238,9 +241,7 @@ async def test_telemetry_error_between_polls_is_reported():
 async def test_between_poll_transport_failure_has_one_fast_recovery(failure):
     connection = FakeConnection([message(0x80, active_probe()), failure])
     replacement = FakeConnection([message(0x80, active_probe())])
-    session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
-    )
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
     session._connection = connection
     statuses, errors = [], []
 
@@ -278,9 +279,7 @@ async def test_between_poll_failed_fast_recovery_reports_failure():
 async def test_between_poll_repeated_failure_uses_normal_error_path():
     connection = FakeConnection([message(0x80, active_probe()), OSError("first close")])
     replacement = FakeConnection([message(0x80, active_probe()), OSError("second close")])
-    session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
-    )
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
     session._connection = connection
     errors = []
 
@@ -300,9 +299,7 @@ async def test_between_poll_repeated_failure_uses_normal_error_path():
 
 async def test_status_callback_failure_is_reported_and_updates_resume():
     connection = FakeConnection([message(0x80, active_probe())] * 2)
-    session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
-    )
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
     session._connection = connection
     statuses, errors = [], []
 

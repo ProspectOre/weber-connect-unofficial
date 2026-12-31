@@ -48,6 +48,25 @@ TO_REDACT = {
 ISSUE_KEYS_TO_REDACT = {"entry_id", "name"}
 
 
+def _replacement_error(reason: str | None) -> str | None:
+    """Only expose fixed reason codes, never error text or probe details."""
+    if reason in {
+        None,
+        "controls_off",
+        "not_connected",
+        "probe_limits_unavailable",
+        "probe_missing",
+        "probe_state_unknown",
+        "report_age_unknown",
+        "report_unclear",
+        "target_already_reached",
+        "target_out_of_range",
+        "target_unreadable",
+    }:
+        return reason
+    return "other"
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
@@ -208,6 +227,9 @@ async def async_get_config_entry_diagnostics(
                 "confirmed_changes": coordinator.cloud_session.controls.confirmed_changes,
                 "unconfirmed_changes": coordinator.cloud_session.controls.unconfirmed_changes,
                 "unsent_changes": coordinator.cloud_session.controls.unsent_changes,
+                "last_replacement_check_error": _replacement_error(
+                    coordinator.cloud_session.controls.last_replacement_check_error
+                ),
                 "capabilities_received": coordinator.cloud_session.capabilities_received,
                 "reports_carry_uptime": coordinator.cloud_session.reports_carry_uptime,
                 "access": coordinator.cloud_session.controls.access.value,

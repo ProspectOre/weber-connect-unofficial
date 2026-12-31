@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import ssl
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -127,12 +128,12 @@ def assert_telemetry_requests(connection: FakeConnection) -> list[int]:
 async def test_cloud_status_reads_use_the_saved_controller_version(saved, expected) -> None:
     connection = FakeConnection([routed(0x80), routed(0x80)])
     session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=saved, subscribe_delay=0
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=saved, send_spacing=0
     )
     session._connection = connection
     await read_once(session)
     await read_once(session)
-    assert assert_telemetry_requests(connection) == [0x0E, 0x05, 0x07] * 2 + [0x07, 0x05]
+    assert assert_telemetry_requests(connection) == [0x05, 0x0E, 0x07, 0x07, 0x05]
     assert {socket.decode_routed_message(frame).message_version for frame in connection.sent} == {
         expected
     }
@@ -141,7 +142,7 @@ async def test_cloud_status_reads_use_the_saved_controller_version(saved, expect
 @pytest.mark.asyncio
 async def test_a_target_refusal_is_not_counted_as_a_status_rejection() -> None:
     session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=11, subscribe_delay=0
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=11, send_spacing=0
     )
     session._connection = FakeConnection(
         [routed_version(0x80, 11), *[routed_version(0x87, 11, tlv(0, b"\x00"))] * 2]
@@ -154,9 +155,28 @@ async def test_a_target_refusal_is_not_counted_as_a_status_rejection() -> None:
 
 
 @pytest.mark.asyncio
+async def test_refused_version_gets_one_full_subscription_on_the_next_status_turn() -> None:
+    connection = FakeConnection([routed_version(0x87, 9, tlv(0, b"\x00"))])
+    session = socket.WeberCloudSession(
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=9, send_spacing=0
+    )
+    session._connection = connection
+    with pytest.raises(socket.WeberCloudRequestRejected):
+        await read_once(session)
+    assert assert_telemetry_requests(connection) == [0x05, 0x0E, 0x07]
+    connection.sent.clear()
+    await session._async_send_status_read()
+    assert assert_telemetry_requests(connection) == [0x05, 0x0E, 0x07]
+    assert {socket.decode_routed_message(frame).message_version for frame in connection.sent} == {
+        10
+    }
+    assert session.subscription_renewals == 1
+
+
+@pytest.mark.asyncio
 async def test_both_unconfirmed_versions_retry_and_success_keeps_working_version() -> None:
     session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=9, subscribe_delay=0
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, message_version=9, send_spacing=0
     )
     for expected_version, reply in [(9, 0x87), (10, 0x87), (9, 0x80), (9, 0x87)]:
         assert session.message_version == expected_version
@@ -274,7 +294,7 @@ async def test_first_status_subscribes_once_and_next_status_reuses_socket() -> N
         cloud,
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)) as connect:
         first = await read_once(session)
@@ -284,7 +304,7 @@ async def test_first_status_subscribes_once_and_next_status_reuses_socket() -> N
     assert first["kind"] == "cook_session_status"
     assert second["kind"] == "cook_session_status"
     types = assert_telemetry_requests(connection)
-    assert types[:initial_count] == [0x0E, 0x05, 0x07, 0x0E, 0x05, 0x07]
+    assert types[:initial_count] == [0x05, 0x0E, 0x07]
     assert types[initial_count:] == [0x07, 0x05]
     assert cloud.wake_calls == [APPLIANCE_ID]
     connect.assert_awaited_once()
@@ -306,7 +326,7 @@ async def test_appliance_status_is_merged_into_cook_status() -> None:
         FakeCloudClient(),
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)):
         status = await read_once(session)
@@ -340,7 +360,7 @@ async def test_fuel_counters_only_track_present_appliance_fuel_tlvs() -> None:
         FakeCloudClient(),
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)):
         statuses = [await read_once(session) for _ in range(7)]
@@ -381,7 +401,7 @@ async def test_partial_appliance_status_preserves_cached_hub_telemetry() -> None
         FakeCloudClient(),
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)):
         first = await read_once(session)
@@ -417,7 +437,7 @@ async def test_invalid_fuel_tlv_shapes_clear_only_the_reported_fuel_field() -> N
         FakeCloudClient(),
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)):
         valid = await read_once(session)
@@ -466,7 +486,7 @@ async def test_offline_appliance_state_clears_old_and_same_frame_fuel(
         FakeCloudClient(),
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)):
         await read_once(session)
@@ -484,9 +504,7 @@ async def test_incomplete_cook_status_cannot_replace_live_snapshot(nested_tag):
     broken = tlv(1, b"\x00") + bytes((10, 2, 1))
     payload = broken if nested_tag is None else tlv(nested_tag, broken)
     connection = FakeConnection([routed(0x80, payload), routed(0x80, tlv(3, b"\x01"))])
-    session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, subscribe_delay=0
-    )
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
     with (
         patch.object(socket, "connect", AsyncMock(return_value=connection)) as connect,
         patch.object(session._probe_targets, "apply") as apply,
@@ -511,7 +529,7 @@ async def test_repeated_clocked_cook_report_cannot_restore_freshness_after_recon
     first = FakeConnection([original])
     replacement = FakeConnection([original])
     session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.02, subscribe_delay=0
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.02, send_spacing=0
     )
     with patch.object(socket, "connect", AsyncMock(side_effect=[first, replacement])):
         await read_once(session)
@@ -552,7 +570,7 @@ async def test_malformed_appliance_tlv_container_is_dropped_before_cache_mutatio
         FakeCloudClient(),
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)):
         valid = await read_once(session)
@@ -586,7 +604,7 @@ async def test_cancelled_status_run_closes_stalled_socket() -> None:
         APPLIANCE_ID,
         timeout=1.0,
         request_timeout=1.0,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)):
         task = asyncio.create_task(session.async_run(MagicMock(), MagicMock()))
@@ -619,7 +637,7 @@ async def test_timed_out_wake_job_is_shared_instead_of_duplicated() -> None:
         FakeCloudClient(),
         APPLIANCE_ID,
         request_timeout=0.02,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with pytest.raises(TimeoutError):
         await read_once(session)
@@ -701,7 +719,7 @@ async def test_cancelled_wake_future_is_cleared_without_reading_exception() -> N
 async def test_recovery_timer_waits_for_fresh_cook_status() -> None:
     connection = FakeConnection([routed(0x83, tlv(1, bytes([64]))), None])
     session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.01, subscribe_delay=0
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.01, send_spacing=0
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)):
         await session._async_connect()
@@ -752,7 +770,7 @@ async def test_reconnect_preserves_cached_appliance_status() -> None:
         cloud,
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with patch.object(socket, "connect", AsyncMock(side_effect=[first, second])):
         before_reconnect = await read_once(session)
@@ -784,7 +802,7 @@ async def test_text_frames_are_ignored_and_rejection_is_actionable() -> None:
         FakeCloudClient(),
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)) as connect:
         with pytest.raises(socket.WeberCloudSocketError, match="rejected"):
@@ -802,7 +820,7 @@ async def test_unusable_messages_are_dropped_without_replacing_the_socket() -> N
         FakeCloudClient(),
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with patch.object(socket, "connect", AsyncMock(return_value=connection)) as connect:
         assert (await read_once(session))["kind"] == "cook_session_status"
@@ -821,7 +839,7 @@ async def test_rejected_companion_token_is_classified_for_repair() -> None:
         cloud,
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
 
     with patch.object(socket, "connect", AsyncMock()) as connect:
@@ -841,7 +859,7 @@ async def test_rejected_wake_or_websocket_upgrade_is_classified() -> None:
         cloud,
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     with patch.object(socket, "connect", AsyncMock()) as connect:
         with pytest.raises(socket.WeberCloudCredentialError, match="rejected"):
@@ -854,7 +872,7 @@ async def test_rejected_wake_or_websocket_upgrade_is_classified() -> None:
         cloud,
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     forbidden_upgrade = socket.InvalidStatus(SimpleNamespace(status_code=403))
     with patch.object(socket, "connect", AsyncMock(side_effect=forbidden_upgrade)) as connect:
@@ -867,7 +885,7 @@ async def test_rejected_wake_or_websocket_upgrade_is_classified() -> None:
 async def test_revoked_bearer_token_is_replaced_once_before_reporting_rejection() -> None:
     def session_for(cloud: FakeCloudClient) -> socket.WeberCloudSession:
         return socket.WeberCloudSession(
-            FakeHass(), cloud, APPLIANCE_ID, timeout=0.1, subscribe_delay=0
+            FakeHass(), cloud, APPLIANCE_ID, timeout=0.1, send_spacing=0
         )
 
     unauthorized = socket.InvalidStatus(SimpleNamespace(status_code=401))
@@ -913,7 +931,7 @@ async def test_slow_relay_check_does_not_hide_a_rejected_credential() -> None:
 
     cloud = FakeCloudClient()
     session = socket.WeberCloudSession(
-        SlowRelayHass(), cloud, APPLIANCE_ID, timeout=0.1, request_timeout=0.2, subscribe_delay=0
+        SlowRelayHass(), cloud, APPLIANCE_ID, timeout=0.1, request_timeout=0.2, send_spacing=0
     )
     unauthorized = socket.InvalidStatus(SimpleNamespace(status_code=401))
     with patch.object(socket, "connect", AsyncMock(side_effect=unauthorized)) as connect:
@@ -931,9 +949,7 @@ async def test_token_refused_by_the_relay_check_is_replaced_once(second: str) ->
     cloud.wake_messaging = MagicMock(
         side_effect=[refused, refused if second == "wake refused" else "online"]
     )
-    session = socket.WeberCloudSession(
-        FakeHass(), cloud, APPLIANCE_ID, timeout=0.1, subscribe_delay=0
-    )
+    session = socket.WeberCloudSession(FakeHass(), cloud, APPLIANCE_ID, timeout=0.1, send_spacing=0)
     unauthorized = socket.InvalidStatus(SimpleNamespace(status_code=401))
     upgrade = unauthorized if second == "socket refused" else FakeConnection([routed(0x80)])
     with patch.object(socket, "connect", AsyncMock(side_effect=[upgrade])) as connect:
@@ -957,7 +973,7 @@ async def test_run_publishes_status_and_cancellation_closes_socket() -> None:
         FakeCloudClient(),
         APPLIANCE_ID,
         timeout=0.1,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     statuses: list[dict[str, object]] = []
     errors: list[str] = []
@@ -983,7 +999,7 @@ async def test_run_recovers_from_startup_failure_with_only_telemetry_reads(
     first = FakeConnection([OSError("offline")])
     second = FakeConnection([routed(0x83, tlv(1, b"\x40")), routed(0x80)])
     session = socket.WeberCloudSession(
-        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1, subscribe_delay=0
+        FakeHass(), FakeCloudClient(), APPLIANCE_ID, timeout=0.1, send_spacing=0
     )
     statuses: list[dict[str, object]] = []
     errors: list[str] = []
@@ -1029,7 +1045,7 @@ async def test_run_normalizes_connection_error_and_reconnects() -> None:
         FakeCloudClient(),
         APPLIANCE_ID,
         timeout=0.01,
-        subscribe_delay=0,
+        send_spacing=0,
     )
     errors: list[str] = []
     connect = AsyncMock(side_effect=[OSError("offline"), connection])
@@ -1067,7 +1083,7 @@ async def test_wake_network_failure_still_allows_websocket_status() -> None:
     cloud = FakeCloudClient()
     cloud.wake_messaging = MagicMock(side_effect=OSError("wake unavailable"))
     connection = FakeConnection([routed(0x80)])
-    session = socket.WeberCloudSession(FakeHass(), cloud, APPLIANCE_ID, subscribe_delay=0)
+    session = socket.WeberCloudSession(FakeHass(), cloud, APPLIANCE_ID, send_spacing=0)
     with patch.object(socket, "connect", AsyncMock(return_value=connection)):
         status = await read_once(session)
     assert status["kind"] == "cook_session_status"
@@ -1106,12 +1122,56 @@ async def test_subscription_pacing_and_unrecognized_frame_before_status() -> Non
     session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID)
     with (
         patch.object(socket, "connect", AsyncMock(return_value=connection)),
-        patch.object(socket.asyncio, "sleep", AsyncMock()) as sleep,
+        patch.object(session, "async_space_sends", AsyncMock()) as space,
     ):
         status = await read_once(session)
     assert status["kind"] == "cook_session_status"
     assert session.received_types == [0x82, 0x80]
     assert_telemetry_requests(connection)
-    assert sleep.await_count == len(connection.sent)
-    assert all(call.args == (0.05,) for call in sleep.await_args_list)
+    assert space.await_count == len(connection.sent)
     await session.async_close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [0x05, 0x07])
+async def test_an_unanswered_read_retries_at_the_original_deadline(kind) -> None:
+    connection = FakeConnection()
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
+    session._connection = connection
+    loop = asyncio.get_running_loop()
+    now = math.nextafter(128.0, 0.0, steps=3)
+    deadline = now + 10
+    assert deadline - now < 10
+    async with session.extra_status_reads():
+        with patch.object(loop, "time", return_value=now) as clock:
+            await session._async_read_open_socket(kind)
+            clock.return_value = math.nextafter(deadline, 0.0)
+            await session._async_read_open_socket(kind)
+            assert len(connection.sent) == 1
+            clock.return_value = deadline
+            await session._async_read_open_socket(kind)
+            assert len(connection.sent) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now", [100.0, math.nextafter(128.0, 0.0, steps=3)])
+async def test_two_pushed_reports_cannot_shorten_the_interval_between_cook_reads(now) -> None:
+    connection = FakeConnection([routed(0x80) for _ in range(3)])
+    session = socket.WeberCloudSession(FakeHass(), FakeCloudClient(), APPLIANCE_ID, send_spacing=0)
+    session._connection = connection
+    session._answer_delays.extend([0.2] * 3)
+    loop = asyncio.get_running_loop()
+    async with session.extra_status_reads():
+        with patch.object(loop, "time", return_value=now) as clock:
+            await session.async_request_cook_report()
+            # First the expected answer, then two independent reports. By
+            # second eight even the last push is more than five seconds old.
+            for offset in (0.2, 1, 2):
+                clock.return_value = now + offset
+                await session._async_receive_status(connection)
+            clock.return_value = now + 8
+            await session.async_request_cook_report()
+            assert len(connection.sent) == 1
+            clock.return_value = now + 10
+            await session.async_request_cook_report()
+            assert len(connection.sent) == 2
