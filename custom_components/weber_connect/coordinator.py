@@ -13,7 +13,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HassJob, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
@@ -30,6 +29,7 @@ from .const import (
     MAX_PROBE_SLOTS,
     PROBE_TARGET_FIELDS,
 )
+from .issues import async_clear_credential_repair, async_raise_credential_repair
 from .options import WeberOptions
 from .state import normalize_state
 from .support import SupportEvent, SupportJournal
@@ -51,29 +51,6 @@ class _TransportSession(Protocol):
     def async_wake(self) -> None: ...
 
     async def async_close(self) -> None: ...
-
-
-@callback
-def _async_raise_credential_repair(
-    hass: HomeAssistant, entry_id: str, placeholders: dict[str, str] | None
-) -> None:
-    """Ask for a hub to be paired again, without saving its name to disk.
-
-    Home Assistant copies a persistent issue, with its name and data, into the
-    diagnostics download. This one doesn't need to be: after a restart, the next
-    rejected connection raises it again.
-    """
-    ir.async_create_issue(
-        hass,
-        DOMAIN,
-        f"credentials_rejected_{entry_id}",
-        data={"entry_id": entry_id},
-        is_fixable=True,
-        is_persistent=False,
-        severity=ir.IssueSeverity.ERROR,
-        translation_key="credentials_rejected",
-        translation_placeholders=placeholders,
-    )
 
 
 class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -155,23 +132,6 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if self._transport_task is not None:
             return
-        # Versions before 3.0.1 raised a repair after routine cloud outages.
-        # A powered-off hub is normal. Clear every retired issue at startup,
-        # including one orphaned when an earlier config entry was removed.
-        registry = ir.async_get(self.hass)
-        ours = [issue for (domain, _), issue in registry.issues.items() if domain == DOMAIN]
-        for issue in ours:
-            issue_id = issue.issue_id
-            if issue_id.startswith("connection_lost_"):
-                ir.async_delete_issue(self.hass, DOMAIN, issue_id)
-            elif issue_id.startswith("credentials_rejected_") and issue.is_persistent:
-                # Versions through 3.4.0b11 saved this one to disk. Replace it for
-                # every hub, because one hub's diagnostics list them all.
-                _async_raise_credential_repair(
-                    self.hass,
-                    issue_id.removeprefix("credentials_rejected_"),
-                    issue.translation_placeholders,
-                )
         self._transport_task = self.entry.async_create_background_task(
             self.hass,
             self._transport.async_run(self._async_status, self._async_error),
@@ -204,11 +164,7 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._reading_expiry = async_call_later(
                 self.hass, CLOUD_READING_MAX_AGE - age, self._reading_expiry_job
             )
-        ir.async_delete_issue(
-            self.hass,
-            DOMAIN,
-            f"credentials_rejected_{self.entry.entry_id}",
-        )
+        async_clear_credential_repair(self.hass, self.entry.entry_id)
         normalized = normalize_state(
             status,
             source=self.source,
@@ -297,7 +253,7 @@ class WeberCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.async_set_updated_data(pending)
         if self.source == "cloud" and self.cloud_session is not None:
             if self.cloud_session.error_kind == "credentials":
-                _async_raise_credential_repair(
+                async_raise_credential_repair(
                     self.hass, self.entry.entry_id, {"name": self.entry.title}
                 )
                 return

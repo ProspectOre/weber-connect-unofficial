@@ -15,7 +15,7 @@ from unittest.mock import patch
 import pytest
 import pytest_asyncio
 from homeassistant.components.diagnostics import DiagnosticsPlatformData
-from homeassistant.config_entries import SOURCE_REAUTH
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
@@ -163,20 +163,18 @@ def _save_like_an_older_version(hass, entry_id: str, title: str) -> None:
     )
 
 
-async def test_saved_repairs_lose_their_names_before_weber_answers(hass, hass_client) -> None:
-    """Starting any hub is enough, even offline, and covers a hub since removed."""
+async def test_saved_repairs_lose_their_names_before_any_hub_loads(hass, hass_client) -> None:
+    """No hub has to start, and a hub since removed is covered too."""
     assert await async_setup_component(hass, "diagnostics", {})
     entry = _hub(hass, TITLE, ADDRESS)
     _save_like_an_older_version(hass, entry.entry_id, TITLE)
     _save_like_an_older_version(hass, "removed-hub", OTHER_TITLE)
 
-    async def never_answers(*_args: object) -> None:
-        await asyncio.Event().wait()
-
-    with patch.object(WeberCloudSession, "_async_use_socket", side_effect=never_answers):
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        body, export = await _download(await hass_client(), entry)
-        assert await hass.config_entries.async_unload(entry.entry_id)
+    with patch("custom_components.weber_connect.async_setup_entry", return_value=False):
+        assert await async_setup_component(hass, DOMAIN, {})
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    body, export = await _download(await hass_client(), entry)
 
     assert TITLE not in body
     assert OTHER_TITLE not in body
@@ -189,8 +187,19 @@ async def test_saved_repairs_lose_their_names_before_weber_answers(hass, hass_cl
     assert issue.translation_placeholders == {"name": TITLE}
 
 
+async def test_no_file_before_the_integration_sets_up(hass, hass_client) -> None:
+    """With every hub disabled there is no clean-up, but no download either."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    entry = _hub(hass, TITLE, ADDRESS)
+    _save_like_an_older_version(hass, entry.entry_id, TITLE)
+
+    response = await (await hass_client()).get(f"/api/diagnostics/config_entry/{entry.entry_id}")
+
+    assert response.status == HTTPStatus.NOT_FOUND
+
+
 @pytest.mark.skipif(not REDACTS_REPAIRS, reason="Home Assistant 2027.1 added this")
-async def test_home_assistant_redacts_a_saved_repair_before_a_hub_starts(hass, hass_client) -> None:
+async def test_home_assistant_redacts_any_repair_that_is_saved(hass, hass_client) -> None:
     assert await async_setup_component(hass, "diagnostics", {})
     assert await async_setup_component(hass, DOMAIN, {})
     entry = _hub(hass, TITLE, ADDRESS)
