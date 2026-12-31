@@ -104,7 +104,7 @@ class _PendingRead:
 
     source: Source
     accepts: Match
-    slot: _SlotRead | None
+    comparison: _CookComparison | None
     ready: asyncio.Future[None]
     report: CookReport | None = None
 
@@ -179,33 +179,37 @@ def _row(rows: list[dict[str, Any]], slot: int) -> dict[str, Any]:
 
 
 @dataclass(slots=True)
-class _SlotRead:
-    """Evidence for the requested slot while several cook reports arrive together."""
+class _CookComparison:
+    """Follow ordered cook reports while waiting to change a slot or the lights."""
 
-    group: SlotGroup
-    number: int
+    selection: tuple[SlotGroup, int] | Literal["light"]
     timer_totals: set[int] = field(default_factory=set)
     saw_advance: bool = False
-    comparison_report: CookReport | None = None
+    report_with_targets: CookReport | None = None
 
     def agrees(self, previous: CookReport, current: CookReport, *, advanced: bool) -> bool:
         # Compare both reports with the same program information. The
         # copy never replaces the report used to authorize the command.
-        if self.comparison_report is not None:
-            previous, self.comparison_report = self.comparison_report, None
+        if self.report_with_targets is not None:
+            previous, self.report_with_targets = self.report_with_targets, None
         # An identical copy can preserve evidence from this read. It cannot
         # establish freshness or explain any change on a frozen clock.
         if not advanced:
             return self.saw_advance and current == previous
         if previous["boot_count"] != current["boot_count"]:
             return False
-        before = _row(previous[self.group], self.number)
-        after = _row(current[self.group], self.number)
+        if self.selection == "light":
+            # Cook reports have no light state. The current capabilities
+            # and access still have to permit the toggle after this wait.
+            return True
+        group, number = self.selection
+        before = _row(previous[group], number)
+        after = _row(current[group], number)
         if before == after:
             return True
         if before.get("state") not in RUNNING_SESSION_STATES:
             return False
-        if self.group == "probes":
+        if group == "probes":
             return (
                 _is_simple_target(before)
                 and before.get("session_id") is not None
@@ -396,16 +400,16 @@ class CookControls:
         previous = self._report
         valid = not readings_only and report.get("control_evidence_valid", True)
         self._clock_advanced = valid and _is_newer(report, previous)
-        # Follow only adjacent, ordered reports for the requested slot. A conflict
-        # breaks the chain even if the slot returns to its original state.
+        # Follow only adjacent, ordered reports. A conflict breaks the chain
+        # even if the next report returns to the original state.
         read = self._next_report
-        if read is not None and read.slot is not None and valid:
-            read.slot.saw_advance |= self._clock_advanced
+        if read is not None and read.comparison is not None and valid:
+            read.comparison.saw_advance |= self._clock_advanced
             if (
                 self._report_valid
                 and previous is not None
                 and read.report is previous
-                and read.slot.agrees(previous, report, advanced=self._clock_advanced)
+                and read.comparison.agrees(previous, report, advanced=self._clock_advanced)
             ):
                 read.report = report
         self._report_valid = valid
@@ -471,7 +475,7 @@ class CookControls:
         read = self._next_report
         if (
             read is not None
-            and read.slot is not None
+            and read.comparison is not None
             and read.report is not None
             and read.report is self._report
         ):
@@ -485,7 +489,7 @@ class CookControls:
                 "target_upper_temperature_c",
             )
             refresh([probe for probe in probes if all(probe.get(k) is None for k in fields)])
-            read.slot.comparison_report = {**read.report, "probes": probes}
+            read.comparison.report_with_targets = {**read.report, "probes": probes}
             return
         report = self._unmatched
         if self._waiting is None or report is None or report is not self._report:
@@ -822,7 +826,7 @@ class CookControls:
         """Read one probe or timer while other slots continue reporting."""
 
         return await self._async_current_report(
-            must_answer=must_answer, slot=_SlotRead(group, slot)
+            must_answer=must_answer, comparison=_CookComparison((group, slot))
         )
 
     async def async_set_probe_target(self, slot: int, celsius: float) -> None:
@@ -931,7 +935,7 @@ class CookControls:
         """Switch the knob lights over. No report shows whether that worked."""
 
         async with self._change_slot():
-            await self._async_current_report(must_answer=True)
+            await self._async_current_report(must_answer=True, comparison=_CookComparison("light"))
             if not self.permits(ToggleLight()):
                 raise CookControlError("light_not_supported")
             # A status shows only that the device did not refuse, and one can arrive
@@ -1147,7 +1151,7 @@ class CookControls:
         offline: str = "not_connected",
         unclear: str = "report_unclear",
         must_answer: bool = False,
-        slot: _SlotRead | None = None,
+        comparison: _CookComparison | None = None,
         answer_timeout: float = ANSWER_TIMEOUT,
     ) -> CookReport:
         """Ask the Hub for its state now, so a change is never based on an old one.
@@ -1172,15 +1176,14 @@ class CookControls:
             if must_answer:
                 await self._async_check_requests_arrive()
             received: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-            read = _PendingRead(source, accepts, slot, received)
+            read = _PendingRead(source, accepts, comparison, received)
             self._next_report = read
             try:
                 async with asyncio.timeout(FRESH_REPORT_TIMEOUT):
                     while not received.done():
                         await self._async_request(source)
                         await asyncio.wait({received}, timeout=answer_timeout)
-                    if slot is not None or must_answer:
-                        # Include the light, which reads cook status without a slot.
+                    if comparison is not None or must_answer:
                         # Wait before the final evidence check, never after it.
                         # Grill prechecks keep their original timing.
                         await self._link.async_reserve_command()

@@ -3278,6 +3278,89 @@ def test_a_prompt_cook_report_still_leaves_space_before_the_light_command(known)
     simulate(hub, scenario, known=known, **GRILL)
 
 
+@pytest.mark.parametrize(
+    ("second", "reason"),
+    [
+        ("newer", None),
+        ("probe changed", None),
+        ("copy", None),
+        ("frozen", "report_unclear"),
+        ("conflict", "report_unclear"),
+        ("late", "report_unclear"),
+        ("reboot", "not_connected"),
+        ("unsupported", "light_not_supported"),
+        ("access reduced", "light_not_supported"),
+    ],
+)
+def test_a_cook_push_during_the_light_reservation(second, reason):
+    hub = simulated_grill()
+
+    async def scenario(session):
+        loop = asyncio.get_running_loop()
+        report = hub.report
+        pushed = []
+
+        def push():
+            pushed.append(loop.time())
+            if second == "probe changed":
+                hub.probes[0]["temperature"] += 1
+            if second == "conflict":
+                hub.timers[0] = (ACTIVE, 90000, 0)
+                report_on_same_tick(hub, report)
+                hub.timers.clear()
+            if second in ("copy", "frozen"):
+                report_on_same_tick(hub, report)
+                return
+            if second == "late":
+                hub.uptime -= 2
+                report()
+                hub.uptime += 2
+            if second == "reboot":
+                hub.boot += 1
+            if second == "unsupported":
+                session.controls.reported = replace(session.controls.reported, light=False)
+            if second == "access reduced":
+                session.controls.access = ControlAccess.CONTROLS
+            report()
+
+        def answer():
+            if second == "frozen":
+                report_on_same_tick(hub, report, 6)
+            else:
+                report()
+            loop.call_later(0.1, push)
+
+        with patch.object(hub, "report", answer):
+            if reason:
+                await refused(session.controls.async_toggle_light(), reason)
+                assert not hub.commands
+            else:
+                await session.controls.async_toggle_light()
+                assert hub.commands == [(0x09, b"\x17\x01\x01")]
+        assert len(pushed) == 1
+
+    simulate(hub, scenario, known=True, **GRILL)
+
+
+def test_a_light_toggle_is_not_replayed_if_the_reply_misses_the_deadline():
+    hub = SlowHub(0.2)
+    hub.capabilities = capabilities()
+    hub.mode = GRILL_MODE
+
+    async def scenario(session):
+        worker = asyncio.create_task(hub.work())
+        asyncio.get_running_loop().call_later(31, setattr, hub, "delay", 16)
+        await asyncio.sleep(32)
+        hub.push_reports(5, 0.32)
+        await refused(session.controls.async_toggle_light(), "not_confirmed")
+        assert session.controls.confirmed_changes == 0
+        await hub.verify_delivery()
+        assert hub.commands == [(0x09, b"\x17\x01\x01")]
+        worker.cancel()
+
+    simulate(hub, scenario, known=True, **GRILL)
+
+
 @pytest.mark.parametrize("refuse", [False, True])
 def test_the_light_is_switched_once(refuse):
     hub = simulated_grill()
