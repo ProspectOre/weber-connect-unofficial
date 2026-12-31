@@ -13,7 +13,7 @@ phone secret, MQTT broker or packet capture is required.
 | Channel | Use it for | What's available |
 | --- | --- | --- |
 | [Stable 3.3.0](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.3.0) | Everyday use | Physically approved Bluetooth setup and read-only Weber Cloud readings on supported controllers. The original Smart Grilling Hub is the main supported device. |
-| [Beta 3.4.0b11](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.4.0b11) | Trying the first controls and steadier pairing | Adds timers, probe targets and grill controls that you allow in the integration's settings. It stays read-only until you do. No control has been tested on a real grill. |
+| [Beta 3.4.0b13](https://github.com/ProspectOre/weber-connect-unofficial/releases/tag/v3.4.0b13) | Trying the first controls and steadier pairing | Adds timers, probe targets and grill controls that you allow in the integration's settings. It stays read-only until you do. No control has been tested on a real grill. |
 
 The release checks for 3.3.0, the control tests for 3.4.0rc1 and a pairing test for
 3.4.0b2 ran on the original Smart Grilling Hub. 3.4.0b8 ran on one too: timers worked,
@@ -21,8 +21,9 @@ but 3 of 10 probe targets did not start. On 3.4.0b9 timers worked and 19 of 20 p
 were confirmed, but the Hub took no commands for minutes at a time. 3.4.0b10 checks for
 that before it changes a timer, probe target, setting or light, but not before grill, burner and
 shutdown commands. The check can miss a Hub that takes no commands. On 3.4.0b10 timers worked and all
-30 probe targets were confirmed. On 3.4.0b11 the check wrongly refused 4 changes. The unpublished
-3.4.0b12 candidate passed that scenario in simulation. Real-device testing is pending. See
+30 probe targets were confirmed. On 3.4.0b11 the check wrongly refused 4 changes. 3.4.0b13
+passes that scenario in simulation and has not run on a real Hub. Unpublished test builds with the same
+change still failed there, so a timer or probe target change can still be refused or reported wrongly. See
 [all published releases](https://github.com/ProspectOre/weber-connect-unofficial/releases)
 and the [tested models and firmware](https://github.com/ProspectOre/weber-connect-unofficial/blob/main/docs/product-compatibility.md).
 
